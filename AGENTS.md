@@ -25,7 +25,7 @@
 
 ## 1. 工程基线与目录地图
 
-- **包名与版本**：正式包名 `dev.count.ledger`；`debug` 构建自动追加 `.debug` 后缀与 `-debug` 版本后缀实现同机双版本共存。当前基线 `0.10.3-schema10` / `versionCode 43` / Room Schema `10`。
+- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug` 版本后缀（`Count Dev`）实现同机双版本共存。当前基线 `0.10.4-schema10` / `versionCode 44` / Room Schema `10`。
 - **工具链**：`minSdk 30`、`targetSdk 36`、`compileSdk 37.2`、JVM 21、Kotlin `2.4.21`、Compose BOM `2026.09.00`、AGP `9.4.1`、Gradle `9.7.1`。
 - **源码结构**（[app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)）：
   - `core/`：整数分金额与防溢出运算（`Money.kt`、`ExactBalance.kt`、`BillLocationSource.kt`）。
