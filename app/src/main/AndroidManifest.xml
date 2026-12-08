@@ -19,7 +19,8 @@
     </queries>
     <!-- Miuix Glass uses solid surfaces when the API 33 shader path is unavailable. -->
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
-    <application android:name=".LedgerApplication" android:label="个人记账" android:icon="@drawable/ic_ledger"
+    <application android:name=".LedgerApplication" android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules"
         android:supportsRtl="true" android:theme="@style/Theme.CountLedger">
         <!-- Miuix handles both themes; retain its colors on OriginOS. -->

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Count</string>
+    <string name="home_title">Count</string>
+    <string name="wechat_accessibility_service_label">Count · Auto Ledger</string>
+    <string name="wechat_accessibility_service_description">Reads text only on supported payment result or single-bill pages in WeChat, Alipay, Meituan, Taobao, Douyin, or Pinduoduo after you enable them, to prepare local drafts without network access.</string>
+</resources>

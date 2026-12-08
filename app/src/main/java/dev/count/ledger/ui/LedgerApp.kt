@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,7 +51,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.stringResource
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
+import dev.count.ledger.R
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -595,7 +601,7 @@ private fun LedgerContent(
                                         title = if (isHomeBatch) {
                                             batchSelectionTitle(homeSelection.selectedKeys.size)
                                         } else {
-                                            listOf("个人记账", "账户", "统计")[page]
+                                            listOf(stringResource(R.string.home_title), "账户", "统计")[page]
                                         },
                                         modifier = Modifier.testTag("页面顶栏-" + rootPages[page]).semantics { isTraversalGroup = true },
                                         backdrop = pageBackdrop,
@@ -1231,7 +1237,31 @@ private fun LedgerContent(
                                 )
                             }
                             SmallTitle("关于")
+                            val brandIconBitmap = remember(context) {
+                                runCatching {
+                                    ContextCompat.getDrawable(context, R.drawable.ic_ledger)
+                                        ?.toBitmap(120, 120)
+                                        ?.asImageBitmap()
+                                }.getOrNull()
+                            }
                             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.PagePadding), insideMargin = PaddingValues(0.dp)) {
+                                BasicComponent(
+                                    insideMargin = CountUiDefaults.RowPadding,
+                                    startAction = if (brandIconBitmap != null) {
+                                        {
+                                            Image(
+                                                bitmap = brandIconBitmap,
+                                                contentDescription = null,
+                                                modifier = Modifier.padding(end = 12.dp).size(40.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    title = stringResource(R.string.app_name),
+                                    summary = "离线个人记账 · Room Schema 10",
+                                )
+                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "版本", summary = versionName)
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 BasicComponent(

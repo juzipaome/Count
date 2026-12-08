@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 品牌名称与自适应图标
+- 应用正式显示名升级为 **`Count 记账`**（英文环境 **`Count`**），共存调试包（`.debug`）使用 **`Count Dev`**，并同步更新首页顶栏、设置关于页、无障碍服务名称与系统资源配置。
+- 桌面图标重构为标准 Android 自适应图标（`mipmap-anydpi-v26` + `background` / `foreground` / `monochrome`），采用对称圆角玻璃账页与居中大号 `¥`（前景几何严格收在 `66dp` 安全圆内，适配圆形/HyperOS/方圆形蒙版零裁切）；`Count Dev` 使用深岩灰与琥珀玻璃配色并在单色主题层顶部加入缺口以清晰区分。
+- 同步更新悬浮弹窗、小米超级岛、焦点/Live Update 实时通知小图标（`ic_ledger` / `ic_ledger_stat`）及设置「关于」品牌展示与通知主题强调色。
+
 ---
 
 ## [0.10.3-schema10] (versionCode 43) — 2026-12-08

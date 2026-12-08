@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Count Dev</string>
+    <string name="home_title">Count Dev</string>
+    <string name="wechat_accessibility_service_label">Count Dev · 支付自动识别</string>
+</resources>

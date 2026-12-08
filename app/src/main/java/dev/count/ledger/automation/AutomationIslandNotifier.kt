@@ -40,7 +40,6 @@ object AutomationIslandNotifier {
     private const val REQUEST_CODE_OPEN_TRANSACTION = 4
     private const val REQUEST_CODE_REVIEW = 5
     private const val EXTRA_REQUEST_PROMOTED_ONGOING_KEY = "android.requestPromotedOngoing"
-    private const val NOTIFICATION_ACCENT_COLOR = 0xFF245EDB.toInt()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val autoCancelJobs = ConcurrentHashMap<String, Job>()
@@ -148,9 +147,10 @@ object AutomationIslandNotifier {
         val primaryTitle = if (alert.canQuickConfirm) "直接入账" else "去核对入账"
         val primaryAction = Notification.Action.Builder(transparentIcon, primaryTitle, primaryIntent).build()
 
+        val accentColor = ContextCompat.getColor(appContext, R.color.notification_accent)
         val notificationBuilder = Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_ledger_stat)
-            .setColor(NOTIFICATION_ACCENT_COLOR)
+            .setColor(accentColor)
             .setContentTitle(alert.focusTitle())
             .setContentText(alert.focusContent())
             .setContentIntent(contentIntent)
@@ -224,9 +224,10 @@ object AutomationIslandNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val accentColor = ContextCompat.getColor(appContext, R.color.notification_accent)
         val notification = Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_ledger_stat)
-            .setColor(NOTIFICATION_ACCENT_COLOR)
+            .setColor(accentColor)
             .setContentTitle(alert.savedFocusTitle())
             .setContentText(alert.savedFocusContent())
             .setContentIntent(detailIntent)
@@ -307,9 +308,10 @@ object AutomationIslandNotifier {
         val focusTitle = alert?.focusTitle() ?: "自动记账草稿待核对"
         val focusContent = reason.trim().ifEmpty { "请点击打开核对页确认入账" }
 
+        val accentColor = ContextCompat.getColor(appContext, R.color.notification_accent)
         val notification = Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_ledger_stat)
-            .setColor(NOTIFICATION_ACCENT_COLOR)
+            .setColor(accentColor)
             .setContentTitle(focusTitle)
             .setContentText(focusContent)
             .setContentIntent(openDraftPendingIntent)
