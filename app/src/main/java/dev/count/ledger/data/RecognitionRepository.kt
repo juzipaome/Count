@@ -1185,6 +1185,63 @@ class RecognitionRepository(
                 }
             }
 
+            if (parsed.pageType == PAGE_PAYMENT_SUCCESS &&
+                parsed.transactionType == TX_EXPENSE &&
+                parsed.amountMinor != null &&
+                parsed.discountMinor > 0L &&
+                !parsed.merchant.isNullOrBlank()
+            ) {
+                val refineFrom = snapshot.capturedAtEpochMs - DISCOUNT_SETTLE_REFINE_WINDOW_MS
+                val refineTo = snapshot.capturedAtEpochMs + DISCOUNT_SETTLE_REFINE_WINDOW_MS
+                val expectedOriginalAmount = parsed.amountMinor + parsed.discountMinor
+                val incomingMerchantNorm = parsed.merchant.trim()
+                val samePkgCandidates = dao.recentTasksAcrossPackages(refineFrom, refineTo)
+                for (existing in samePkgCandidates) {
+                    if (existing.state != STATE_NEEDS_REVIEW ||
+                        existing.sourcePackage != snapshot.packageName ||
+                        existing.pageType != PAGE_PAYMENT_SUCCESS
+                    ) {
+                        continue
+                    }
+                    val existingPayload = AutomationDraftPayload.fromJsonOrNull(existing.parsedJson, existing.extractedText) ?: continue
+                    val existingMerchantNorm = existingPayload.merchant?.trim()
+                    if (existingPayload.observedTransactionType != TX_EXPENSE ||
+                        existingPayload.discountMinor > 0L ||
+                        existingPayload.observedAmountMinor != expectedOriginalAmount ||
+                        !existingMerchantNorm.equals(incomingMerchantNorm, ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    val updatedAlert = mergeObservationIntoTask(
+                        existing = existing,
+                        parsed = parsed,
+                        normalizedEvidence = normalizedEvidence,
+                        now = now,
+                        matchedAccountId = matchedAccount?.id,
+                        activeAccounts = activeAccounts,
+                        existingNamespace = namespace,
+                        incomingNamespace = namespace,
+                        allowDiscountAmountRefinement = true,
+                    )
+                    ensureSupplementalIdentities(
+                        namespace = namespace,
+                        taskId = existing.id,
+                        transactionId = existing.savedTransactionId,
+                        tradeIdentityKind = tradeIdentityKind,
+                        tradeIds = allTradeIds,
+                        fallbackAliasTradeIds = fallbackAliasTradeIds,
+                        merchantOrderNos = nonRefundMerchantOrderNos,
+                        scopedPlatformIds = currentScopedPlatformIds,
+                        scopedMerchantIds = currentScopedMerchantNos,
+                        syntheticDedupKey = parsed.syntheticDedupKey,
+                        exactTimeAmountKey = exactTimeAmountKey,
+                        promotedPrimaryRefundTradeId = null,
+                        promotedPlatformTradeId = rawPrimary.takeIf { nonRefundPrimaryIsPlatform },
+                    )
+                    return@withTransaction IngestResult.MergedDuplicate(existing.id, existing.state, updatedAlert)
+                }
+            }
+
             var hasUnlinkedCrossPlatformCandidate = false
             if (parsed.pageType == PAGE_PAYMENT_SUCCESS && parsed.amountMinor != null) {
                 val crossFrom = snapshot.capturedAtEpochMs - CROSS_PLATFORM_DEDUP_WINDOW_MS
@@ -2586,6 +2643,7 @@ class RecognitionRepository(
         preferMoreSpecificMerchant: Boolean = false,
         existingNamespace: String? = null,
         incomingNamespace: String? = null,
+        allowDiscountAmountRefinement: Boolean = false,
     ): AutomationDraftAlert? {
         val opPrefix = AutomationPlatform.fromPackage(existing.sourcePackage)?.defaultOperationKeyPrefix() ?: "auto-wechat-"
         val currentPayload = AutomationDraftPayload.fromJsonOrNull(existing.parsedJson, existing.extractedText)
@@ -2619,6 +2677,7 @@ class RecognitionRepository(
             preferMoreSpecificMerchant = preferMoreSpecificMerchant,
             existingNamespace = existingNamespace,
             incomingNamespace = incomingNamespace,
+            allowDiscountAmountRefinement = allowDiscountAmountRefinement,
         )
         val mergedTagNames = if (DraftFieldKeys.TAGS !in mergedAfterObservation.editedFields && foundation.isAutoChannelTagEnabledNow()) {
             ChannelTagResolver.collectAutoChannelTagNames(
@@ -2917,6 +2976,7 @@ class RecognitionRepository(
         const val IDENTITY_SYNTHETIC_DETAIL = "SYNTHETIC_DETAIL"
         const val SHORT_WINDOW_MS = 20_000L
         const val CROSS_PLATFORM_DEDUP_WINDOW_MS = 45_000L
+        const val DISCOUNT_SETTLE_REFINE_WINDOW_MS = 5_000L
         const val SAME_AMOUNT_ADVISORY_WINDOW_MS = 600_000L
         private val VALID_TIME_PRECISIONS = setOf("EXACT", "MINUTE", "DAY")
 

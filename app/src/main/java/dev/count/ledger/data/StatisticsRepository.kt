@@ -1,15 +1,60 @@
 package dev.count.ledger.data
 
 import java.math.BigInteger
-import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.ZoneOffset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 internal const val OTHER_SHARE_CATEGORY_ID = -1L
+
+sealed interface StatisticsPeriod {
+    val year: Int
+    val routeKey: String
+    val displayLabel: String
+    val isYear: Boolean
+
+    data class Month(val yearMonth: YearMonth) : StatisticsPeriod {
+        init {
+            require(!yearMonth.isBefore(MIN_MONTH) && !yearMonth.isAfter(MAX_MONTH)) { "统计月份超出范围" }
+        }
+
+        override val year: Int get() = yearMonth.year
+        override val routeKey: String get() = yearMonth.toString()
+        override val displayLabel: String get() = "${yearMonth.year}年${yearMonth.monthValue}月"
+        override val isYear: Boolean get() = false
+    }
+
+    data class Year(override val year: Int) : StatisticsPeriod {
+        init {
+            require(year in MIN_STATISTICS_YEAR..MAX_STATISTICS_YEAR) { "统计年份超出范围" }
+        }
+
+        override val routeKey: String get() = year.toString()
+        override val displayLabel: String get() = "${year}年"
+        override val isYear: Boolean get() = true
+    }
+
+    companion object {
+        const val MIN_STATISTICS_YEAR: Int = 1900
+        const val MAX_STATISTICS_YEAR: Int = 2100
+        val MIN_MONTH: YearMonth = YearMonth.of(MIN_STATISTICS_YEAR, 1)
+        val MAX_MONTH: YearMonth = YearMonth.of(MAX_STATISTICS_YEAR, 12)
+
+        fun parse(raw: String): StatisticsPeriod {
+            val trimmed = raw.trim()
+            return if (trimmed.length == 4 && trimmed.all(Char::isDigit)) {
+                Year(trimmed.toInt())
+            } else {
+                Month(YearMonth.parse(trimmed))
+            }
+        }
+
+        fun parseOrNull(raw: String?): StatisticsPeriod? =
+            raw?.let { runCatching { parse(it) }.getOrNull() }
+    }
+}
 
 data class CategoryRank(
     val categoryId: Long?,
@@ -69,6 +114,7 @@ data class StatisticsSixMonthTrend(
     val averageSurplusMinor: Long,
     val totalPendingCount: Long,
     val totalConflictCount: Long,
+    val period: StatisticsPeriod = StatisticsPeriod.Month(endMonth),
 )
 
 data class CategoryMonthlyTrendPoint(
@@ -95,6 +141,7 @@ data class CategorySixMonthTrend(
     val rootCategoryId: Long?,
     val rootSeries: CategoryTrendSeries,
     val subcategorySeries: Map<Long, CategoryTrendSeries>,
+    val period: StatisticsPeriod = StatisticsPeriod.Month(endMonth),
 ) {
     fun seriesFor(selectedSubcategoryId: Long?): CategoryTrendSeries =
         if (selectedSubcategoryId == null) rootSeries
@@ -107,6 +154,7 @@ data class ExpenseCategoryDetailSnapshot(
     val rootCategoryId: Long?,
     val details: MonthStatisticDetails,
     val trend: CategorySixMonthTrend,
+    val period: StatisticsPeriod = StatisticsPeriod.Month(month),
 )
 
 data class MonthlyOverview(
@@ -138,6 +186,7 @@ data class StatisticsSummary(
     val incomeShares: List<ShareSlice> = emptyList(),
     val expenseBillCount: Long = 0L,
     val incomeBillCount: Long = 0L,
+    val period: StatisticsPeriod = StatisticsPeriod.Month(month),
 )
 
 data class IncomeDetailEntry(
@@ -164,6 +213,7 @@ data class MonthStatisticDetails(
     val incomeRanks: List<CategoryRank>,
     val incomeShares: List<ShareSlice>,
     val incomeEntries: List<IncomeDetailEntry>,
+    val period: StatisticsPeriod = StatisticsPeriod.Month(month),
 )
 
 class StatisticsRepository(private val database: LedgerDatabase, private val budget: BudgetRepository) {
@@ -188,45 +238,77 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             }
     }
 
-    fun sixMonthTrend(endMonth: YearMonth): Flow<StatisticsSixMonthTrend> {
-        val months = sixTrendMonths(endMonth)
+    fun sixMonthTrend(endMonth: YearMonth): Flow<StatisticsSixMonthTrend> =
+        periodTrend(StatisticsPeriod.Month(endMonth))
+
+    fun periodTrend(period: StatisticsPeriod): Flow<StatisticsSixMonthTrend> {
+        val months = periodTrendMonths(period)
         val baselineMonth = months.first().minusMonths(1)
         val start = baselineMonth.atDay(1).toString()
-        val end = endMonth.plusMonths(1).atDay(1).toString()
+        val end = months.last().plusMonths(1).atDay(1).toString()
         return combine(
             dao.expenses(start, end),
             dao.incomeRows(start, end),
         ) { expenses, incomes ->
             val projections = expenses.map { with(ledger) { it.project() } }
             val checkedIncomes = incomes.map { it.checked() }
-            computeSixMonthTrend(months, projections, checkedIncomes, baselineMonth)
+            computeSixMonthTrend(months, projections, checkedIncomes, baselineMonth, period = period)
         }
     }
 
-    fun categorySixMonthTrend(endMonth: YearMonth, rootCategoryId: Long?): Flow<CategorySixMonthTrend> {
-        val months = sixTrendMonths(endMonth)
+    fun categorySixMonthTrend(endMonth: YearMonth, rootCategoryId: Long?): Flow<CategorySixMonthTrend> =
+        categoryPeriodTrend(StatisticsPeriod.Month(endMonth), rootCategoryId)
+
+    fun categoryPeriodTrend(period: StatisticsPeriod, rootCategoryId: Long?): Flow<CategorySixMonthTrend> {
+        val months = periodTrendMonths(period)
         val start = months.first().atDay(1).toString()
-        val end = endMonth.plusMonths(1).atDay(1).toString()
+        val end = months.last().plusMonths(1).atDay(1).toString()
         return combine(
             dao.expenses(start, end),
             database.foundation().categories(),
         ) { expenses, categories ->
-            computeCategorySixMonthTrend(months, rootCategoryId, expenses, categories) { component ->
+            computeCategorySixMonthTrend(months, rootCategoryId, expenses, categories, period = period) { component ->
                 with(ledger) { component.project() }
             }
         }
     }
 
-    fun expenseCategoryDetail(endMonth: YearMonth, rootCategoryId: Long?): Flow<ExpenseCategoryDetailSnapshot> {
-        val months = sixTrendMonths(endMonth)
+    fun expenseCategoryDetail(endMonth: YearMonth, rootCategoryId: Long?): Flow<ExpenseCategoryDetailSnapshot> =
+        expenseCategoryDetail(StatisticsPeriod.Month(endMonth), rootCategoryId)
+
+    fun expenseCategoryDetail(period: StatisticsPeriod, rootCategoryId: Long?): Flow<ExpenseCategoryDetailSnapshot> {
+        val months = periodTrendMonths(period)
         val start = months.first().atDay(1).toString()
-        val end = endMonth.plusMonths(1).atDay(1).toString()
+        val end = months.last().plusMonths(1).atDay(1).toString()
         return combine(
             dao.periodDetailRows(start, end),
             database.foundation().categories(),
         ) { rows, categories ->
-            computeExpenseCategoryDetailSnapshot(endMonth, rootCategoryId, rows, categories) { component ->
+            computeExpenseCategoryDetailSnapshot(period, rootCategoryId, rows, categories) { component ->
                 with(ledger) { component.project() }
+            }
+        }
+    }
+
+    fun summary(period: StatisticsPeriod): Flow<StatisticsSummary> = when (period) {
+        is StatisticsPeriod.Month -> summary(period.yearMonth)
+        is StatisticsPeriod.Year -> statisticsYearRange(period.year).let { (start, end) ->
+            combine(
+                dao.expenses(start.toString(), end.toString()),
+                dao.incomeRows(start.toString(), end.toString()),
+                dao.externalEntries(start.toString(), end.toString()),
+                database.foundation().categories(),
+            ) { expenses, incomeRows, entries, categories ->
+                computeStatisticsSummary(
+                    period = period,
+                    expenses = expenses,
+                    incomeRows = incomeRows,
+                    entries = entries,
+                    categories = categories,
+                    budgetUsages = emptyList(),
+                ) { component ->
+                    with(ledger) { component.project() }
+                }
             }
         }
     }
@@ -239,78 +321,120 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             database.foundation().categories(),
             budget.progressForMonth(month),
         ) { expenses, incomeRows, entries, categories, usages ->
-            var gross = 0L
-            var currentNet = 0L
-            var confirmed = 0L
-            var refunds = 0L
-            var reimbursement = 0L
-            var aa = 0L
-            var pending = 0L
-            var conflict = 0L
-            var expenseCount = 0L
-            val rankedExpenses = mutableListOf<Pair<Long?, Long>>()
-            expenses.forEach { component ->
-                val value = with(ledger) { component.project() }
-                gross = Math.addExact(gross, value.grossMinor)
-                refunds = Math.addExact(refunds, value.refundRebateMinor)
-                reimbursement = Math.addExact(reimbursement, component.reimbursementMinor)
-                aa = Math.addExact(aa, component.aaMinor)
-                if (value.budgetStatus != "CONFLICT") {
-                    currentNet = Math.addExact(currentNet, value.temporaryNetMinor)
-                    expenseCount = Math.addExact(expenseCount, 1L)
-                    rankedExpenses += component.categoryId to value.temporaryNetMinor
-                }
-                when (value.budgetStatus) {
-                    "FINAL" -> confirmed = Math.addExact(confirmed, value.finalPersonalMinor!!)
-                    "PENDING" -> pending = Math.addExact(pending, 1)
-                    else -> conflict = Math.addExact(conflict, 1)
-                }
-            }
-            val checkedIncomes = incomeRows.map { it.checked() }
-            val income = checkedIncomes.fold(0L) { total, row -> Math.addExact(total, row.amountMinor) }
-            val rankedIncomes = checkedIncomes.map { it.categoryId to it.amountMinor }
-            val (inflow, outflow) = externalFlows(entries)
-            val expenseRanks = fullCategoryRanking(rankedExpenses, categories)
-            val incomeRanks = fullCategoryRanking(rankedIncomes, categories)
-            StatisticsSummary(
-                month = month,
-                ordinaryIncome = income,
-                originalExpense = gross,
-                currentNet = currentNet,
-                confirmedPersonal = confirmed,
-                externalIn = inflow,
-                externalOut = outflow,
-                refundRebate = refunds,
-                reimbursement = reimbursement,
-                aa = aa,
-                pendingCount = pending,
-                conflictCount = conflict,
-                ranks = expenseRanks,
+            computeStatisticsSummary(
+                period = StatisticsPeriod.Month(month),
+                expenses = expenses,
+                incomeRows = incomeRows,
+                entries = entries,
+                categories = categories,
                 budgetUsages = usages,
-                shares = buildShareSlices(expenseRanks),
-                surplusMinor = Math.subtractExact(income, currentNet),
-                incomeRanks = incomeRanks,
-                incomeShares = buildShareSlices(incomeRanks),
-                expenseBillCount = expenseCount,
-                incomeBillCount = checkedIncomes.size.toLong(),
-            )
+            ) { component ->
+                with(ledger) { component.project() }
+            }
         }
     }
 
-    fun monthDetails(month: YearMonth): Flow<MonthStatisticDetails> = statisticsMonthRange(month).let { (start, end) ->
+    fun monthDetails(month: YearMonth): Flow<MonthStatisticDetails> =
+        periodDetails(StatisticsPeriod.Month(month))
+
+    fun periodDetails(period: StatisticsPeriod): Flow<MonthStatisticDetails> = statisticsPeriodRange(period).let { (start, end) ->
         combine(
             dao.periodDetailRows(start.toString(), end.toString()),
             database.foundation().categories(),
         ) { rows, categories ->
-            computeMonthStatisticDetails(month, rows, categories) { components ->
+            computePeriodStatisticDetails(period, rows, categories) { components ->
                 with(ledger) { components.project() }
             }
         }
     }
 }
 
+internal fun computeStatisticsSummary(
+    period: StatisticsPeriod,
+    expenses: List<ExpenseComponents>,
+    incomeRows: List<StatisticsIncomeRow>,
+    entries: List<CheckedStatisticsEntry>,
+    categories: List<Category>,
+    budgetUsages: List<BudgetProgress>,
+    projectExpense: (ExpenseComponents) -> ExpenseProjection,
+): StatisticsSummary {
+    var gross = 0L
+    var currentNet = 0L
+    var confirmed = 0L
+    var refunds = 0L
+    var reimbursement = 0L
+    var aa = 0L
+    var pending = 0L
+    var conflict = 0L
+    var expenseCount = 0L
+    val rankedExpenses = mutableListOf<Pair<Long?, Long>>()
+    expenses.forEach { component ->
+        if (component.excludeFromStats) return@forEach
+        val value = projectExpense(component)
+        gross = Math.addExact(gross, value.grossMinor)
+        refunds = Math.addExact(refunds, value.refundRebateMinor)
+        reimbursement = Math.addExact(reimbursement, component.reimbursementMinor)
+        aa = Math.addExact(aa, component.aaMinor)
+        if (value.budgetStatus != "CONFLICT") {
+            currentNet = Math.addExact(currentNet, value.temporaryNetMinor)
+            expenseCount = Math.addExact(expenseCount, 1L)
+            rankedExpenses += component.categoryId to value.temporaryNetMinor
+        }
+        when (value.budgetStatus) {
+            "FINAL" -> confirmed = Math.addExact(confirmed, value.finalPersonalMinor!!)
+            "PENDING" -> pending = Math.addExact(pending, 1)
+            else -> conflict = Math.addExact(conflict, 1)
+        }
+    }
+    val checkedIncomes = incomeRows.map { it.checked() }
+    val income = checkedIncomes.fold(0L) { total, row -> Math.addExact(total, row.amountMinor) }
+    val rankedIncomes = checkedIncomes.map { it.categoryId to it.amountMinor }
+    val (inflow, outflow) = externalFlows(entries)
+    val expenseRanks = fullCategoryRanking(rankedExpenses, categories)
+    val incomeRanks = fullCategoryRanking(rankedIncomes, categories)
+    val anchorMonth = when (period) {
+        is StatisticsPeriod.Month -> period.yearMonth
+        is StatisticsPeriod.Year -> YearMonth.of(period.year, 12)
+    }
+    return StatisticsSummary(
+        month = anchorMonth,
+        ordinaryIncome = income,
+        originalExpense = gross,
+        currentNet = currentNet,
+        confirmedPersonal = confirmed,
+        externalIn = inflow,
+        externalOut = outflow,
+        refundRebate = refunds,
+        reimbursement = reimbursement,
+        aa = aa,
+        pendingCount = pending,
+        conflictCount = conflict,
+        ranks = expenseRanks,
+        budgetUsages = budgetUsages,
+        shares = buildShareSlices(expenseRanks),
+        surplusMinor = Math.subtractExact(income, currentNet),
+        incomeRanks = incomeRanks,
+        incomeShares = buildShareSlices(incomeRanks),
+        expenseBillCount = expenseCount,
+        incomeBillCount = checkedIncomes.size.toLong(),
+        period = period,
+    )
+}
+
 internal fun computeMonthStatisticDetails(
     month: YearMonth,
+    rows: List<PeriodDetailRow>,
+    categories: List<Category>,
+    projectExpense: (ExpenseComponents) -> ExpenseProjection,
+): MonthStatisticDetails = computePeriodStatisticDetails(
+    period = StatisticsPeriod.Month(month),
+    rows = rows,
+    categories = categories,
+    projectExpense = projectExpense,
+)
+
+internal fun computePeriodStatisticDetails(
+    period: StatisticsPeriod,
     rows: List<PeriodDetailRow>,
     categories: List<Category>,
     projectExpense: (ExpenseComponents) -> ExpenseProjection,
@@ -373,8 +497,12 @@ internal fun computeMonthStatisticDetails(
     }
     val expenseRanks = fullCategoryRanking(rankedExpenses, categories)
     val incomeRanks = fullCategoryRanking(rankedIncomes, categories)
+    val anchorMonth = when (period) {
+        is StatisticsPeriod.Month -> period.yearMonth
+        is StatisticsPeriod.Year -> YearMonth.of(period.year, 12)
+    }
     return MonthStatisticDetails(
-        month = month,
+        month = anchorMonth,
         categories = categories,
         expenseMinor = expenseMinor,
         expenseBillCount = expenseEntries.size.toLong(),
@@ -389,6 +517,7 @@ internal fun computeMonthStatisticDetails(
         incomeRanks = incomeRanks,
         incomeShares = buildShareSlices(incomeRanks),
         incomeEntries = incomeEntries,
+        period = period,
     )
 }
 
@@ -441,6 +570,16 @@ internal fun computeMonthlyOverview(
 internal fun sixTrendMonths(endMonth: YearMonth): List<YearMonth> =
     (5 downTo 0).map { endMonth.minusMonths(it.toLong()) }
 
+internal fun yearTrendMonths(year: Int): List<YearMonth> {
+    require(year in StatisticsPeriod.MIN_STATISTICS_YEAR..StatisticsPeriod.MAX_STATISTICS_YEAR) { "统计年份超出范围" }
+    return (1..12).map { YearMonth.of(year, it) }
+}
+
+internal fun periodTrendMonths(period: StatisticsPeriod): List<YearMonth> = when (period) {
+    is StatisticsPeriod.Month -> sixTrendMonths(period.yearMonth)
+    is StatisticsPeriod.Year -> yearTrendMonths(period.year)
+}
+
 internal fun trendMonths(endMonth: YearMonth): List<YearMonth> =
     (11 downTo 0).map { endMonth.minusMonths(it.toLong()) }
 
@@ -460,6 +599,7 @@ internal fun computeSixMonthTrend(
     expenses: List<ExpenseProjection>,
     incomes: List<StatisticsIncomeRow>,
     baselineMonth: YearMonth? = months.firstOrNull()?.minusMonths(1),
+    period: StatisticsPeriod = StatisticsPeriod.Month(months.last()),
 ): StatisticsSixMonthTrend {
     require(months.isNotEmpty()) { "趋势区间不能为空" }
     val allMonths = if (baselineMonth != null) listOf(baselineMonth) + months else months
@@ -532,6 +672,7 @@ internal fun computeSixMonthTrend(
         averageSurplusMinor = divideRoundHalfUpSigned(totalSurplus, count),
         totalPendingCount = totalPending,
         totalConflictCount = totalConflict,
+        period = period,
     )
 }
 
@@ -590,6 +731,22 @@ internal fun computeCategorySixMonthTrend(
     expenses: List<ExpenseComponents>,
     categories: List<Category>,
     projectExpense: (ExpenseComponents) -> ExpenseProjection,
+): CategorySixMonthTrend = computeCategorySixMonthTrend(
+    months = months,
+    rootCategoryId = rootCategoryId,
+    expenses = expenses,
+    categories = categories,
+    period = StatisticsPeriod.Month(months.last()),
+    projectExpense = projectExpense,
+)
+
+internal fun computeCategorySixMonthTrend(
+    months: List<YearMonth>,
+    rootCategoryId: Long?,
+    expenses: List<ExpenseComponents>,
+    categories: List<Category>,
+    period: StatisticsPeriod,
+    projectExpense: (ExpenseComponents) -> ExpenseProjection,
 ): CategorySixMonthTrend {
     require(months.isNotEmpty()) { "趋势区间不能为空" }
     val monthSet = months.toSet()
@@ -619,18 +776,8 @@ internal fun computeCategorySixMonthTrend(
         rootCategoryId = rootCategoryId,
         rootSeries = rootAccumulator.build(),
         subcategorySeries = subAccumulators.mapValues { (_, acc) -> acc.build() },
+        period = period,
     )
-}
-
-private fun periodDetailRowLocalDate(row: PeriodDetailRow): String {
-    val tx = row.checkedEntry().transaction
-    if (tx.type == "EXPENSE" && row.expenseComponents != null) {
-        return row.checkedExpenseComponents().expenseDate
-    }
-    return Instant.ofEpochMilli(tx.occurredAt)
-        .atOffset(ZoneOffset.ofTotalSeconds(tx.utcOffsetMin * 60))
-        .toLocalDate()
-        .toString()
 }
 
 internal fun computeExpenseCategoryDetailSnapshot(
@@ -639,26 +786,58 @@ internal fun computeExpenseCategoryDetailSnapshot(
     rows: List<PeriodDetailRow>,
     categories: List<Category>,
     projectExpense: (ExpenseComponents) -> ExpenseProjection,
+): ExpenseCategoryDetailSnapshot = computeExpenseCategoryDetailSnapshot(
+    period = StatisticsPeriod.Month(endMonth),
+    rootCategoryId = rootCategoryId,
+    rows = rows,
+    categories = categories,
+    projectExpense = projectExpense,
+)
+
+internal fun computeExpenseCategoryDetailSnapshot(
+    period: StatisticsPeriod,
+    rootCategoryId: Long?,
+    rows: List<PeriodDetailRow>,
+    categories: List<Category>,
+    projectExpense: (ExpenseComponents) -> ExpenseProjection,
 ): ExpenseCategoryDetailSnapshot {
-    val months = sixTrendMonths(endMonth)
-    val (monthStart, monthEnd) = statisticsMonthRange(endMonth)
-    val monthStartText = monthStart.toString()
-    val monthEndText = monthEnd.toString()
-    val endMonthRows = rows.filter { row ->
-        val dateText = periodDetailRowLocalDate(row)
-        dateText >= monthStartText && dateText < monthEndText
+    val months = periodTrendMonths(period)
+    val (periodStart, periodEnd) = statisticsPeriodRange(period)
+    val startText = periodStart.toString()
+    val endText = periodEnd.toString()
+    val projectedById = HashMap<Long, ExpenseProjection>(rows.size)
+    fun cachedProject(component: ExpenseComponents): ExpenseProjection =
+        projectedById.getOrPut(component.expenseId) { projectExpense(component) }
+
+    val periodExpenseRows = ArrayList<PeriodDetailRow>(rows.size)
+    val expenseComponents = ArrayList<ExpenseComponents>(rows.size)
+    rows.forEach { row ->
+        val rawTx = row.entry.transaction
+        if (rawTx.type != "EXPENSE" || rawTx.excludeFromStats) return@forEach
+        val checkedTx = row.checkedEntry().transaction
+        if (checkedTx.excludeFromStats) return@forEach
+        val components = row.checkedExpenseComponents()
+        if (components.excludeFromStats) return@forEach
+        expenseComponents += components
+        if (components.expenseDate >= startText && components.expenseDate < endText) {
+            periodExpenseRows += row
+        }
     }
-    val details = computeMonthStatisticDetails(endMonth, endMonthRows, categories, projectExpense)
-    val expenseComponents = rows.mapNotNull { row ->
-        val tx = row.checkedEntry().transaction
-        if (tx.type == "EXPENSE" && !tx.excludeFromStats) row.checkedExpenseComponents() else null
-    }
-    val trend = computeCategorySixMonthTrend(months, rootCategoryId, expenseComponents, categories, projectExpense)
+    val details = computePeriodStatisticDetails(period, periodExpenseRows, categories, ::cachedProject)
+    val trend = computeCategorySixMonthTrend(
+        months = months,
+        rootCategoryId = rootCategoryId,
+        expenses = expenseComponents,
+        categories = categories,
+        period = period,
+        projectExpense = ::cachedProject,
+    )
     return ExpenseCategoryDetailSnapshot(
-        month = endMonth,
+        month = details.month,
         rootCategoryId = rootCategoryId,
         details = details,
         trend = trend,
+        period = period,
     )
 }
 
@@ -691,6 +870,16 @@ internal fun divideRoundHalfUpSigned(numerator: Long, divisor: Long): Long {
 
 internal fun statisticsMonthRange(month: YearMonth): Pair<LocalDate, LocalDate> =
     month.atDay(1) to month.plusMonths(1).atDay(1)
+
+internal fun statisticsYearRange(year: Int): Pair<LocalDate, LocalDate> {
+    require(year in StatisticsPeriod.MIN_STATISTICS_YEAR..StatisticsPeriod.MAX_STATISTICS_YEAR) { "统计年份超出范围" }
+    return LocalDate.of(year, 1, 1) to LocalDate.of(year + 1, 1, 1)
+}
+
+internal fun statisticsPeriodRange(period: StatisticsPeriod): Pair<LocalDate, LocalDate> = when (period) {
+    is StatisticsPeriod.Month -> statisticsMonthRange(period.yearMonth)
+    is StatisticsPeriod.Year -> statisticsYearRange(period.year)
+}
 
 internal fun externalFlows(entries: List<CheckedStatisticsEntry>): Pair<Long, Long> {
     var inflow = 0L

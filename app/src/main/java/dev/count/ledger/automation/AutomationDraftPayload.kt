@@ -312,16 +312,25 @@ data class AutomationDraftPayload(
         preferMoreSpecificMerchant: Boolean = false,
         existingNamespace: String? = null,
         incomingNamespace: String? = null,
+        allowDiscountAmountRefinement: Boolean = false,
     ): AutomationDraftPayload {
         val upperExistingNs = existingNamespace?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
         val upperIncomingNs = incomingNamespace?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
         val isCrossPlatform = upperExistingNs != null && upperIncomingNs != null && upperExistingNs != upperIncomingNs
-        val nextAmount = if (DraftFieldKeys.AMOUNT in editedFields || amountMinor != null) {
+        val canRefineDiscountAmount = allowDiscountAmountRefinement &&
+            DraftFieldKeys.AMOUNT !in editedFields &&
+            parsed.amountMinor != null &&
+            parsed.amountStatus == AmountExtractionStatus.EXACT
+        val nextAmount = if (canRefineDiscountAmount) {
+            parsed.amountMinor
+        } else if (DraftFieldKeys.AMOUNT in editedFields || amountMinor != null) {
             amountMinor
         } else {
             parsed.amountMinor
         }
-        val nextAmountStatus = if (DraftFieldKeys.AMOUNT in editedFields || amountMinor != null) {
+        val nextAmountStatus = if (canRefineDiscountAmount) {
+            parsed.amountStatus
+        } else if (DraftFieldKeys.AMOUNT in editedFields || amountMinor != null) {
             if (nextAmount != null && amountStatus != AmountExtractionStatus.EXACT) AmountExtractionStatus.EXACT else amountStatus
         } else {
             parsed.amountStatus
@@ -413,7 +422,11 @@ data class AutomationDraftPayload(
             evidenceLines
         }
         val nextAdvisory = advisoryNotice ?: advisoryNoticeUpdate
-        val nextObservedAmount = observedAmountMinor ?: parsed.amountMinor
+        val nextObservedAmount = if (canRefineDiscountAmount) {
+            parsed.amountMinor
+        } else {
+            observedAmountMinor ?: parsed.amountMinor
+        }
         val nextObservedMerchant = if (canUpgradeGenericMerchant) {
             parsed.merchant
         } else {

@@ -142,6 +142,9 @@ class WeChatAccessibilityService : AccessibilityService() {
     private var debounceBurstStartedAtMs: Long = 0L
 
     @Volatile
+    private var nresSettleStartedAtMs: Long = 0L
+
+    @Volatile
     private var historyDetailEnabled: Boolean = true
 
     private fun updateServicePackageNames(enabled: Set<AutomationPlatform>) {
@@ -649,6 +652,9 @@ class WeChatAccessibilityService : AccessibilityService() {
         if (burstStart == 0L || isNavTrigger) {
             debounceBurstStartedAtMs = now
         }
+        if (isStateNav) {
+            nresSettleStartedAtMs = 0L
+        }
 
         debounceJob?.cancel()
         debounceJob = serviceScope.launch {
@@ -719,21 +725,38 @@ class WeChatAccessibilityService : AccessibilityService() {
                         )
                         when (val preview = MultiPlatformPaymentParser.parse(previewSnap, allowHistoryDetail = historyDetailEnabled)) {
                             is WeChatParseOutcome.Accepted -> {
-                                val awaitingNResChannel = cls?.contains("NResPage", ignoreCase = true) == true &&
+                                val isNResPage = cls?.contains("NResPage", ignoreCase = true) == true
+                                if (!isNResPage) {
+                                    nresSettleStartedAtMs = 0L
+                                } else if (nresSettleStartedAtMs == 0L || (nowMs - nresSettleStartedAtMs) > 5_000L) {
+                                    nresSettleStartedAtMs = nowMs
+                                }
+                                val hasDiscountLoaded = preview.draft.discountMinor > 0L
+                                val awaitingNResChannel = isNResPage &&
                                     preview.draft.paymentChannelHint.isNullOrBlank()
+                                val awaitingNResDiscountSettle = isNResPage &&
+                                    !hasDiscountLoaded &&
+                                    nresSettleStartedAtMs > 0L &&
+                                    (nowMs - nresSettleStartedAtMs) < NRES_SETTLE_WAIT_MS
                                 val isComplete = preview.draft.amountStatus == AmountExtractionStatus.EXACT &&
                                     !preview.draft.merchant.isNullOrBlank() &&
-                                    !awaitingNResChannel
-                                if (isComplete || !canRetryFurther || deferredIncomplete?.third == fp) {
+                                    !awaitingNResChannel &&
+                                    !awaitingNResDiscountSettle
+                                if (isComplete || !canRetryFurther || (!awaitingNResDiscountSettle && deferredIncomplete?.third == fp)) {
                                     lastPassFingerprint = fp
                                     dispatchedAny = true
                                     deferredIncomplete = null
                                     lastIgnoredCapture = null
                                     debounceBurstStartedAtMs = 0L
+                                    nresSettleStartedAtMs = 0L
                                     dispatchCapture(pkg, cap, cls, fp, capturedDbGen, capturedLedgerId)
                                     false
                                 } else {
-                                    deferredIncomplete = Triple(cap, cls, fp)
+                                    // Do not stage deferredIncomplete while waiting for NResPage discount settlement,
+                                    // so a content-change cancellation won't prematurely flush the original-price frame.
+                                    if (!awaitingNResDiscountSettle) {
+                                        deferredIncomplete = Triple(cap, cls, fp)
+                                    }
                                     true
                                 }
                             }
@@ -1078,6 +1101,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         private const val RETRY_DELAY_2_MS = 700L
         private const val RETRY_DELAY_3_MS = 1000L
         private const val RETRY_DELAY_4_MS = 1200L
+        private const val NRES_SETTLE_WAIT_MS = 1000L
         private const val ALLOWED_WINDOW_RECOVERY_TTL_MS = 15_000L
         private const val DEDUP_LOG_WINDOW_MS = 2500L
         private const val MAX_NODES = 1200

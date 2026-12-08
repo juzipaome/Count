@@ -6,7 +6,7 @@
 
 **离线优先 · 本地自动记账 · Miuix Glass 原生体验的个人记账 Android 应用**
 
-[![Version](https://img.shields.io/badge/Version-0.10.4--schema10-245EDB?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.10.5--schema10-245EDB?style=flat-square)](CHANGELOG.md)
 [![Room Schema](https://img.shields.io/badge/Room%20Schema-10-3482FF?style=flat-square)](app/schemas/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
 [![Miuix](https://img.shields.io/badge/Miuix-0.9.5--rc04-0F9D58?style=flat-square)](https://github.com/compose-miuix-ui/miuix)
@@ -20,7 +20,7 @@
 
 ---
 
-离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.4-schema10` / `versionCode 44` / Room Schema 10）。
+离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.5-schema10` / `versionCode 45` / Room Schema 10）。
 
 ## 界面预览
 
@@ -39,7 +39,7 @@
 - **两级分类与快捷选择**：支持收入/支出两级分类管理与分栏选择、常用/固定分类四列快捷入口及分类使用次数记忆。
 - **记一笔与双向关联分配**：支持支出、收入、转账、返还（退款、商品返利、报销到账、AA 回款）及余额调整；支持一笔支出并发标记待报销/待 AA，以及返还与原消费的一对多/多对多关联分配、部分结算、收支地点与交易渠道标签。
 - **本地自动记账与记忆学习**：支持微信、支付宝、美团、淘宝、抖音、拼多多六平台受限无障碍本地识别，支持商户/关键词分类与账户本地记忆学习、优惠金额采集、悬浮窗快捷入账与小米超级岛 / Android 16 实时通知联动。
-- **预算计划、日历与统计分析**：支持总额/分类预算与月度/自定义周期进度（支持首页未激活预算自动隐藏与开关显示）、账单日历与全局搜索筛选；统计页提供月度收支指标、分类支出占比环形图与明细及月度消费趋势。
+- **预算计划、日历与统计分析**：支持总额/分类预算与月度/自定义周期进度（支持首页未激活预算自动隐藏与开关显示）、账单日历与全局搜索筛选；统计页提供按月/按年收支指标、分类支出占比环形图与明细及 12 个月消费趋势。
 - **数据主权与备份导出**：支持本地 ZIP/AES-256-GCM 加密备份与原子恢复（含打开应用每日自动备份 7 份轮转）、多 Sheet XLSX 导出与 Count/微信/支付宝表格导入，以及回收站软删除与安全恢复。
 
 ## 技术栈

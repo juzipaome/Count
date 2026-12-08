@@ -7,14 +7,15 @@ import top.yukonga.miuix.kmp.nav.core.NavKey
 sealed interface CountRoute : NavKey {
     @Serializable data object Home : CountRoute
 
-    @Serializable data class StatisticsMonthly(val direction: String, val month: String? = null) : CountRoute
-    @Serializable data class StatisticsCategory(val direction: String, val categoryKey: String, val month: String? = null) : CountRoute
-    @Serializable data class StatisticsTrend(val kind: String, val month: String? = null) : CountRoute
+    @Serializable data class StatisticsMonthly(val direction: String, val period: String? = null) : CountRoute
+    @Serializable data class StatisticsCategory(val direction: String, val categoryKey: String, val period: String? = null) : CountRoute
+    @Serializable data class StatisticsTrend(val kind: String, val period: String? = null) : CountRoute
 
     @Serializable data object Budgets : CountRoute
     @Serializable data class BudgetEdit(val id: Long? = null) : CountRoute
 
     @Serializable data object Settings : CountRoute
+    @Serializable data object About : CountRoute
     @Serializable data object Trash : CountRoute
 
     @Serializable data object AutomationSettings : CountRoute

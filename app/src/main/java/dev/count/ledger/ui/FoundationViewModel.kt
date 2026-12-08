@@ -59,20 +59,34 @@ private data class AutomationUiSettingsSnapshot(
     val builtinLexiconEnabled: Boolean,
     val autoChannelTagEnabled: Boolean,
 )
+enum class StatisticsGranularity {
+    MONTH,
+    YEAR,
+}
+
 data class BudgetReport(val values: List<BudgetProgress> = emptyList(), val error: String? = null, val loaded: Boolean = false)
 data class BudgetPeriodsReport(val values: List<BudgetPeriod> = emptyList(), val error: String? = null)
-data class StatisticsReport(val month: YearMonth? = null,
-    val value: StatisticsSummary? = null, val error: String? = null)
+data class StatisticsReport(
+    val month: YearMonth? = null,
+    val value: StatisticsSummary? = null,
+    val error: String? = null,
+    val period: StatisticsPeriod? = month?.let(StatisticsPeriod::Month),
+)
 data class StatisticsTrendReport(val endMonth: YearMonth? = null,
     val value: StatisticsTrend? = null, val error: String? = null)
-data class StatisticsSixMonthTrendReport(val endMonth: YearMonth? = null,
-    val value: StatisticsSixMonthTrend? = null, val error: String? = null)
+data class StatisticsSixMonthTrendReport(
+    val endMonth: YearMonth? = null,
+    val value: StatisticsSixMonthTrend? = null,
+    val error: String? = null,
+    val period: StatisticsPeriod? = endMonth?.let(StatisticsPeriod::Month),
+)
 data class CategoryTrendReport(
     val endMonth: YearMonth? = null,
     val rootCategoryId: Long? = null,
     val loaded: Boolean = false,
     val value: CategorySixMonthTrend? = null,
     val error: String? = null,
+    val period: StatisticsPeriod? = endMonth?.let(StatisticsPeriod::Month),
 )
 data class ExpenseCategoryDetailReport(
     val month: YearMonth? = null,
@@ -81,9 +95,14 @@ data class ExpenseCategoryDetailReport(
     val details: MonthStatisticDetails? = null,
     val trend: CategorySixMonthTrend? = null,
     val error: String? = null,
+    val period: StatisticsPeriod? = month?.let(StatisticsPeriod::Month),
 )
-data class MonthDetailsReport(val month: YearMonth? = null,
-    val value: MonthStatisticDetails? = null, val error: String? = null)
+data class MonthDetailsReport(
+    val month: YearMonth? = null,
+    val value: MonthStatisticDetails? = null,
+    val error: String? = null,
+    val period: StatisticsPeriod? = month?.let(StatisticsPeriod::Month),
+)
 data class HomeMonthlyReport(val month: YearMonth? = null,
     val value: MonthlyOverview? = null, val error: String? = null)
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -111,11 +130,27 @@ class FoundationViewModel(
                 true
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeMonthlyReport())
+    private val _statisticsGranularity = MutableStateFlow(StatisticsGranularity.MONTH)
     private val selectedStatisticsMonth = MutableStateFlow<YearMonth?>(null)
+    private val selectedStatisticsYear = MutableStateFlow<Int?>(null)
     val statisticsMonth = combine(selectedStatisticsMonth, budgetToday) { selected, day -> selected ?: YearMonth.from(day) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), YearMonth.from(budgetToday.value))
-    val statisticsReport = statisticsMonth
-        .flatMapLatest { month -> statisticsSummaryFor(month) }
+    val statisticsPeriod = combine(
+        _statisticsGranularity,
+        statisticsMonth,
+        selectedStatisticsYear,
+    ) { granularity, month, selectedYear ->
+        when (granularity) {
+            StatisticsGranularity.MONTH -> StatisticsPeriod.Month(month)
+            StatisticsGranularity.YEAR -> StatisticsPeriod.Year(selectedYear ?: month.year)
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        StatisticsPeriod.Month(YearMonth.from(budgetToday.value)),
+    )
+    val statisticsReport = statisticsPeriod
+        .flatMapLatest { period -> statisticsSummaryFor(period) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StatisticsReport())
     val statisticsTrend = statisticsMonth
         .flatMapLatest { month -> repository.statistics.trend(month)
@@ -127,66 +162,131 @@ class FoundationViewModel(
                 true
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StatisticsTrendReport())
-    val statisticsSixMonthTrend = statisticsMonth
-        .flatMapLatest { month -> sixMonthTrendFor(month) }
+    val statisticsSixMonthTrend = statisticsPeriod
+        .flatMapLatest { period -> periodTrendFor(period) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StatisticsSixMonthTrendReport())
 
-    fun statisticsSummaryFor(month: YearMonth): Flow<StatisticsReport> = repository.statistics.summary(month)
-        .map { StatisticsReport(month, value = it) }
-        .retryWhen { error, _ ->
-            emit(StatisticsReport(month, error = if (error is ArithmeticException) "统计金额超出整数范围" else
-                error.message ?: "统计读取失败"))
-            kotlinx.coroutines.delay(5000)
-            true
-        }
+    private fun statisticsAnchorMonth(period: StatisticsPeriod): YearMonth = when (period) {
+        is StatisticsPeriod.Month -> period.yearMonth
+        is StatisticsPeriod.Year -> YearMonth.of(period.year, 12)
+    }
 
-    fun sixMonthTrendFor(endMonth: YearMonth): Flow<StatisticsSixMonthTrendReport> =
-        repository.statistics.sixMonthTrend(endMonth)
-            .map { StatisticsSixMonthTrendReport(endMonth, value = it) }
-            .retryWhen { error, _ ->
-                emit(StatisticsSixMonthTrendReport(endMonth, error = if (error is ArithmeticException) "趋势金额超出整数范围" else
-                    error.message ?: "趋势读取失败"))
-                kotlinx.coroutines.delay(5000)
-                true
-            }
+    private fun currentStatisticsMonth(): YearMonth =
+        selectedStatisticsMonth.value ?: YearMonth.from(budgetToday.value)
 
-    fun expenseCategoryDetailFor(endMonth: YearMonth, rootCategoryId: Long?): Flow<ExpenseCategoryDetailReport> =
-        repository.statistics.expenseCategoryDetail(endMonth, rootCategoryId)
-            .map { snapshot ->
-                ExpenseCategoryDetailReport(
-                    month = endMonth,
-                    rootCategoryId = rootCategoryId,
-                    loaded = true,
-                    details = snapshot.details,
-                    trend = snapshot.trend,
-                )
-            }
+    fun statisticsSummaryFor(month: YearMonth): Flow<StatisticsReport> =
+        statisticsSummaryFor(StatisticsPeriod.Month(month))
+
+    fun statisticsSummaryFor(period: StatisticsPeriod): Flow<StatisticsReport> {
+        val anchor = statisticsAnchorMonth(period)
+        return repository.statistics.summary(period)
+            .map { StatisticsReport(anchor, value = it, period = period) }
             .retryWhen { error, _ ->
                 emit(
-                    ExpenseCategoryDetailReport(
-                        month = endMonth,
-                        rootCategoryId = rootCategoryId,
-                        loaded = true,
-                        error = if (error is ArithmeticException) "明细金额超出整数范围" else error.message ?: "明细读取失败",
+                    StatisticsReport(
+                        month = anchor,
+                        error = if (error is ArithmeticException) "统计金额超出整数范围" else error.message ?: "统计读取失败",
+                        period = period,
                     ),
                 )
                 kotlinx.coroutines.delay(5000)
                 true
             }
+    }
 
-    fun monthDetailsFor(month: YearMonth): Flow<MonthDetailsReport> =
-        repository.statistics.monthDetails(month)
-            .map { MonthDetailsReport(month, value = it) }
+    fun sixMonthTrendFor(endMonth: YearMonth): Flow<StatisticsSixMonthTrendReport> =
+        periodTrendFor(StatisticsPeriod.Month(endMonth))
+
+    fun periodTrendFor(period: StatisticsPeriod): Flow<StatisticsSixMonthTrendReport> {
+        val anchor = statisticsAnchorMonth(period)
+        return repository.statistics.periodTrend(period)
+            .map { StatisticsSixMonthTrendReport(anchor, value = it, period = period) }
             .retryWhen { error, _ ->
-                emit(MonthDetailsReport(month, error = if (error is ArithmeticException) "明细金额超出整数范围" else
-                    error.message ?: "明细读取失败"))
+                emit(
+                    StatisticsSixMonthTrendReport(
+                        endMonth = anchor,
+                        error = if (error is ArithmeticException) "趋势金额超出整数范围" else error.message ?: "趋势读取失败",
+                        period = period,
+                    ),
+                )
                 kotlinx.coroutines.delay(5000)
                 true
             }
+    }
+
+    fun expenseCategoryDetailFor(endMonth: YearMonth, rootCategoryId: Long?): Flow<ExpenseCategoryDetailReport> =
+        expenseCategoryDetailFor(StatisticsPeriod.Month(endMonth), rootCategoryId)
+
+    fun expenseCategoryDetailFor(period: StatisticsPeriod, rootCategoryId: Long?): Flow<ExpenseCategoryDetailReport> {
+        val anchor = statisticsAnchorMonth(period)
+        return repository.statistics.expenseCategoryDetail(period, rootCategoryId)
+            .map { snapshot ->
+                ExpenseCategoryDetailReport(
+                    month = anchor,
+                    rootCategoryId = rootCategoryId,
+                    loaded = true,
+                    details = snapshot.details,
+                    trend = snapshot.trend,
+                    period = period,
+                )
+            }
+            .retryWhen { error, _ ->
+                emit(
+                    ExpenseCategoryDetailReport(
+                        month = anchor,
+                        rootCategoryId = rootCategoryId,
+                        loaded = true,
+                        error = if (error is ArithmeticException) "明细金额超出整数范围" else error.message ?: "明细读取失败",
+                        period = period,
+                    ),
+                )
+                kotlinx.coroutines.delay(5000)
+                true
+            }
+    }
+
+    fun monthDetailsFor(month: YearMonth): Flow<MonthDetailsReport> =
+        periodDetailsFor(StatisticsPeriod.Month(month))
+
+    fun periodDetailsFor(period: StatisticsPeriod): Flow<MonthDetailsReport> {
+        val anchor = statisticsAnchorMonth(period)
+        return repository.statistics.periodDetails(period)
+            .map { MonthDetailsReport(anchor, value = it, period = period) }
+            .retryWhen { error, _ ->
+                emit(
+                    MonthDetailsReport(
+                        month = anchor,
+                        error = if (error is ArithmeticException) "明细金额超出整数范围" else error.message ?: "明细读取失败",
+                        period = period,
+                    ),
+                )
+                kotlinx.coroutines.delay(5000)
+                true
+            }
+    }
+
+    fun setStatisticsGranularity(granularity: StatisticsGranularity) {
+        if (granularity == StatisticsGranularity.YEAR && selectedStatisticsYear.value == null) {
+            selectedStatisticsYear.value = currentStatisticsMonth().year
+        }
+        _statisticsGranularity.value = granularity
+    }
+
+    fun selectStatisticsPeriod(period: StatisticsPeriod) {
+        when (period) {
+            is StatisticsPeriod.Month -> {
+                selectedStatisticsMonth.value = period.yearMonth
+                _statisticsGranularity.value = StatisticsGranularity.MONTH
+            }
+            is StatisticsPeriod.Year -> {
+                selectedStatisticsYear.value = period.year
+                _statisticsGranularity.value = StatisticsGranularity.YEAR
+            }
+        }
+    }
 
     fun selectStatisticsMonth(month: YearMonth) {
-        require(!month.isBefore(YearMonth.of(1900, 1)) && !month.isAfter(YearMonth.of(2100, 12))) { "统计月份超出范围" }
-        selectedStatisticsMonth.value = month
+        selectStatisticsPeriod(StatisticsPeriod.Month(month))
     }
     fun toggleCategoryPinned(direction: String, categoryId: Long) = action {
         repository.toggleCategoryPinned(direction, categoryId)

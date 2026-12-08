@@ -13,7 +13,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.rotate
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,11 +50,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
-import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toBitmap
 import dev.count.ledger.R
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
@@ -104,6 +100,7 @@ import dev.count.ledger.data.OpeningConfirmation
 import dev.count.ledger.data.ReceiptExpenseOption
 import dev.count.ledger.data.SearchDatePreset
 import dev.count.ledger.data.SearchHistoryPrefs
+import dev.count.ledger.data.StatisticsPeriod
 import dev.count.ledger.data.receiptTypes
 import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
 import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
@@ -325,7 +322,7 @@ private fun LedgerContent(
         val allLedgerDailySummaries by model.allLedgerDailySummaries.collectAsStateWithLifecycle()
         val homeMonth by model.homeMonth.collectAsStateWithLifecycle()
         val homeOverview by model.homeOverview.collectAsStateWithLifecycle()
-        val statisticsMonth by model.statisticsMonth.collectAsStateWithLifecycle()
+        val statisticsPeriod by model.statisticsPeriod.collectAsStateWithLifecycle()
         val statisticsReport by model.statisticsReport.collectAsStateWithLifecycle()
         val statisticsSixMonthTrend by model.statisticsSixMonthTrend.collectAsStateWithLifecycle()
         val homeScrollState = rememberScrollState()
@@ -648,6 +645,26 @@ private fun LedgerContent(
                                             if (page == 1) CountGlassIconButton(onClick = { navigateTo(CountRoute.AccountEdit()) }, enabled = !busy) {
                                                 Icon(MiuixIcons.Symbol.Add.toImageVector(), contentDescription = "添加账户", modifier = Modifier.size(28.dp))
                                             }
+                                            if (page == 2) {
+                                                GlassTabRow(
+                                                    tabs = listOf("月", "年"),
+                                                    selectedIndex = if (statisticsPeriod.isYear) 1 else 0,
+                                                    onSelect = { index ->
+                                                        model.setStatisticsGranularity(
+                                                            if (index == 1) StatisticsGranularity.YEAR else StatisticsGranularity.MONTH,
+                                                        )
+                                                    },
+                                                    backdrop = pageBackdrop,
+                                                    height = 38.dp,
+                                                    tabGap = 4.dp,
+                                                    modifier = Modifier
+                                                        .width(100.dp)
+                                                        .testTag("统计维度切换"),
+                                                    colors = GlassTabRowDefaults.primaryColors().copy(
+                                                        selectedContentColor = MiuixTheme.colorScheme.onPrimary,
+                                                    ),
+                                                )
+                                            }
                                         },
                                     )
                                 },
@@ -865,16 +882,16 @@ private fun LedgerContent(
                                                 .verticalScroll(statisticsScrollState).padding(contentPadding)
                                                 .testTag("统计首页滚动")) {
                                                 StatisticsHomeContent(
-                                                    month = statisticsMonth,
+                                                    period = statisticsPeriod,
                                                     summaryReport = statisticsReport,
                                                     trendReport = statisticsSixMonthTrend,
                                                     state = state,
-                                                    onMonth = model::selectStatisticsMonth,
-                                                    onOpenMonthlyExpense = { navigateTo(CountRoute.StatisticsMonthly("EXPENSE", statisticsMonth.toString())) },
-                                                    onOpenExpenseTrend = { navigateTo(CountRoute.StatisticsTrend("EXPENSE", statisticsMonth.toString())) },
-                                                    onOpenMonthlyIncome = { navigateTo(CountRoute.StatisticsMonthly("INCOME", statisticsMonth.toString())) },
-                                                    onOpenIncomeTrend = { navigateTo(CountRoute.StatisticsTrend("INCOME", statisticsMonth.toString())) },
-                                                    onOpenSurplusTrend = { navigateTo(CountRoute.StatisticsTrend("SURPLUS", statisticsMonth.toString())) },
+                                                    onPeriod = model::selectStatisticsPeriod,
+                                                    onOpenMonthlyExpense = { navigateTo(CountRoute.StatisticsMonthly("EXPENSE", statisticsPeriod.routeKey)) },
+                                                    onOpenExpenseTrend = { navigateTo(CountRoute.StatisticsTrend("EXPENSE", statisticsPeriod.routeKey)) },
+                                                    onOpenMonthlyIncome = { navigateTo(CountRoute.StatisticsMonthly("INCOME", statisticsPeriod.routeKey)) },
+                                                    onOpenIncomeTrend = { navigateTo(CountRoute.StatisticsTrend("INCOME", statisticsPeriod.routeKey)) },
+                                                    onOpenSurplusTrend = { navigateTo(CountRoute.StatisticsTrend("SURPLUS", statisticsPeriod.routeKey)) },
                                                 )
                                             }
                                         }
@@ -886,26 +903,26 @@ private fun LedgerContent(
                 }
                 entry<CountRoute.StatisticsMonthly>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val direction = if (route.direction == "INCOME") "INCOME" else "EXPENSE"
-                    val initialMonth = route.month ?: statisticsMonth.toString()
-                    var detailMonthText by rememberSaveable(direction, initialMonth) { mutableStateOf(initialMonth) }
-                    val detailMonth = YearMonth.parse(detailMonthText)
-                    val report by remember(detailMonth) { model.monthDetailsFor(detailMonth) }
+                    val initialPeriodKey = StatisticsPeriod.parseOrNull(route.period)?.routeKey ?: statisticsPeriod.routeKey
+                    var detailPeriodKey by rememberSaveable(direction, initialPeriodKey) { mutableStateOf(initialPeriodKey) }
+                    val detailPeriod = StatisticsPeriod.parseOrNull(detailPeriodKey) ?: statisticsPeriod
+                    val report by remember(detailPeriod) { model.periodDetailsFor(detailPeriod) }
                         .collectAsStateWithLifecycle(MonthDetailsReport())
                     val batchSelection = rememberLongBatchSelectionState(route)
                     var visibleEntries by remember(route) { mutableStateOf<List<LedgerEntrySummary>>(emptyList()) }
-                    val visibleEntriesLoaded = report.month == detailMonth && (report.value != null || report.error != null)
+                    val visibleEntriesLoaded = report.period == detailPeriod && (report.value != null || report.error != null)
                     val visibleEntryKeys = remember(visibleEntries) {
                         visibleEntries.mapTo(HashSet()) { it.transaction.id }
                     }
                     BindBatchSelectionKeys(batchSelection, visibleEntryKeys, loaded = visibleEntriesLoaded)
                     BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
                     SecondaryPage(
-                        title = if (batchSelection.active) {
-                            batchSelectionTitle(batchSelection.selectedKeys.size)
-                        } else if (direction == "EXPENSE") {
-                            "当月支出"
-                        } else {
-                            "当月收入"
+                        title = when {
+                            batchSelection.active -> batchSelectionTitle(batchSelection.selectedKeys.size)
+                            detailPeriod.isYear && direction == "EXPENSE" -> "年度支出"
+                            detailPeriod.isYear -> "年度收入"
+                            direction == "EXPENSE" -> "当月支出"
+                            else -> "当月收入"
                         },
                         onBack = { popBack() },
                         navigationIcon = if (batchSelection.active) {
@@ -945,13 +962,13 @@ private fun LedgerContent(
                     ) {
                         StatisticsMonthlyDetailScreen(
                             direction = direction,
-                            month = detailMonth,
+                            period = detailPeriod,
                             report = report,
                             state = state,
-                            onMonth = { detailMonthText = it.toString() },
+                            onPeriod = { detailPeriodKey = it.routeKey },
                             onOpenCategory = { categoryId ->
                                 val key = categoryId?.toString() ?: "unclassified"
-                                navigateTo(CountRoute.StatisticsCategory(direction, key, detailMonth.toString()))
+                                navigateTo(CountRoute.StatisticsCategory(direction, key, detailPeriod.routeKey))
                             },
                             onOpenTransaction = { txId -> navigateTo(CountRoute.TransactionDetail(txId)) },
                             selectionMode = batchSelection.active,
@@ -966,37 +983,43 @@ private fun LedgerContent(
                     val direction = if (route.direction == "INCOME") "INCOME" else "EXPENSE"
                     val categoryKey = route.categoryKey
                     val rootCategoryId = categoryKey.takeIf { it != "unclassified" }?.toLongOrNull()
-                    val initialMonth = route.month ?: statisticsMonth.toString()
-                    var detailMonthText by rememberSaveable(direction, categoryKey, initialMonth) { mutableStateOf(initialMonth) }
-                    val detailMonth = YearMonth.parse(detailMonthText)
+                    val initialPeriodKey = StatisticsPeriod.parseOrNull(route.period)?.routeKey ?: statisticsPeriod.routeKey
+                    var detailPeriodKey by rememberSaveable(direction, categoryKey, initialPeriodKey) { mutableStateOf(initialPeriodKey) }
+                    val detailPeriod = StatisticsPeriod.parseOrNull(detailPeriodKey) ?: statisticsPeriod
                     val (report, trendReport) = if (direction == "EXPENSE") {
-                        val expenseDetailReport by remember(detailMonth, rootCategoryId) {
-                            model.expenseCategoryDetailFor(detailMonth, rootCategoryId)
+                        val expenseDetailReport by remember(detailPeriod, rootCategoryId) {
+                            model.expenseCategoryDetailFor(detailPeriod, rootCategoryId)
                         }.collectAsStateWithLifecycle(ExpenseCategoryDetailReport())
                         MonthDetailsReport(
                             month = expenseDetailReport.month,
                             value = expenseDetailReport.details,
                             error = expenseDetailReport.error,
+                            period = expenseDetailReport.period,
                         ) to CategoryTrendReport(
                             endMonth = expenseDetailReport.month,
                             rootCategoryId = expenseDetailReport.rootCategoryId,
                             loaded = expenseDetailReport.loaded,
                             value = expenseDetailReport.trend,
                             error = expenseDetailReport.error,
+                            period = expenseDetailReport.period,
                         )
                     } else {
-                        val incomeDetailReport by remember(detailMonth) {
-                            model.monthDetailsFor(detailMonth)
+                        val incomeDetailReport by remember(detailPeriod) {
+                            model.periodDetailsFor(detailPeriod)
                         }.collectAsStateWithLifecycle(MonthDetailsReport())
                         incomeDetailReport to CategoryTrendReport(
-                            endMonth = detailMonth,
+                            endMonth = when (detailPeriod) {
+                                is StatisticsPeriod.Month -> detailPeriod.yearMonth
+                                is StatisticsPeriod.Year -> YearMonth.of(detailPeriod.year, 12)
+                            },
                             rootCategoryId = rootCategoryId,
                             loaded = true,
+                            period = detailPeriod,
                         )
                     }
                     val batchSelection = rememberLongBatchSelectionState(route)
                     var visibleEntries by remember(route) { mutableStateOf<List<LedgerEntrySummary>>(emptyList()) }
-                    val visibleEntriesLoaded = report.month == detailMonth && (report.value != null || report.error != null)
+                    val visibleEntriesLoaded = report.period == detailPeriod && (report.value != null || report.error != null)
                     val visibleEntryKeys = remember(visibleEntries) {
                         visibleEntries.mapTo(HashSet()) { it.transaction.id }
                     }
@@ -1049,11 +1072,11 @@ private fun LedgerContent(
                         StatisticsCategoryDetailScreen(
                             direction = direction,
                             rootCategoryId = rootCategoryId,
-                            month = detailMonth,
+                            period = detailPeriod,
                             report = report,
                             trendReport = trendReport,
                             state = state,
-                            onMonth = { detailMonthText = it.toString() },
+                            onPeriod = { detailPeriodKey = it.routeKey },
                             onOpenTransaction = { txId -> navigateTo(CountRoute.TransactionDetail(txId)) },
                             selectionMode = batchSelection.active,
                             selectedIds = batchSelection.selectedKeys,
@@ -1065,31 +1088,31 @@ private fun LedgerContent(
                 }
                 entry<CountRoute.StatisticsTrend>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val kind = route.kind
-                    val initialMonth = route.month ?: statisticsMonth.toString()
-                    var detailMonthText by rememberSaveable(kind, initialMonth) { mutableStateOf(initialMonth) }
-                    val detailMonth = YearMonth.parse(detailMonthText)
-                    val report by remember(detailMonth) { model.sixMonthTrendFor(detailMonth) }
+                    val initialPeriodKey = StatisticsPeriod.parseOrNull(route.period)?.routeKey ?: statisticsPeriod.routeKey
+                    var detailPeriodKey by rememberSaveable(kind, initialPeriodKey) { mutableStateOf(initialPeriodKey) }
+                    val detailPeriod = StatisticsPeriod.parseOrNull(detailPeriodKey) ?: statisticsPeriod
+                    val report by remember(detailPeriod) { model.periodTrendFor(detailPeriod) }
                         .collectAsStateWithLifecycle(StatisticsSixMonthTrendReport())
                     val title = when (kind) {
-                        "INCOME" -> "逐月收入"
-                        "SURPLUS" -> "逐月收支"
-                        else -> "逐月支出"
+                        "INCOME" -> if (detailPeriod.isYear) "全年逐月收入" else "逐月收入"
+                        "SURPLUS" -> if (detailPeriod.isYear) "全年逐月收支" else "逐月收支"
+                        else -> if (detailPeriod.isYear) "全年逐月支出" else "逐月支出"
                     }
                     SecondaryPage(title = title, onBack = { popBack() }) {
                         if (kind == "SURPLUS") {
                             StatisticsSurplusTrendDetailScreen(
-                                endMonth = detailMonth,
+                                period = detailPeriod,
                                 report = report,
                                 state = state,
-                                onMonth = { detailMonthText = it.toString() },
+                                onPeriod = { detailPeriodKey = it.routeKey },
                             )
                         } else {
                             StatisticsMonthlyTrendDetailScreen(
                                 direction = if (kind == "INCOME") "INCOME" else "EXPENSE",
-                                endMonth = detailMonth,
+                                period = detailPeriod,
                                 report = report,
                                 state = state,
-                                onMonth = { detailMonthText = it.toString() },
+                                onPeriod = { detailPeriodKey = it.routeKey },
                                 onOpenMonthDetail = { targetMonth ->
                                     val dir = if (kind == "INCOME") "INCOME" else "EXPENSE"
                                     navigateTo(CountRoute.StatisticsMonthly(dir, targetMonth.toString()))
@@ -1250,41 +1273,24 @@ private fun LedgerContent(
                                 )
                             }
                             SmallTitle("关于")
-                            val brandIconBitmap = remember(context) {
-                                runCatching {
-                                    ContextCompat.getDrawable(context, R.drawable.ic_ledger)
-                                        ?.toBitmap(120, 120)
-                                        ?.asImageBitmap()
-                                }.getOrNull()
-                            }
                             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.PagePadding), insideMargin = PaddingValues(0.dp)) {
-                                BasicComponent(
+                                ArrowPreference(
                                     insideMargin = CountUiDefaults.RowPadding,
-                                    startAction = if (brandIconBitmap != null) {
-                                        {
-                                            Image(
-                                                bitmap = brandIconBitmap,
-                                                contentDescription = null,
-                                                modifier = Modifier.padding(end = 12.dp).size(40.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    title = stringResource(R.string.app_name),
-                                    summary = "离线个人记账 · Room Schema 10",
-                                )
-                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "版本", summary = versionName)
-                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                BasicComponent(
-                                    insideMargin = CountUiDefaults.RowPadding,
-                                    title = "构建信息",
-                                    summary = "${BuildConfig.SOURCE_REVISION} · ${BuildConfig.BUILD_TIME}",
+                                    title = "关于",
+                                    summary = versionName,
+                                    modifier = Modifier.testTag("设置-关于"),
+                                    onClick = { navigateTo(CountRoute.About) },
                                 )
                             }
                         }
                     }
+                }
+
+                entry<CountRoute.About>(swipeDismiss = swipeBackDirection) {
+                    AboutScreen(
+                        onBack = { popBack() },
+                        onShowMessage = showMessage,
+                    )
                 }
 
                 entry<CountRoute.Trash>(swipeDismiss = swipeBackDirection) {
@@ -2348,6 +2354,7 @@ internal fun SecondaryPage(title: String, onBack: () -> Unit,
                           navigationIcon: (@Composable () -> Unit)? = null,
                           actions: @Composable RowScope.() -> Unit = {},
                           recordingSnackbar: Boolean = false,
+                          titleAlpha: () -> Float = { 1f },
                           topBarBottomContent: @Composable () -> Unit = {},
                           floatingActionButton: @Composable () -> Unit = {},
                           floatingToolbar: @Composable () -> Unit = {},
@@ -2364,6 +2371,7 @@ internal fun SecondaryPage(title: String, onBack: () -> Unit,
                 backdrop = backdrop,
                 progressiveBlur = true,
                 scrollBehavior = scrollBehavior,
+                titleAlpha = titleAlpha,
                 modifier = Modifier.testTag("二级页面顶栏").semantics { isTraversalGroup = true },
                 navigationIcon = navigationIcon ?: {
                     CountGlassIconButton(onClick = onBack) { Icon(MiuixIcons.Symbol.Back.toImageVector(), contentDescription = "返回", modifier = Modifier.size(28.dp).mirrorInRtl()) }
