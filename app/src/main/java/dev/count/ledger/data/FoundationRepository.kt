@@ -63,6 +63,7 @@ class FoundationRepository(private val database: LedgerDatabase) {
         readPinnedCategoryIds(json, "pinned_income_categories").toSet()
     }
     val pinnedHomeBudgetId = dao.settings().map(::readPinnedHomeBudgetId)
+    val showHomeBudget = dao.settings().map(::readShowHomeBudget)
 
     fun observeRecentBackups(limit: Int = 20): Flow<List<BackupMetadata>> =
         database.backup().observeRecent(limit)
@@ -175,6 +176,12 @@ class FoundationRepository(private val database: LedgerDatabase) {
 
     suspend fun clearPinnedHomeBudgetIfMatches(planId: Long) = database.withTransaction {
         clearPinnedHomeBudgetInTransaction(dao, planId)
+    }
+
+    suspend fun setShowHomeBudget(enabled: Boolean) = database.withTransaction {
+        val settings = JSONObject(dao.currentSettings() ?: "{}")
+        settings.put(SHOW_HOME_BUDGET_KEY, enabled)
+        dao.saveSettings(AppSettings(settingsJson = settings.toString(), updatedAt = System.currentTimeMillis()))
     }
 
     private suspend fun validateActiveBudgetForHome(planId: Long) {
@@ -306,6 +313,7 @@ class FoundationRepository(private val database: LedgerDatabase) {
         val accountTypes = listOf("CASH", "BANK", "WALLET", "PLATFORM", "OTHER")
         val homeBillCounts = listOf(3, 5, 8, 10)
         private const val PINNED_HOME_BUDGET_KEY = "pinned_home_budget_id"
+        private const val SHOW_HOME_BUDGET_KEY = "show_home_budget"
         private const val WECHAT_AUTO_RECORD_KEY = "auto_record_wechat_enabled"
         private const val AUTO_RECORD_MASTER_ENABLED_KEY = "auto_record_master_enabled"
         private const val WECHAT_HISTORY_DETAIL_KEY = "auto_record_wechat_history_detail_enabled"
@@ -350,6 +358,10 @@ class FoundationRepository(private val database: LedgerDatabase) {
             else if (raw is String) raw.toLongOrNull()?.takeIf { it > 0L }
             else null
         }.getOrNull()
+
+        private fun readShowHomeBudget(json: String?): Boolean = runCatching {
+            (JSONObject(json ?: "{}").opt(SHOW_HOME_BUDGET_KEY) as? Boolean) ?: true
+        }.getOrDefault(true)
 
         internal suspend fun clearPinnedHomeBudgetInTransaction(dao: FoundationDao, planId: Long) {
             val settings = JSONObject(dao.currentSettings() ?: "{}")

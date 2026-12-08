@@ -141,8 +141,11 @@ internal fun BudgetManagement(
                                         Icon(MiuixIcons.Symbol.Pin.toImageVector(), contentDescription = null,
                                             modifier = Modifier.size(CountUiDefaults.TrailingIconSize),
                                             tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                        Text("已固定到首页", color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            style = MiuixTheme.textStyles.footnote1)
+                                        Text(
+                                            if (state.showHomeBudget) "已固定到首页" else "已固定到首页（首页显示已关闭）",
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            style = MiuixTheme.textStyles.footnote1,
+                                        )
                                     }
                                 }
                             },

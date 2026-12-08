@@ -1165,6 +1165,18 @@ private fun LedgerContent(
                                     modifier = Modifier.testTag("设置-首页显示条数"),
                                 )
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                SwitchPreference(
+                                    title = "首页显示预算",
+                                    summary = "有生效预算时在首页概览展示进度",
+                                    checked = state.showHomeBudget,
+                                    enabled = !busy,
+                                    insideMargin = CountUiDefaults.RowPadding,
+                                    modifier = Modifier.testTag("设置-首页显示预算"),
+                                    onCheckedChange = { enabled ->
+                                        model.setShowHomeBudget(enabled)
+                                    },
+                                )
+                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 BillLocationSettings(model, billLocationSettings, busy)
                             }
                             SmallTitle("外观")
@@ -1198,6 +1210,7 @@ private fun LedgerContent(
                                 ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "分类管理", summary = "整理收入与支出分类", onClick = { navigateTo(CountRoute.Categories) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "预算管理",
+                                    summary = "设置月度或分类支出预算",
                                     onClick = { navigateTo(CountRoute.Budgets) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "记忆规则",

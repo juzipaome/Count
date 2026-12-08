@@ -35,6 +35,7 @@ data class FoundationState(
     val pinnedExpenseCategoryIds: Set<Long> = emptySet(),
     val pinnedIncomeCategoryIds: Set<Long> = emptySet(),
     val pinnedHomeBudgetId: Long? = null,
+    val showHomeBudget: Boolean = true,
     val weChatAutoRecordEnabled: Boolean = false,
     val weChatHistoryDetailEnabled: Boolean = true,
     val automationMasterEnabled: Boolean = false,
@@ -287,7 +288,9 @@ class FoundationViewModel(
         ) { categories, tags, prefs -> Triple(categories, tags, prefs) },
         combine(
             combine(
-                combine(repository.amountsHidden, repository.homeBillCount) { hidden, count -> hidden to count },
+                combine(repository.amountsHidden, repository.homeBillCount, repository.showHomeBudget) { hidden, count, showBudget ->
+                    Triple(hidden, count, showBudget)
+                },
                 combine(
                     combine(
                         repository.automationMasterEnabled,
@@ -366,6 +369,7 @@ class FoundationViewModel(
             pinnedExpenseCategoryIds = pinned.first,
             pinnedIncomeCategoryIds = pinned.second,
             pinnedHomeBudgetId = pinnedHomeBudgetId,
+            showHomeBudget = display.third,
             weChatAutoRecordEnabled = AutomationPlatform.WECHAT in enabledPlatforms,
             weChatHistoryDetailEnabled = automation.historyDetailEnabled,
             automationMasterEnabled = automation.masterEnabled,
@@ -565,6 +569,7 @@ class FoundationViewModel(
     fun archive(value: Category, done: () -> Unit) = action(done) { repository.setCategoryArchived(value, !value.archived) }
     fun toggleHidden(hidden: Boolean) = action { repository.setAmountsHidden(hidden) }
     fun setHomeBillCount(count: Int) = action { repository.setHomeBillCount(count) }
+    fun setShowHomeBudget(enabled: Boolean) = action { repository.setShowHomeBudget(enabled) }
     fun setAutomationMasterEnabled(enabled: Boolean) = action {
         repository.setAutomationMasterEnabled(enabled)
     }

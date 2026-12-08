@@ -41,6 +41,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal enum class HomeBudgetStateKind {
     LOADING,
     ERROR,
+    HIDDEN,
     NONE_ACTIVE,
     NEEDS_SELECTION,
     ACTIVE,
@@ -56,7 +57,8 @@ internal data class HomeOverviewNotice(val text: String, val isError: Boolean = 
 
 internal data class HomeOverviewPresentation(
     val budgetState: HomeBudgetStateKind,
-    val budgetTitle: String,
+    val showBudgetSection: Boolean,
+    val budgetTitle: String?,
     val budgetSubtitle: String?,
     val budgetUsedText: String?,
     val budgetRemainingLabel: String?,
@@ -119,21 +121,21 @@ internal fun presentHomeOverview(
     val formatAmount: (Long) -> String = { minor -> Money.format(minor) }
 
     val budgetError = budgetProgress.error ?: budgetPeriods.error
-    val activeBudgets = if (budgetError == null && budgetProgress.loaded) {
+    val activeBudgets = if (state.showHomeBudget && budgetError == null && budgetProgress.loaded) {
         budgetProgress.values
     } else emptyList()
     val pinnedMatch = state.pinnedHomeBudgetId?.let { pinnedId ->
         activeBudgets.firstOrNull { it.plan.id == pinnedId }
     }
     val selectedBudget: BudgetProgress? = when {
-        budgetError != null || !budgetProgress.loaded -> null
+        !state.showHomeBudget || budgetError != null || !budgetProgress.loaded -> null
         pinnedMatch != null -> pinnedMatch
         activeBudgets.size == 1 -> activeBudgets.single()
         else -> null
     }
 
     val budgetState: HomeBudgetStateKind
-    val budgetTitle: String
+    val budgetTitle: String?
     var budgetSubtitle: String? = null
     var budgetUsedText: String? = null
     var budgetRemainingLabel: String? = null
@@ -142,14 +144,17 @@ internal fun presentHomeOverview(
     var budgetTrack: HomeBudgetTrackState? = null
     var budgetIsError = false
 
-    if (budgetError != null) {
+    if (!state.showHomeBudget) {
+        budgetState = HomeBudgetStateKind.HIDDEN
+        budgetTitle = null
+    } else if (budgetError != null) {
         budgetState = HomeBudgetStateKind.ERROR
         budgetTitle = "预算读取失败"
         budgetSubtitle = budgetError
         budgetIsError = true
     } else if (!budgetProgress.loaded) {
         budgetState = HomeBudgetStateKind.LOADING
-        budgetTitle = "读取中"
+        budgetTitle = null
     } else if (selectedBudget != null) {
         val overAmount = try {
             if (selectedBudget.remaining < 0L) Math.negateExact(selectedBudget.remaining) else null
@@ -184,8 +189,12 @@ internal fun presentHomeOverview(
         budgetSubtitle = "去预算管理选一个固定到首页"
     } else {
         budgetState = HomeBudgetStateKind.NONE_ACTIVE
-        budgetTitle = "设置预算"
+        budgetTitle = null
     }
+
+    val showBudgetSection = budgetState == HomeBudgetStateKind.ACTIVE ||
+        budgetState == HomeBudgetStateKind.NEEDS_SELECTION ||
+        budgetState == HomeBudgetStateKind.ERROR
 
     val matchedOverview = homeOverview.value?.takeIf { homeOverview.month == month }
     val matchedOverviewError = homeOverview.error?.takeIf { homeOverview.month == month }
@@ -237,6 +246,7 @@ internal fun presentHomeOverview(
 
     return HomeOverviewPresentation(
         budgetState = budgetState,
+        showBudgetSection = showBudgetSection,
         budgetTitle = budgetTitle,
         budgetSubtitle = budgetSubtitle,
         budgetUsedText = budgetUsedText,
@@ -264,32 +274,52 @@ internal fun HomeOverviewCard(
     onManageBudget: () -> Unit = {},
 ) {
     val presentation = presentHomeOverview(month, state, budgetPlans, budgetProgress, budgetPeriods, homeOverview, today)
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navTransitionSource(
-                route = CountRoute.Budgets,
-                containerColor = MiuixTheme.colorScheme.surfaceContainer,
-                cornerRadius = CardDefaults.CornerRadius,
-                sourceKey = "home-overview-card",
-            )
-            .semantics { role = Role.Button }
-            .testTag("首页概览卡片"),
-        insideMargin = CountUiDefaults.CardPadding,
-        showIndication = true,
-        onClick = onManageBudget,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = presentation.budgetTitle,
-                    style = MiuixTheme.textStyles.title4,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (presentation.budgetIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("首页概览-预算标题"),
+    if (presentation.showBudgetSection) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navTransitionSource(
+                    route = CountRoute.Budgets,
+                    containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                    cornerRadius = CardDefaults.CornerRadius,
+                    sourceKey = "home-overview-card",
                 )
+                .semantics { role = Role.Button }
+                .testTag("首页概览卡片"),
+            insideMargin = CountUiDefaults.CardPadding,
+            showIndication = true,
+            onClick = onManageBudget,
+        ) {
+            HomeOverviewCardContent(presentation)
+        }
+    } else {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("首页概览卡片"),
+            insideMargin = CountUiDefaults.CardPadding,
+        ) {
+            HomeOverviewCardContent(presentation)
+        }
+    }
+}
+
+@Composable
+private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (presentation.showBudgetSection) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                presentation.budgetTitle?.let { title ->
+                    Text(
+                        text = title,
+                        style = MiuixTheme.textStyles.title4,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (presentation.budgetIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("首页概览-预算标题"),
+                    )
+                }
                 presentation.budgetSubtitle?.let { subtitle ->
                     Text(
                         text = subtitle,
@@ -346,64 +376,72 @@ internal fun HomeOverviewCard(
                     BudgetProgressTrack(track = presentation.budgetTrack)
                 }
                 if (presentation.notices.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().testTag("首页概览-状态提示"),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        presentation.notices.forEach { notice ->
-                            Text(
-                                text = notice.text,
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = if (notice.isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                    }
+                    HomeOverviewNotices(presentation.notices)
                 }
             }
             HorizontalDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
-                ) {
-                    Text(
-                        text = "本月支出",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        textAlign = TextAlign.Start,
-                    )
-                    Text(
-                        text = presentation.monthlyExpenseText,
-                        style = MiuixTheme.textStyles.headline1,
-                        color = if (presentation.overviewIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier.testTag("首页概览-本月支出"),
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
-                ) {
-                    Text(
-                        text = "本月结余",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        textAlign = TextAlign.End,
-                    )
-                    Text(
-                        text = presentation.monthlySurplusText,
-                        style = MiuixTheme.textStyles.headline1,
-                        color = if (presentation.overviewIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.testTag("首页概览-本月结余"),
-                    )
-                }
+                Text(
+                    text = "本月支出",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.Start,
+                )
+                Text(
+                    text = presentation.monthlyExpenseText,
+                    style = MiuixTheme.textStyles.headline1,
+                    color = if (presentation.overviewIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.testTag("首页概览-本月支出"),
+                )
             }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
+            ) {
+                Text(
+                    text = "本月结余",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.End,
+                )
+                Text(
+                    text = presentation.monthlySurplusText,
+                    style = MiuixTheme.textStyles.headline1,
+                    color = if (presentation.overviewIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.testTag("首页概览-本月结余"),
+                )
+            }
+        }
+        if (!presentation.showBudgetSection && presentation.notices.isNotEmpty()) {
+            HomeOverviewNotices(presentation.notices)
+        }
+    }
+}
+
+@Composable
+private fun HomeOverviewNotices(notices: List<HomeOverviewNotice>) {
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("首页概览-状态提示"),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        notices.forEach { notice ->
+            Text(
+                text = notice.text,
+                style = MiuixTheme.textStyles.footnote1,
+                color = if (notice.isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
         }
     }
 }
