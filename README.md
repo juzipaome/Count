@@ -4,7 +4,7 @@
 
 # Count 记账
 
-**离线优先 · 精确到分 · Miuix Glass 原生体验的个人记账 Android 应用**
+**离线优先 · 本地自动记账 · Miuix Glass 原生体验的个人记账 Android 应用**
 
 [![Version](https://img.shields.io/badge/Version-0.10.4--schema10-245EDB?style=flat-square)](CHANGELOG.md)
 [![Room Schema](https://img.shields.io/badge/Room%20Schema-10-3482FF?style=flat-square)](app/schemas/)
@@ -20,7 +20,7 @@
 
 ---
 
-离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种整数分精度，当前基线 `0.10.4-schema10` / `versionCode 44` / Room Schema 10）。
+离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.4-schema10` / `versionCode 44` / Room Schema 10）。
 
 ## 界面预览
 
