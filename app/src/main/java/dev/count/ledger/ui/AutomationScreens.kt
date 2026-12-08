@@ -18,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,16 +40,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -74,17 +80,16 @@ import java.time.format.DateTimeFormatter
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
-import top.yukonga.miuix.kmp.basic.DropdownEntry
-import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
-import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
-import top.yukonga.miuix.kmp.glass.glassPopupAnchor
-import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorValue
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -153,6 +158,15 @@ private val platformSwitchSpecs = listOf(
     ),
 )
 
+internal fun formatSelectedPlatformsValue(selectedPlatforms: Set<AutomationPlatform>): String {
+    val count = platformSwitchSpecs.count { it.platform in selectedPlatforms }
+    return when (count) {
+        0 -> "未选择"
+        platformSwitchSpecs.size -> "全部 ${platformSwitchSpecs.size} 个"
+        else -> "已选 $count 个"
+    }
+}
+
 @Composable
 internal fun AutomationSettingsPage(
     state: FoundationState,
@@ -171,6 +185,7 @@ internal fun AutomationSettingsPage(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalHapticFeedback.current
     val isDebuggable = remember(context) { BuildConfig.DEBUG && AutomationDebugLog.isDebuggableBuild(context) }
     var systemEnabled by remember { mutableStateOf(WeChatAccessibilityService.isServiceEnabledInSystem(context)) }
     var overlayEnabled by remember { mutableStateOf(AutomationOverlayController.canDrawOverlays(context)) }
@@ -203,15 +218,11 @@ internal fun AutomationSettingsPage(
     val selectedPlatforms = state.selectedAutomationPlatforms
     val enabledPlatforms = state.enabledAutomationPlatforms
     var showPlatformMenu by remember { mutableStateOf(false) }
-    val selectedPlatformSummary = remember(selectedPlatforms) {
-        val activeTitles = platformSwitchSpecs
-            .filter { it.platform in selectedPlatforms }
-            .map { it.platform.shortName }
-        if (activeTitles.isEmpty()) {
-            "未选择平台，点击勾选"
-        } else {
-            "已选 ${activeTitles.size} 个：${activeTitles.joinToString("、")}"
-        }
+    val selectedPlatformValue = remember(selectedPlatforms) {
+        formatSelectedPlatformsValue(selectedPlatforms)
+    }
+    LaunchedEffect(masterEnabled) {
+        if (!masterEnabled) showPlatformMenu = false
     }
     fun openAccessibilitySettings() {
         runCatching {
@@ -287,56 +298,84 @@ internal fun AutomationSettingsPage(
 
         AnimatedVisibility(visible = masterEnabled) {
             Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing)) {
+                // Mirrors Miuix 0.9.5-rc04 GlassDropdownPreference endActions + GlassDropdownPopup for multi-select.
                 val platformAnchor = rememberGlassPopupAnchor()
+                var platformAnchorBounds by remember { mutableStateOf<Rect?>(null) }
                 val backdrop = LocalCountBackdrop.current
-                val platformChevron: @Composable () -> Unit = { FormChoiceChevron() }
+                val actionColor = if (!busy) {
+                    MiuixTheme.colorScheme.onSurfaceVariantActions
+                } else {
+                    MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                }
                 Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassPopupAnchor(
-                            anchor = platformAnchor,
-                            cornerRadius = 16.dp,
-                            floating = false,
-                        ),
+                    modifier = Modifier.fillMaxWidth(),
                     insideMargin = PaddingValues(0.dp),
                 ) {
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
                         title = "平台自动识别",
-                        summary = selectedPlatformSummary,
                         modifier = Modifier.testTag("平台自动识别入口"),
                         enabled = !busy,
-                        onClick = { showPlatformMenu = !showPlatformMenu },
+                        role = Role.DropdownList,
+                        holdDownState = showPlatformMenu,
+                        onClick = {
+                            if (!showPlatformMenu && platformAnchorBounds == null) return@BasicComponent
+                            val next = !showPlatformMenu
+                            showPlatformMenu = next
+                            if (next) {
+                                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            }
+                        },
                         endActions = {
-                            Box(Modifier.glassPopupAnchorContent(platformAnchor)) { platformChevron() }
+                            Row(
+                                modifier = Modifier
+                                    .glassPopupAnchorValue(platformAnchor)
+                                    .onGloballyPositioned { coords ->
+                                        if (!showPlatformMenu && coords.isAttached) {
+                                            platformAnchorBounds = coords.boundsInWindow()
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = selectedPlatformValue,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .weight(1f, fill = false),
+                                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                                    color = actionColor,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                DropdownArrowEndAction(actionColor = actionColor)
+                            }
                         },
                     )
                 }
                 TopLayer {
-                    GlassIconDropdownMenu(
-                        show = showPlatformMenu && masterEnabled,
+                    GlassDropdownPopup(
+                        show = showPlatformMenu && masterEnabled && platformAnchorBounds != null,
                         onDismissRequest = { showPlatformMenu = false },
-                        anchor = platformAnchor,
-                        anchorContent = platformChevron,
-                        entries = listOf(
-                            DropdownEntry(
-                                items = platformSwitchSpecs.map { spec ->
-                                    val checked = spec.platform in selectedPlatforms
-                                    DropdownItem(
-                                        text = spec.title,
-                                        selected = checked,
-                                        onClick = {
-                                            if (!busy) {
-                                                togglePlatformWithAccessibility(spec.platform, !checked)
-                                            }
-                                        },
-                                    )
-                                },
-                            ),
-                        ),
+                        anchorBounds = platformAnchorBounds ?: Rect.Zero,
                         backdrop = backdrop,
-                        collapseOnSelection = false,
-                    )
+                        anchor = platformAnchor,
+                    ) {
+                        platformSwitchSpecs.forEach { spec ->
+                            val checked = spec.platform in selectedPlatforms
+                            GlassPopupItem(
+                                text = spec.title,
+                                selected = checked,
+                                enabled = !busy,
+                                onClick = {
+                                    if (!busy) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                        togglePlatformWithAccessibility(spec.platform, !checked)
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
 
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {

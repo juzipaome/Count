@@ -6,7 +6,7 @@
 
 **离线优先 · 本地自动记账 · Miuix Glass 原生体验的个人记账 Android 应用**
 
-[![Version](https://img.shields.io/badge/Version-0.10.5--schema10-245EDB?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.10.6--schema10-245EDB?style=flat-square)](CHANGELOG.md)
 [![Room Schema](https://img.shields.io/badge/Room%20Schema-10-3482FF?style=flat-square)](app/schemas/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
 [![Miuix](https://img.shields.io/badge/Miuix-0.9.5--rc04-0F9D58?style=flat-square)](https://github.com/compose-miuix-ui/miuix)
@@ -20,7 +20,7 @@
 
 ---
 
-离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.5-schema10` / `versionCode 45` / Room Schema 10）。
+离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.6-schema10` / `versionCode 46` / Room Schema 10）。
 
 ## 界面预览
 

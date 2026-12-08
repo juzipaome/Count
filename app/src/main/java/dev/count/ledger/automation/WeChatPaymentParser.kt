@@ -29,6 +29,13 @@ data class WeChatCaptureSnapshot(
     val liveCheckoutAt: Long? = null,
 )
 
+internal data class ExtractedOccurredAt(
+    val epochMs: Long,
+    val evidenced: Boolean,
+    val hasSeconds: Boolean,
+    val matchedLabel: String? = null,
+)
+
 data class WeChatParsedDraft(
     val amountMinor: Long?,
     val amountStatus: AmountExtractionStatus,
@@ -55,6 +62,8 @@ data class WeChatParsedDraft(
     val itemNames: List<String> = emptyList(),
     val discountMinor: Long = 0L,
     val transferToAccountHint: String? = null,
+    val timeHasSeconds: Boolean = false,
+    val matchedTimeLabel: String? = null,
 )
 
 sealed interface WeChatParseOutcome {
@@ -405,7 +414,7 @@ object WeChatPaymentParser {
         val tradeId = extractTradeId(healedLines)
         val platformTradeIds = extractAllTradeIds(healedLines, labels = strictPlatformTradeIdLabels)
         val merchantOrderNos = extractAllTradeIds(healedLines, labels = refundFallbackAliasLabels)
-        val (occurredAt, timeEvidenced) = extractOccurredAt(healedLines, snapshot.capturedAtEpochMs)
+        val occurredTime = extractOccurredAtDetailed(healedLines, snapshot.capturedAtEpochMs)
         val merchant = extractMerchant(healedLines, isHistoryDetail = false, transactionType = TX_TYPE_EXPENSE)
         val paymentHint = extractPaymentMethodHint(healedLines)
         val cardTail4 = extractEphemeralCardTail4(rawNormalizedLines, paymentHint)
@@ -419,8 +428,8 @@ object WeChatPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -433,6 +442,8 @@ object WeChatPaymentParser {
                 platformTradeIds = platformTradeIds,
                 merchantOrderNos = merchantOrderNos,
                 discountMinor = discountMinor,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }
@@ -614,7 +625,7 @@ object WeChatPaymentParser {
             extractAmount(remittanceLines, allowNegativeExpense = false, allowPositiveIncome = false)
         }
         val tradeId = extractTradeId(remittanceLines)
-        val (occurredAt, timeEvidenced) = extractOccurredAt(remittanceLines, capturedAtEpochMs)
+        val occurredTime = extractOccurredAtDetailed(remittanceLines, capturedAtEpochMs)
         val note = extractNote(remittanceLines)
         val evidence = buildEvidenceLines(remittanceLines)
         val summary = buildRawSummary(merchant, amountMinor, amountStatus, evidence, PAGE_HISTORY_DETAIL, txType)
@@ -628,8 +639,8 @@ object WeChatPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -641,6 +652,8 @@ object WeChatPaymentParser {
                 sceneTag = "转账",
                 platformTradeIds = platformTradeIds,
                 merchantOrderNos = merchantOrderNos,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }
@@ -715,7 +728,7 @@ object WeChatPaymentParser {
         val tradeId = extractTradeId(lines)
         val platformTradeIds = extractAllTradeIds(lines, labels = strictPlatformTradeIdLabels)
         val merchantOrderNos = extractAllTradeIds(lines, labels = refundFallbackAliasLabels)
-        val (occurredAt, timeEvidenced) = extractOccurredAt(lines, capturedAtEpochMs)
+        val occurredTime = extractOccurredAtDetailed(lines, capturedAtEpochMs)
         val merchant = extractMerchant(lines, isHistoryDetail = true, transactionType = TX_TYPE_INCOME)
         val paymentHint = extractPaymentMethodHint(lines)
         val cardTail4 = extractEphemeralCardTail4(rawLinesWithoutMasking, paymentHint)
@@ -729,8 +742,8 @@ object WeChatPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -742,6 +755,8 @@ object WeChatPaymentParser {
                 sceneTag = sceneTag,
                 platformTradeIds = platformTradeIds,
                 merchantOrderNos = merchantOrderNos,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }
@@ -772,7 +787,7 @@ object WeChatPaymentParser {
         val tradeId = extractTradeId(lines)
         val expensePlatformTradeIds = extractAllTradeIds(lines, labels = strictPlatformTradeIdLabels)
         val expenseMerchantOrderNos = extractAllTradeIds(lines, labels = refundFallbackAliasLabels)
-        val (occurredAt, timeEvidenced) = extractOccurredAt(lines, capturedAtEpochMs)
+        val occurredTime = extractOccurredAtDetailed(lines, capturedAtEpochMs)
         val merchant = extractMerchant(lines, isHistoryDetail = true, transactionType = TX_TYPE_EXPENSE)
         val paymentHint = extractPaymentMethodHint(lines)
         val cardTail4 = extractEphemeralCardTail4(rawLinesWithoutMasking, paymentHint)
@@ -787,8 +802,8 @@ object WeChatPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -801,6 +816,8 @@ object WeChatPaymentParser {
                 platformTradeIds = expensePlatformTradeIds,
                 merchantOrderNos = expenseMerchantOrderNos,
                 discountMinor = discountMinor,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }
@@ -1276,7 +1293,7 @@ object WeChatPaymentParser {
         val fallbackAliasTradeIds = extractAllTradeIds(lines, labels = refundFallbackAliasLabels)
         val platformTradeIds = extractAllTradeIds(lines, labels = strictPlatformTradeIdLabels)
         val merchantOrderNos = extractAllTradeIds(lines, labels = refundFallbackAliasLabels)
-        val (occurredAt, timeEvidenced) = extractOccurredAt(
+        val occurredTime = extractOccurredAtDetailed(
             lines = lines,
             capturedAtEpochMs = capturedAtEpochMs,
             labels = strictRefundTimeLabels,
@@ -1298,8 +1315,8 @@ object WeChatPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -1316,6 +1333,8 @@ object WeChatPaymentParser {
                 tradeIdIsFallbackMerchantAlias = tradeIdIsFallbackMerchantAlias,
                 platformTradeIds = platformTradeIds,
                 merchantOrderNos = merchantOrderNos,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }
@@ -1524,6 +1543,21 @@ object WeChatPaymentParser {
         return occurredAt.takeIf { evidenced }
     }
 
+    private data class TimeLineCandidate(
+        val priority: Int,
+        val matchedLabel: String?,
+        val line: String,
+    )
+
+    private val knownBoundaryTimeLabels: Set<String> = (
+        timeLabels + strictRefundTimeLabels + nonRefundTimeLabels + listOf("成交时间", "完成时间")
+        ).toSet()
+
+    private fun containsDateTimeToken(line: String): Boolean =
+        fullDateTimeSecRegex.containsMatchIn(line) ||
+            cnDateTimeRegex.containsMatchIn(line) ||
+            shortDateTimeRegex.containsMatchIn(line)
+
     internal fun extractOccurredAt(
         lines: List<String>,
         capturedAtEpochMs: Long,
@@ -1532,8 +1566,27 @@ object WeChatPaymentParser {
         zone: ZoneId = ZoneId.systemDefault(),
         refundTimeOnly: Boolean = true,
     ): Pair<Long, Boolean> {
+        val detailed = extractOccurredAtDetailed(
+            lines = lines,
+            capturedAtEpochMs = capturedAtEpochMs,
+            labels = labels,
+            requireMatchedLabel = requireMatchedLabel,
+            zone = zone,
+            refundTimeOnly = refundTimeOnly,
+        )
+        return detailed.epochMs to detailed.evidenced
+    }
+
+    internal fun extractOccurredAtDetailed(
+        lines: List<String>,
+        capturedAtEpochMs: Long,
+        labels: List<String> = timeLabels,
+        requireMatchedLabel: Boolean = false,
+        zone: ZoneId = ZoneId.systemDefault(),
+        refundTimeOnly: Boolean = true,
+    ): ExtractedOccurredAt {
         val labelPriority = labels.withIndex().associate { (idx, label) -> label to (labels.size - idx) }
-        val candidates = ArrayList<Pair<Int, String>>(lines.size)
+        val candidates = ArrayList<TimeLineCandidate>(lines.size)
         for (i in lines.indices) {
             val line = lines[i]
             if (requireMatchedLabel) {
@@ -1542,7 +1595,7 @@ object WeChatPaymentParser {
                     val priority = matchedEntry.value
                     val label = matchedEntry.key
                     if (!refundTimeOnly || nonRefundTimeLabels.none { line.contains(it) }) {
-                        candidates += priority to line
+                        candidates += TimeLineCandidate(priority, label, line)
                     }
                     val trimmed = line.trim()
                     val isBareLabelLine = trimmed == label || trimmed == "$label:" || trimmed == "$label："
@@ -1552,19 +1605,26 @@ object WeChatPaymentParser {
                         nextLine.firstOrNull()?.isDigit() == true &&
                         (!refundTimeOnly || nonRefundTimeLabels.none { nextLine.contains(it) })
                     ) {
-                        candidates += priority to nextLine
+                        candidates += TimeLineCandidate(priority, label, nextLine)
                     }
                 }
             } else {
-                val priority = labelPriority.entries.firstOrNull { line.startsWith(it.key) || line.contains(it.key) }?.value ?: 0
-                candidates += priority to line
-                if (priority > 0 && i + 1 < lines.size) {
-                    candidates += priority to lines[i + 1]
+                val matchedEntry = labelPriority.entries.firstOrNull { line.startsWith(it.key) || line.contains(it.key) }
+                val priority = matchedEntry?.value ?: 0
+                val label = matchedEntry?.key
+                candidates += TimeLineCandidate(priority, label, line)
+                if (priority > 0 && i + 1 < lines.size && !containsDateTimeToken(line)) {
+                    val nextLine = lines[i + 1]
+                    val nextHasTimeLabel = labelPriority.keys.any { nextLine.contains(it) } ||
+                        knownBoundaryTimeLabels.any { nextLine.contains(it) }
+                    if (!nextHasTimeLabel) {
+                        candidates += TimeLineCandidate(priority, label, nextLine)
+                    }
                 }
             }
         }
-        val ordered = candidates.sortedByDescending { it.first }
-        for ((priority, line) in ordered) {
+        val ordered = candidates.sortedByDescending { it.priority }
+        for ((priority, matchedLabel, line) in ordered) {
             if (requireMatchedLabel && priority <= 0) continue
             fullDateTimeSecRegex.find(line)?.let { m ->
                 parseDateTime(
@@ -1575,7 +1635,14 @@ object WeChatPaymentParser {
                     minute = m.groupValues[5].toInt(),
                     second = m.groupValues[6].toIntOrNull() ?: 0,
                     zone = zone,
-                )?.let { return it to true }
+                )?.let { epochMs ->
+                    return ExtractedOccurredAt(
+                        epochMs = epochMs,
+                        evidenced = true,
+                        hasSeconds = m.groupValues[6].isNotEmpty(),
+                        matchedLabel = matchedLabel,
+                    )
+                }
             }
             cnDateTimeRegex.find(line)?.let { m ->
                 parseDateTime(
@@ -1586,7 +1653,14 @@ object WeChatPaymentParser {
                     minute = m.groupValues[5].toInt(),
                     second = m.groupValues[6].toIntOrNull() ?: 0,
                     zone = zone,
-                )?.let { return it to true }
+                )?.let { epochMs ->
+                    return ExtractedOccurredAt(
+                        epochMs = epochMs,
+                        evidenced = true,
+                        hasSeconds = m.groupValues[6].isNotEmpty(),
+                        matchedLabel = matchedLabel,
+                    )
+                }
             }
             if (priority > 0) {
                 shortDateTimeRegex.find(line)?.let { m ->
@@ -1599,11 +1673,23 @@ object WeChatPaymentParser {
                         minute = m.groupValues[4].toInt(),
                         second = m.groupValues[5].toIntOrNull() ?: 0,
                         zone = zone,
-                    )?.let { return it to true }
+                    )?.let { epochMs ->
+                        return ExtractedOccurredAt(
+                            epochMs = epochMs,
+                            evidenced = true,
+                            hasSeconds = m.groupValues[5].isNotEmpty(),
+                            matchedLabel = matchedLabel,
+                        )
+                    }
                 }
             }
         }
-        return capturedAtEpochMs to false
+        return ExtractedOccurredAt(
+            epochMs = capturedAtEpochMs,
+            evidenced = false,
+            hasSeconds = false,
+            matchedLabel = null,
+        )
     }
 
     private fun parseDateTime(

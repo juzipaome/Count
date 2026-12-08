@@ -714,6 +714,19 @@ interface LedgerDao {
         FROM v_live_transaction WHERE id=:id AND type IN ('EXPENSE','INCOME','TRANSFER','ADJUSTMENT','REFUND','REBATE','REIMBURSEMENT','AA_RECEIPT')""")
     suspend fun liveTransaction(id: Long): CheckedTransaction?
 
+    @Query("""SELECT *, typeof(settlement_minor) AS settlement_type,
+        typeof(discount_minor) AS discount_type, typeof(fee_minor) AS fee_type
+        FROM v_live_transaction
+        WHERE type=:type AND settlement_minor=:settlementMinor
+          AND occurred_at BETWEEN :fromOccurredAt AND :toOccurredAt
+        ORDER BY occurred_at DESC, id DESC""")
+    suspend fun liveTransactionsByTypeAmountInWindow(
+        type: String,
+        settlementMinor: Long,
+        fromOccurredAt: Long,
+        toOccurredAt: Long,
+    ): List<CheckedTransaction>
+
     @Query("""SELECT t.id AS transactionId, a.id AS fromId, b.id AS toId, a.name AS fromName, b.name AS toName
         FROM v_live_transaction t
         JOIN account_entry x ON x.transaction_id=t.id AND x.role='TRANSFER_OUT'
@@ -757,6 +770,26 @@ interface LedgerDao {
         note: String?, updatedAt: Long,
         excludeFromStats: Boolean = false, excludeFromBudget: Boolean = false,
         discountMinor: Long = 0L): Int
+
+    @Query("""UPDATE business_transaction
+        SET occurred_at=:occurredAt, utc_offset_min=:utcOffsetMin, time_precision=:timePrecision,
+            merchant=:merchant, note=:note, discount_minor=:discountMinor,
+            updated_at=:updatedAt, version=:nextVersion
+        WHERE id=:id AND version=:expectedVersion AND is_deleted=0
+          AND source='AUTOMATION' AND type='EXPENSE' AND settlement_minor=:expectedSettlementMinor""")
+    suspend fun enrichSavedAutomationTransaction(
+        id: Long,
+        expectedVersion: Long,
+        nextVersion: Long,
+        expectedSettlementMinor: Long,
+        occurredAt: Long,
+        utcOffsetMin: Int,
+        timePrecision: String,
+        merchant: String?,
+        note: String?,
+        discountMinor: Long,
+        updatedAt: Long,
+    ): Int
     @Query("DELETE FROM account_entry WHERE id=:id AND transaction_id=:transactionId AND role='SINGLE'")
     suspend fun removeSingleEntry(id: Long, transactionId: Long): Int
     @Query("DELETE FROM account_entry WHERE transaction_id=:transactionId AND role IN ('TRANSFER_OUT','TRANSFER_IN')")

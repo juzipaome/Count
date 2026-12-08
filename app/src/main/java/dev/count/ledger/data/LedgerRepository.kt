@@ -761,6 +761,8 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val normalizedTradeId = ImportOperationKeys.hostTradeId(payload, namespace)
         val observedTxType = payload.observedTransactionType?.ifBlank { null }
         val isReceipt = observedTxType != null && AutomationDraftPayload.isReceiptType(observedTxType)
+        val allowNonReceiptExactTimeKey = !isReceipt && payload.hasExactObservedTimeSeconds
+        val allowExactTimeKey = if (isReceipt) payload.timeEvidenced else allowNonReceiptExactTimeKey
         val isFallbackOnlyMerchantTrade = normalizedTradeId != null &&
             isReceipt &&
             ImportOperationKeys.isPayloadTradeIdFallbackMerchantOnly(payload, namespace, task.extractedText)
@@ -803,6 +805,12 @@ class LedgerRepository(private val database: LedgerDatabase) {
                         RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO
                     else -> linked.identityKind
                 }
+                if (restoredKind == RecognitionRepository.IDENTITY_EXACT_TIME_AMOUNT &&
+                    observedTxType != null &&
+                    !allowExactTimeKey
+                ) {
+                    return@forEach
+                }
                 insertIfAbsent(linked.namespace, restoredKind, linked.identityValue)
             }
         }
@@ -836,7 +844,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         }
         val observedAmount = payload.observedAmountMinor
         val observedAt = payload.observedOccurredAt
-        if (payload.timeEvidenced &&
+        if (allowExactTimeKey &&
             observedTxType != null &&
             observedAt != null &&
             observedAmount != null

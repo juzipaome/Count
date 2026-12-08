@@ -3,6 +3,7 @@ package dev.count.ledger.automation
 import dev.count.ledger.data.BillLocation
 import dev.count.ledger.data.ExpenseItem
 import dev.count.ledger.data.isNearBillTime
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlin.math.abs
@@ -94,12 +95,20 @@ data class AutomationDraftPayload(
     val noteSuggestedByMemory: Boolean = false,
     val tagNames: List<String> = emptyList(),
     val discountMinor: Long = 0L,
+    val observedTimeHasSeconds: Boolean? = null,
 ) {
     internal fun locationForBill(at: Long = occurredAt): BillLocation? =
         location?.takeIf { locationMeasuredAt == null || isNearBillTime(locationMeasuredAt, at) }
 
     val hasTrustedRefundTime: Boolean
         get() = timeEvidenced && !legacyRefundTimeUntrusted
+
+    val hasExactObservedTimeSeconds: Boolean
+        get() = when (observedTimeHasSeconds) {
+            true -> observedOccurredAt != null
+            false -> false
+            null -> timeEvidenced && observedOccurredAt != null && timePrecision == "EXACT"
+        }
     fun withLinkedIdentities(additional: Collection<LinkedRecognitionIdentity>): AutomationDraftPayload {
         val cleaned = additional.mapNotNull { item ->
             val ns = item.namespace.trim()
@@ -241,6 +250,7 @@ data class AutomationDraftPayload(
         if (observedAmountMinor != null) propLong("observed_amount_minor", observedAmountMinor)
         if (!observedMerchant.isNullOrBlank()) propString("observed_merchant", observedMerchant)
         if (observedOccurredAt != null) propLong("observed_occurred_at", observedOccurredAt)
+        if (observedTimeHasSeconds != null) propBool("observed_time_has_seconds", observedTimeHasSeconds)
         val effectiveObservedTx = observedTransactionType?.ifBlank { null } ?: transactionType
         if (!legacyRefundTradeIdIndeterminate && (tradeIdIsPrimaryRefundId || isReceiptType(effectiveObservedTx))) {
             propBool("trade_id_is_primary_refund", tradeIdIsPrimaryRefundId)
@@ -372,10 +382,25 @@ data class AutomationDraftPayload(
             else -> parsed.merchant
         }
         val upgradeLegacyUntimed = legacyRefundTimeUntrusted && parsed.timeEvidenced
-        val nextOccurredAt = if (DraftFieldKeys.OCCURRED_AT in editedFields || (timeEvidenced && !upgradeLegacyUntimed)) {
+        val upgradeObservedTimePrecision = parsed.timeEvidenced &&
+            (!timeEvidenced || upgradeLegacyUntimed || (observedTimeHasSeconds == false && parsed.timeHasSeconds))
+        val keepExistingBillTime = DraftFieldKeys.OCCURRED_AT in editedFields || (timeEvidenced && !upgradeObservedTimePrecision)
+        val nextOccurredAt = if (keepExistingBillTime) {
             occurredAt
         } else {
             parsed.occurredAtEpochMs
+        }
+        val nextUtcOffsetMin = if (keepExistingBillTime) {
+            utcOffsetMin
+        } else {
+            ZoneId.systemDefault().rules.getOffset(Instant.ofEpochMilli(parsed.occurredAtEpochMs)).totalSeconds / 60
+        }
+        val nextTimePrecision = if (keepExistingBillTime) {
+            timePrecision
+        } else if (parsed.timeHasSeconds) {
+            "EXACT"
+        } else {
+            "MINUTE"
         }
         val nextTimeEvidenced = timeEvidenced || (parsed.timeEvidenced && DraftFieldKeys.OCCURRED_AT !in editedFields)
         val nextLegacyTimeUntrusted = if (upgradeLegacyUntimed) false else legacyRefundTimeUntrusted
@@ -432,10 +457,17 @@ data class AutomationDraftPayload(
         } else {
             observedMerchant ?: parsed.merchant
         }
-        val nextObservedOccurredAt = if (upgradeLegacyUntimed) {
+        val shouldUpdateObservedTime = parsed.timeEvidenced &&
+            (observedOccurredAt == null || upgradeLegacyUntimed || (observedTimeHasSeconds == false && parsed.timeHasSeconds))
+        val nextObservedOccurredAt = if (shouldUpdateObservedTime) {
             parsed.occurredAtEpochMs
         } else {
-            observedOccurredAt ?: parsed.occurredAtEpochMs.takeIf { parsed.timeEvidenced }
+            observedOccurredAt
+        }
+        val nextObservedTimeHasSeconds = if (shouldUpdateObservedTime) {
+            parsed.timeHasSeconds
+        } else {
+            observedTimeHasSeconds
         }
         val nextObservedTransactionType = observedTransactionType?.ifBlank { null } ?: parsed.transactionType
         val mergedPlatformTradeIds = if (isCrossPlatform) {
@@ -499,6 +531,8 @@ data class AutomationDraftPayload(
             note = nextNote,
             items = nextItems,
             occurredAt = nextOccurredAt,
+            utcOffsetMin = nextUtcOffsetMin,
+            timePrecision = nextTimePrecision,
             timeEvidenced = nextTimeEvidenced,
             tradeId = nextTradeId,
             paymentChannelHint = nextChannelHint,
@@ -524,6 +558,7 @@ data class AutomationDraftPayload(
             noteSuggestedByMemory = nextNoteSuggestedByMemory,
             tagNames = tagNames,
             discountMinor = nextDiscountMinor,
+            observedTimeHasSeconds = nextObservedTimeHasSeconds,
         )
     }
 
@@ -574,7 +609,7 @@ data class AutomationDraftPayload(
                 accountId = accountId,
                 occurredAt = parsed.occurredAtEpochMs,
                 utcOffsetMin = utcOffsetMin,
-                timePrecision = if (parsed.timeEvidenced) "EXACT" else "MINUTE",
+                timePrecision = if (parsed.timeEvidenced && parsed.timeHasSeconds) "EXACT" else "MINUTE",
                 timeEvidenced = parsed.timeEvidenced,
                 merchant = parsed.merchant,
                 note = parsed.note,
@@ -607,6 +642,7 @@ data class AutomationDraftPayload(
                 merchantOrderNos = cleanMerch,
                 scopedPlatformTradeIds = if (upperNs != null) cleanPlat.map { ScopedTradeId(upperNs, it) } else emptyList(),
                 scopedMerchantOrderNos = if (upperNs != null) cleanMerch.map { ScopedTradeId(upperNs, it) } else emptyList(),
+                observedTimeHasSeconds = if (parsed.timeEvidenced) parsed.timeHasSeconds else null,
             )
         }
 
@@ -694,6 +730,11 @@ data class AutomationDraftPayload(
                     ?: merchant?.takeIf { DraftFieldKeys.MERCHANT !in edited }
                 val observedOccurredAt = optLong("observed_occurred_at")
                     ?: occurredAt.takeIf { timeEvidenced && DraftFieldKeys.OCCURRED_AT !in edited }
+                val explicitObservedTimeHasSeconds = if (root.containsKey("observed_time_has_seconds")) {
+                    root["observed_time_has_seconds"] as? Boolean
+                } else {
+                    null
+                }
                 val txType = optString("transaction_type")
                     ?.takeIf { it in SUPPORTED_TRANSACTION_TYPES }
                     ?: WeChatPaymentParser.TX_TYPE_EXPENSE
@@ -727,6 +768,21 @@ data class AutomationDraftPayload(
                             extractedText = extractedText,
                         )
                     else -> false
+                }
+                val observedTimeHasSeconds = explicitObservedTimeHasSeconds ?: if (
+                    timeEvidenced &&
+                    observedOccurredAt != null &&
+                    !effectiveReceiptContext &&
+                    (evidence.isNotEmpty() || !extractedText.isNullOrBlank())
+                ) {
+                    inferLegacyExpenseTimeHasSeconds(
+                        expectedTimeMs = observedOccurredAt,
+                        utcOffsetMin = utcOffsetMin,
+                        evidenceLines = evidence,
+                        extractedText = extractedText,
+                    )
+                } else {
+                    null
                 }
                 AutomationDraftPayload(
                     formatVersion = optInt("format_version", CURRENT_FORMAT_VERSION),
@@ -790,6 +846,7 @@ data class AutomationDraftPayload(
                     } else {
                         0L
                     },
+                    observedTimeHasSeconds = observedTimeHasSeconds,
                 )
             }.getOrNull()
         }
@@ -863,6 +920,50 @@ data class AutomationDraftPayload(
                 }
             }
             return !verified
+        }
+
+        private fun inferLegacyExpenseTimeHasSeconds(
+            expectedTimeMs: Long,
+            utcOffsetMin: Int,
+            evidenceLines: List<String>,
+            extractedText: String?,
+        ): Boolean? {
+            val textLines = extractedText?.lineSequence()
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toList()
+                .orEmpty()
+            val lineSources = buildList {
+                if (evidenceLines.isNotEmpty()) add(evidenceLines)
+                if (textLines.isNotEmpty()) add(textLines)
+            }
+            if (lineSources.isEmpty()) return null
+            val zones = listOfNotNull(
+                ZoneId.systemDefault(),
+                if (utcOffsetMin in -840..840) ZoneOffset.ofTotalSeconds(utcOffsetMin * 60) else null,
+            ).distinct()
+            val inferLabels = listOf(
+                "支付时间", "付款时间", "转账时间", "交易时间", "收款时间",
+                "领取时间", "创建时间", "下单时间", "成交时间", "完成时间",
+            )
+            var foundMatchingMinuteOnly = false
+            for (lines in lineSources) {
+                for (zone in zones) {
+                    val res = WeChatPaymentParser.extractOccurredAtDetailed(
+                        lines = lines,
+                        capturedAtEpochMs = expectedTimeMs,
+                        labels = inferLabels,
+                        requireMatchedLabel = false,
+                        zone = zone,
+                        refundTimeOnly = false,
+                    )
+                    if (res.evidenced && res.epochMs == expectedTimeMs) {
+                        if (res.hasSeconds) return true
+                        foundMatchingMinuteOnly = true
+                    }
+                }
+            }
+            return if (foundMatchingMinuteOnly) false else null
         }
 
         private fun appendJsonString(sb: StringBuilder, text: String) {

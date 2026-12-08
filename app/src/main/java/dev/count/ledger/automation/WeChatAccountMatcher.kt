@@ -298,7 +298,11 @@ object WeChatAccountMatcher {
     }
 
     private fun looksLikePaymentChannelToken(part: String): Boolean =
-        channelIndicatorTokens.any { part.contains(it) } || extractBankIdentity(part) != null
+        channelIndicatorTokens.any { part.contains(it) } ||
+            creditChannelMarkers.any { part.contains(it) } ||
+            part.contains("支付宝") ||
+            part.contains("多多") ||
+            extractBankIdentity(part) != null
 
     private fun isCreditCardText(text: String): Boolean =
         text.contains("信用卡") || text.contains("贷记卡")
@@ -347,4 +351,179 @@ object WeChatAccountMatcher {
 
     private fun normalizeChannelName(text: String): String =
         whitespaceRegex.replace(text, "").trim()
+
+    private enum class ChannelSourceKind {
+        UNKNOWN,
+        YUEBAO,
+        ALIPAY_BALANCE,
+        LINGQIANTONG,
+        WECHAT_BALANCE,
+        DUODUO_WALLET,
+        XIAOHEBAO,
+        CREDIT_LINE,
+        BANK_CARD,
+        OTHER,
+    }
+
+    private enum class CardPolarity {
+        UNKNOWN,
+        DEBIT,
+        CREDIT,
+    }
+
+    private data class ChannelSignature(
+        val sourceKind: ChannelSourceKind,
+        val bankId: String? = null,
+        val polarity: CardPolarity = CardPolarity.UNKNOWN,
+        val tail4: String? = null,
+        val detailId: String? = null,
+    )
+
+    private val genericWrapperWalletNames = setOf(
+        "微信", "微信支付", "支付宝", "支付宝支付", "抖音支付", "美团支付", "多多支付",
+    )
+
+    private fun extractCreditLineId(hint: String, platform: AutomationPlatform?): String? = when {
+        hint.contains("花呗") -> "HUABEI"
+        hint.contains("借呗") -> "JIEBEI"
+        hint.contains("白条") -> "BAITIAO"
+        hint.contains("分付") -> "FENFU"
+        hint.contains("先用后付") -> "XIANYONGHOUFU"
+        hint.contains("信用购") -> "XINYONGGOU"
+        hint.contains("美团月付") -> "MEITUAN_YUEFU"
+        hint.contains("抖音月付") -> "DOUYIN_YUEFU"
+        hint.contains("月付") -> when (platform) {
+            AutomationPlatform.MEITUAN -> "MEITUAN_YUEFU"
+            AutomationPlatform.DOUYIN -> "DOUYIN_YUEFU"
+            else -> "YUEFU"
+        }
+        else -> null
+    }
+
+    private fun parseChannelSignature(
+        hint: String?,
+        explicitTail4: String?,
+        platform: AutomationPlatform?,
+    ): ChannelSignature {
+        val hintRaw = hint?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return ChannelSignature(ChannelSourceKind.UNKNOWN)
+        if (isCombinedPaymentHint(hintRaw)) return ChannelSignature(ChannelSourceKind.UNKNOWN)
+
+        val cleanTail4 = explicitTail4?.trim()?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+            ?: extract4DigitGroups(hintRaw).singleOrNull()
+        val hintCore = stripMaskAndTrailingParen(hintRaw)
+        val hintNorm = normalizeChannelName(hintCore)
+        val rawNorm = normalizeChannelName(hintRaw)
+
+        extractCreditLineId(hintRaw, platform)?.let { creditId ->
+            return ChannelSignature(ChannelSourceKind.CREDIT_LINE, detailId = creditId)
+        }
+        if (hintRaw.contains("余额宝") || hintCore.contains("余额宝")) {
+            return ChannelSignature(ChannelSourceKind.YUEBAO)
+        }
+        if (hintNorm in exactAlipayNames ||
+            (platform == AutomationPlatform.ALIPAY && hintNorm in setOf("余额", "账户余额"))
+        ) {
+            return ChannelSignature(ChannelSourceKind.ALIPAY_BALANCE)
+        }
+        if (hintRaw.contains("零钱通") || hintCore.contains("零钱通")) {
+            return ChannelSignature(ChannelSourceKind.LINGQIANTONG)
+        }
+        if (hintNorm in exactLingqianNames ||
+            (platform == AutomationPlatform.WECHAT && hintNorm == "微信钱包")
+        ) {
+            return ChannelSignature(ChannelSourceKind.WECHAT_BALANCE)
+        }
+        if (hintNorm in pinduoduoWalletNames ||
+            (platform == AutomationPlatform.PINDUODUO && hintNorm in setOf("钱包余额", "账户余额", "余额"))
+        ) {
+            return ChannelSignature(ChannelSourceKind.DUODUO_WALLET)
+        }
+        if (hintCore.contains("小荷包") || hintNorm.contains("小荷包")) {
+            val inner = extractInnerParenText(hintRaw)?.let(::normalizeChannelName)
+            return ChannelSignature(ChannelSourceKind.XIAOHEBAO, detailId = inner)
+        }
+
+        val hintHasCredit = isCreditCardText(hintRaw)
+        val hintHasDebit = isDebitCardText(hintRaw)
+        val innerParenHint = extractInnerParenText(hintRaw)
+        val hintBankId = extractBankIdentity(hintCore) ?: innerParenHint?.let(::extractBankIdentity)
+        val isBankCard = hintBankId != null ||
+            hintHasDebit ||
+            hintHasCredit ||
+            hintRaw.contains("银行卡") ||
+            hintCore.contains("银行") ||
+            innerParenHint?.contains("银行") == true
+        if (isBankCard) {
+            val polarity = when {
+                hintHasCredit && !hintHasDebit -> CardPolarity.CREDIT
+                hintHasDebit && !hintHasCredit -> CardPolarity.DEBIT
+                else -> CardPolarity.UNKNOWN
+            }
+            return ChannelSignature(
+                sourceKind = ChannelSourceKind.BANK_CARD,
+                bankId = hintBankId,
+                polarity = polarity,
+                tail4 = cleanTail4,
+            )
+        }
+
+        if (hintNorm in genericWrapperWalletNames || rawNorm in genericWrapperWalletNames ||
+            hintNorm.length < 2 || hintNorm in genericCardWords
+        ) {
+            return ChannelSignature(ChannelSourceKind.UNKNOWN)
+        }
+        return ChannelSignature(
+            sourceKind = ChannelSourceKind.OTHER,
+            tail4 = cleanTail4,
+            detailId = hintNorm,
+        )
+    }
+
+    internal fun channelsConflict(
+        hintA: String?,
+        tail4A: String?,
+        hintB: String?,
+        tail4B: String?,
+        platform: AutomationPlatform? = null,
+    ): Boolean {
+        val sigA = parseChannelSignature(hintA, tail4A, platform)
+        val sigB = parseChannelSignature(hintB, tail4B, platform)
+        if (sigA.sourceKind == ChannelSourceKind.UNKNOWN || sigB.sourceKind == ChannelSourceKind.UNKNOWN) {
+            return false
+        }
+        if (sigA.sourceKind != sigB.sourceKind) {
+            return true
+        }
+        return when (sigA.sourceKind) {
+            ChannelSourceKind.BANK_CARD -> {
+                if (sigA.bankId != null && sigB.bankId != null && sigA.bankId != sigB.bankId) {
+                    return true
+                }
+                if (sigA.polarity != CardPolarity.UNKNOWN &&
+                    sigB.polarity != CardPolarity.UNKNOWN &&
+                    sigA.polarity != sigB.polarity
+                ) {
+                    return true
+                }
+                sigA.tail4 != null && sigB.tail4 != null && sigA.tail4 != sigB.tail4
+            }
+            ChannelSourceKind.CREDIT_LINE -> {
+                val a = sigA.detailId
+                val b = sigB.detailId
+                if (a == null || b == null || a == b) return false
+                // Generic "YUEFU" is compatible with platform-prefixed "MEITUAN_YUEFU"/"DOUYIN_YUEFU".
+                val compatibleGenericYuefu = (a == "YUEFU" && b.endsWith("_YUEFU")) ||
+                    (b == "YUEFU" && a.endsWith("_YUEFU"))
+                !compatibleGenericYuefu
+            }
+            ChannelSourceKind.XIAOHEBAO -> {
+                sigA.detailId != null && sigB.detailId != null && sigA.detailId != sigB.detailId
+            }
+            ChannelSourceKind.OTHER -> {
+                sigA.detailId != null && sigB.detailId != null && sigA.detailId != sigB.detailId
+            }
+            else -> false
+        }
+    }
 }

@@ -187,9 +187,10 @@ object MultiPlatformPaymentParser {
         "收款方全称", "收款方", "交易对方", "付款方", "商户全称", "商户名称", "商品说明", "标签和备注",
     )
 
-    private val alipayMerchantLabels = listOf(
-        "收款方", "收款商户", "商户名称", "收款商家", "付款商家", "商家名称", "商户", "商家", "收款方全称",
+    private val alipayPrimaryMerchantLabels = listOf(
+        "收款方", "收款商户", "商户名称", "收款商家", "付款商家", "商家名称", "商户", "商家",
     )
+    private val alipayMerchantLabels = alipayPrimaryMerchantLabels + "收款方全称"
     private val alipayIncomeMerchantLabels = listOf(
         "付款方", "付款人", "转账方", "收款方", "商户名称",
     )
@@ -630,7 +631,7 @@ object MultiPlatformPaymentParser {
             lines = sanitizedLines,
             labels = WeChatPaymentParser.refundFallbackAliasLabels,
         )
-        val (occurredAt, timeEvidenced) = WeChatPaymentParser.extractOccurredAt(
+        val occurredTime = WeChatPaymentParser.extractOccurredAtDetailed(
             lines = sanitizedLines,
             capturedAtEpochMs = capturedAtEpochMs,
             labels = WeChatPaymentParser.strictRefundTimeLabels,
@@ -657,8 +658,8 @@ object MultiPlatformPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -675,6 +676,8 @@ object MultiPlatformPaymentParser {
                 tradeIdIsFallbackMerchantAlias = tradeIdIsFallbackMerchantAlias,
                 platformTradeIds = platformTradeIds,
                 merchantOrderNos = merchantOrderNos,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }
@@ -791,10 +794,11 @@ object MultiPlatformPaymentParser {
             )
             val merchant = extractMerchant(
                 lines = lines,
-                labels = alipayMerchantLabels,
+                labels = alipayPrimaryMerchantLabels,
                 isHistoryDetail = true,
                 txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
                 completionPool = alipayExpenseCompletionMarkers,
+                fallbackLabels = listOf("收款方全称", "商品说明"),
                 extraDiscountKeywords = alipayExtraDiscountKeywords,
             )
             return buildAcceptedDraft(
@@ -1207,7 +1211,7 @@ object MultiPlatformPaymentParser {
             lines = lines,
             labels = WeChatPaymentParser.refundFallbackAliasLabels,
         )
-        val (occurredAt, timeEvidenced) = WeChatPaymentParser.extractOccurredAt(
+        val occurredTime = WeChatPaymentParser.extractOccurredAtDetailed(
             lines = lines,
             capturedAtEpochMs = capturedAtEpochMs,
             labels = multiPlatformTimeLabels,
@@ -1237,8 +1241,8 @@ object MultiPlatformPaymentParser {
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
                 merchant = merchant,
-                occurredAtEpochMs = occurredAt,
-                timeEvidenced = timeEvidenced,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
                 tradeId = tradeId,
                 rawSummary = summary,
                 evidenceLines = evidence,
@@ -1253,6 +1257,8 @@ object MultiPlatformPaymentParser {
                 itemNames = itemNames,
                 discountMinor = discountMinor,
                 transferToAccountHint = transferToAccountHint,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
             ),
         )
     }

@@ -15,6 +15,117 @@ internal object RecognitionIdentityHelpers {
     )
     private val parentheticalSuffixRegex = Regex("""[（(][^()（）]*[)）]""")
     private val merchantPunctuationRegex = Regex("""[\s\-—_·.,。:：/\\()（）\[\]【】'"]+""")
+    private val whitespaceRegex = Regex("""\s+""")
+    private val corporateNameSuffixes = listOf("有限责任公司", "股份有限公司", "有限公司")
+    private data class PeerSceneFamily(
+        val family: String,
+        val generics: Set<String>,
+        val prefixes: List<String>,
+    )
+
+    private val peerSceneFamilies = listOf(
+        PeerSceneFamily(
+            family = "TRANSFER",
+            generics = setOf("微信转账", "微信转账收款", "转账", "转账收款", "支付宝转账"),
+            prefixes = listOf("转账收款-来自", "转账收款-", "转账-转给", "转账-来自", "转账-给", "转账-", "微信转账-"),
+        ),
+        PeerSceneFamily(
+            family = "RED_PACKET",
+            generics = setOf("微信红包", "红包"),
+            prefixes = listOf("微信红包-来自", "微信红包-发给", "微信红包-给", "微信红包-", "红包-来自", "红包-发给", "红包-给", "红包-"),
+        ),
+        PeerSceneFamily(
+            family = "GROUP_AA",
+            generics = setOf("微信群收款", "群收款"),
+            prefixes = listOf("微信群收款-", "群收款-"),
+        ),
+        PeerSceneFamily(
+            family = "QR_PAY",
+            generics = setOf("扫二维码付款", "二维码收款"),
+            prefixes = listOf("扫二维码付款-给", "扫二维码付款-", "二维码收款-来自", "二维码收款-"),
+        ),
+    )
+
+    private fun parsePeerSceneMerchant(normalizedMerchant: String): Pair<String, String?>? {
+        val unified = normalizedMerchant.replace('－', '-').trim()
+        for (entry in peerSceneFamilies) {
+            if (unified in entry.generics) {
+                return entry.family to null
+            }
+            val matchedPrefix = entry.prefixes.firstOrNull { unified.startsWith(it) } ?: continue
+            val peer = unified.removePrefix(matchedPrefix).trim().trimStart('-', '—', ' ', ':').trim()
+            val cleanPeer = peer.takeIf { it.isNotEmpty() && it != "对方" }
+            return entry.family to cleanPeer
+        }
+        return null
+    }
+    internal val strictHistoryPaymentTimeLabels = setOf(
+        "支付时间",
+        "付款时间",
+        "交易时间",
+        "成交时间",
+        "完成时间",
+    )
+
+    fun isStrictHistoryPaymentTimeLabel(label: String?): Boolean =
+        label?.trim() in strictHistoryPaymentTimeLabels
+
+    fun normalizeHistoryMatchMerchant(name: String?): String? {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val unifiedParens = trimmed.replace('（', '(').replace('）', ')')
+        val collapsed = whitespaceRegex.replace(unifiedParens, " ").trim()
+        if (collapsed.isEmpty() || AutomationDraftPayload.isGenericPlatformMerchant(collapsed)) return null
+        val strippedParen = parentheticalSuffixRegex.replace(collapsed, "").trim()
+        if (strippedParen.isNotEmpty() && AutomationDraftPayload.isGenericPlatformMerchant(strippedParen)) {
+            return null
+        }
+        return collapsed.lowercase()
+    }
+
+    fun areExactSecondMerchantsCompatible(a: String?, b: String?): Boolean {
+        val normA = normalizeHistoryMatchMerchant(a) ?: return true
+        val normB = normalizeHistoryMatchMerchant(b) ?: return true
+        if (normA == normB) return true
+        val peerA = parsePeerSceneMerchant(normA)
+        val peerB = parsePeerSceneMerchant(normB)
+        if (peerA != null && peerB != null) {
+            if (peerA.first != peerB.first) return false
+            return peerA.second == null || peerB.second == null || peerA.second == peerB.second
+        }
+        if (peerA?.first == "QR_PAY" && peerA.second != null && peerA.second == normB) return true
+        if (peerB?.first == "QR_PAY" && peerB.second != null && peerB.second == normA) return true
+        val (shorter, longer) = if (normA.length <= normB.length) normA to normB else normB to normA
+        return shorter.length >= 2 &&
+            corporateNameSuffixes.any { longer.endsWith(it) } &&
+            longer.startsWith(shorter)
+    }
+
+    fun isUnboundPaymentSuccessCandidate(
+        task: RecognitionTask,
+        payload: AutomationDraftPayload,
+        taskIdentities: List<RecognitionIdentity>,
+    ): Boolean {
+        if (task.pageType != WeChatPaymentParser.PAGE_PAYMENT_SUCCESS) return false
+        val observedType = payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType
+        if (observedType != WeChatPaymentParser.TX_TYPE_EXPENSE) return false
+        if (payload.timeEvidenced || payload.observedOccurredAt != null) return false
+        if (!payload.tradeId.isNullOrBlank() ||
+            payload.platformTradeIds.isNotEmpty() ||
+            payload.merchantOrderNos.isNotEmpty() ||
+            payload.scopedPlatformTradeIds.isNotEmpty() ||
+            payload.scopedMerchantOrderNos.isNotEmpty() ||
+            !payload.syntheticDedupKey.isNullOrBlank()
+        ) {
+            return false
+        }
+        if (payload.linkedIdentities.any { it.identityKind != RecognitionRepository.IDENTITY_CAPTURE_EVENT }) {
+            return false
+        }
+        if (taskIdentities.any { it.identityKind != RecognitionRepository.IDENTITY_CAPTURE_EVENT }) {
+            return false
+        }
+        return true
+    }
 
     fun extractRoleScopedRefundIds(
         task: RecognitionTask,

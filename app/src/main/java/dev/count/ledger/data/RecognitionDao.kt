@@ -87,6 +87,19 @@ interface RecognitionDao {
         toCaptureAt: Long,
     ): List<RecognitionTask>
 
+    @Query("""SELECT rt.* FROM recognition_task rt
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rt.source_package IN (:sourcePackages)
+          AND rt.page_type = 'PAYMENT_SUCCESS'
+          AND rt.capture_at BETWEEN :fromCaptureAt AND :toCaptureAt
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun paymentSuccessTasksInCaptureWindow(
+        sourcePackages: List<String>,
+        fromCaptureAt: Long,
+        toCaptureAt: Long,
+    ): List<RecognitionTask>
+
     @Query("""SELECT * FROM recognition_identity
         WHERE namespace = :namespace AND identity_kind = :kind AND identity_value = :value""")
     suspend fun findIdentity(namespace: String, kind: String, value: String): RecognitionIdentity?
@@ -127,6 +140,25 @@ interface RecognitionDao {
         id: String,
         expectedVersion: Long,
         nextVersion: Long,
+        parsedJson: String,
+        updatedAt: Long,
+    ): Int
+
+    @Query("""UPDATE recognition_task
+        SET base_transaction_version = :nextBaseTransactionVersion,
+            parsed_json = :parsedJson,
+            updated_at = :updatedAt,
+            version = :nextVersion
+        WHERE id = :id
+          AND version = :expectedVersion
+          AND state = 'SAVED'
+          AND saved_transaction_id = :expectedTransactionId""")
+    suspend fun updateSavedTaskEnrichment(
+        id: String,
+        expectedVersion: Long,
+        nextVersion: Long,
+        expectedTransactionId: Long,
+        nextBaseTransactionVersion: Long,
         parsedJson: String,
         updatedAt: Long,
     ): Int
