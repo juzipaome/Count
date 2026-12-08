@@ -55,6 +55,6 @@ Release 签名可通过本地 `keystore.properties`（`storeFile` / `storePasswo
 
 ## 开源组件与致谢
 
-- **[Miuix](https://github.com/compose-miuix-ui/miuix)**（`Apache-2.0`）：本应用 UI 视觉与交互基于 Miuix `0.9.5-rc04` 构建（包含 `miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol` 与 `miuix-nav`），部分页面组件与动效接法参考其官方示例工程。
+- **[Miuix](https://github.com/compose-miuix-ui/miuix)**（`Apache-2.0`）：本应用 UI 视觉与交互基于 Miuix  构建（包含 `miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol` 与 `miuix-nav`），部分页面组件与动效接法参考其官方示例工程。
 - **Jetpack Compose / AndroidX / Room / Kotlinx Serialization**（`Apache-2.0`）：提供声明式 UI、本地数据库持久化与类型化路由序列化支持。
 - **内置离线图标资源**（详见 [ICON_LICENSES.txt](app/src/main/resources/icons/ICON_LICENSES.txt)）：`@phosphor-icons/core`（MIT）、`icongo/bank-logos`（MIT）、`simple-icons`（CC0-1.0）与 `remixicon`（Apache-2.0）。
