@@ -2,9 +2,14 @@
 
 本文档记录 **Count 个人记账 Android APP** 的版本演进与工程优化历程。
 
-## [Unreleased] — 工程化与 Release 优化
+## [Unreleased]
+
+---
+
+## [0.10.3-schema10] (versionCode 43) — 2026-12-08
 
 ### 构建与发布
+- 仓库转为公开并发布首个 GitHub Release（`v0.10.3-schema10` / `versionCode 43`），补充根目录 `Apache-2.0` [LICENSE](LICENSE)。
 - 新增 `release` 正式构建配置：开启 R8 代码混淆与资源压缩（`isMinifyEnabled = true`、`isShrinkResources = true`），补充 [proguard-rules.pro](app/proguard-rules.pro) 保护 Room 实体/视图/DAO、`kotlinx.serialization` 导航路由（`CountRoute`）、Miuix 组件及系统入口组件。
 - 支持从本机 `keystore.properties` 或环境变量（`ANDROID_KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`）读取正式签名密钥，未配置时回退至调试签名以便本地验证。
 - `debug` 构建启用 `applicationIdSuffix = ".debug"` 与 `versionNameSuffix = "-debug"`，支持调试包与日常正式包同机共存。

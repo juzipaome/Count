@@ -1,6 +1,6 @@
 # Count 个人记账 Android APP
 
-离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger`，Debug 包名 `dev.count.ledger.debug` 可同机共存；人民币单币种，当前版本 `0.10.2-schema10` / `versionCode 42` / Room Schema 10）。
+离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger`，Debug 包名 `dev.count.ledger.debug` 可同机共存；人民币单币种，当前版本 `0.10.3-schema10` / `versionCode 43` / Room Schema 10）。
 
 ## 核心功能
 
@@ -31,6 +31,7 @@
 - [app/src/main/resources/icons/](app/src/main/resources/icons/)：1,542 枚内置离线矢量图标包与上游授权清单
 - [tools/](tools/)：`create_seed.py`（SQL/预置库校验与生成）及 `build_icon_pack.py`（图标包构建脚本）
 - [CHANGELOG.md](CHANGELOG.md)：版本演进与工程优化记录
+- [LICENSE](LICENSE)：Apache-2.0 开源许可协议
 
 ## 快速构建
 
@@ -55,6 +56,10 @@ Release 签名可通过本地 `keystore.properties`（`storeFile` / `storePasswo
 
 ## 开源组件与致谢
 
-- **[Miuix](https://github.com/compose-miuix-ui/miuix)**（`Apache-2.0`）：本应用 UI 视觉与交互基于 Miuix  构建（包含 `miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol` 与 `miuix-nav`），部分页面组件与动效接法参考其官方示例工程。
+- **[Miuix](https://github.com/compose-miuix-ui/miuix)**（`Apache-2.0`）：本应用 UI 视觉与交互基于 Miuix 构建（包含 `miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol` 与 `miuix-nav`），部分页面组件与动效接法参考其官方示例工程。
 - **Jetpack Compose / AndroidX / Room / Kotlinx Serialization**（`Apache-2.0`）：提供声明式 UI、本地数据库持久化与类型化路由序列化支持。
 - **内置离线图标资源**（详见 [ICON_LICENSES.txt](app/src/main/resources/icons/ICON_LICENSES.txt)）：`@phosphor-icons/core`（MIT）、`icongo/bank-logos`（MIT）、`simple-icons`（CC0-1.0）与 `remixicon`（Apache-2.0）。
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](LICENSE) 开源。
