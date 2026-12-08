@@ -1,0 +1,98 @@
+# Count 工程协作与开发规范
+
+> 本文档为 Count 公开仓库的统一开发规范，涵盖架构边界、构建校验、财务与数据库安全、Miuix `0.9.5-rc04` UI 规范及动画协作规范。开始任何改动前请先通读核心铁律与对应模块约束。
+
+---
+
+## 0. 核心铁律
+
+1. **禁止材料降级与视觉混用**
+   - 应用 UI 统一基于 Jetpack Compose + Miuix `0.9.5-rc04`（`miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol`、`miuix-nav`）。
+   - 严禁将 Material3 作为应用主要视觉体系或跨页混用，不得删除 Miuix 运行所需传递依赖；`app/src/main` 必须保持零 `androidx.compose.material(3)?` 视觉导入。
+2. **严守财务精度与数据库安全**
+   - 人民币单币种整数分（`Long`）存储，金额列保持 `INTEGER` `typeof` 守卫。
+   - 余额、净额与预算计算统一使用 [ExactBalance](app/src/main/java/dev/count/ledger/core/ExactBalance.kt) / [Money](app/src/main/java/dev/count/ledger/core/Money.kt)（`Math.addExact` / `subtractExact` / `negateExact`）。
+   - 所有财务写入必须走数据库事务，UI 层不得直接修改账户余额。
+   - Room Schema 升级必须提供显式 `Migration`，同步维护 [app/schemas/](app/schemas/)、各版本规范 SQL 与空预置库（[app/src/main/assets/db/](app/src/main/assets/db/)），禁止破坏性迁移或迁移失败清库；调整实体/DAO/SQL 后必须执行 `python tools/create_seed.py --check`。
+3. **严守已定产品规则与隐私边界**
+   - 第一版仅支持 `ASSET` 资产账户；业务账单、账户流水与到账分配三者独立。
+   - 退款与商品返利按实际抵扣；报销/AA 开放期间仅展示临时净额（报销全额覆盖时自动结束，删改回退至 `OPEN`；AA 始终手动结束），全部结束且无异常后确定正式预算并归原消费期间（未确定不等于预算 `0`）。
+   - 账户余额按 `live` 流水与 `occurred_at >= opening_at` 逐笔累计；期初前补录采用方案 A（确认前移期初及新余额后与业务同事务保存），历史纠错超额采用方案 B（允许原地修改、真实到账不截断并统一标记异常）。
+   - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
+   - 严禁申请 `INTERNET` 与 `NotificationListenerService`；自动记账保持六平台受限无障碍白名单采集与本地解析；Release 下「本地识别诊断（临时）」开关必须保持默认关闭、仅在内存保留最近 15 条已脱敏记录、关闭或重启即清空，不写磁盘、不进备份、不联网。
+
+---
+
+## 1. 工程基线与目录地图
+
+- **包名与版本**：正式包名 `dev.count.ledger`；`debug` 构建自动追加 `.debug` 后缀与 `-debug` 版本后缀实现同机双版本共存。当前基线 `0.10.3-schema10` / `versionCode 43` / Room Schema `10`。
+- **工具链**：`minSdk 30`、`targetSdk 36`、`compileSdk 37.2`、JVM 21、Kotlin `2.4.21`、Compose BOM `2026.09.00`、AGP `9.4.1`、Gradle `9.7.1`。
+- **源码结构**（[app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)）：
+  - `core/`：整数分金额与防溢出运算（`Money.kt`、`ExactBalance.kt`、`BillLocationSource.kt`）。
+  - `data/`：Room 实体/DAO/数据库、业务仓库（`FoundationRepository.kt`、`LedgerRepository.kt`、`BudgetRepository.kt`、`StatisticsRepository.kt`、`MemoryRuleRepository.kt`、`RecognitionRepository.kt`、`RecognitionIdentityHelpers.kt`）、搜索/标签与农历（`TransactionSearch.kt`、`ChannelTagResolver.kt`、`BuiltInCategoryLexicon.kt`、`ChineseLunarCalendar.kt`、`DailyLedgerSummary.kt`）。
+  - `automation/`：六平台受限无障碍采集与解析、账号匹配、小米超级岛 / Android 16 实时通知、悬浮窗与内存态临时诊断（`AutomationDebugLog.kt`）。
+  - `backup/`：ZIP/AES-256-GCM 备份加解密、KeyStore 托管、SAF 轮转、Schema 校验与原子切换恢复（`BackupManager.kt`、`SafBackupStorage.kt`、`BackupSchemaVerifier.kt`、`DatabaseSwapper.kt` 等）。
+  - `spreadsheet/`：零依赖纯 Kotlin `.xlsx`/CSV 导出与 Count/微信/支付宝统一表格导入规划与提交。
+  - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt` 等）。
+- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–10）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,542 枚内置离线图标与 `ICON_LICENSES.txt`）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
+
+---
+
+## 2. 构建与校验命令
+
+在配置好 JDK 21、Android SDK（`local.properties` 设置 `sdk.dir`）与 Python 3 后于仓库根目录执行：
+
+```powershell
+# Debug 构建与 Lint
+.\gradlew.bat :app:assembleDebug :app:lintDebug
+
+# Release 构建（开启 R8 混淆与资源压缩；未配置 keystore.properties 或环境变量时自动回退 debug 签名）
+.\gradlew.bat :app:assembleRelease
+
+# Room Schema 1–10 / SQL / 空预置库一致性校验
+python tools/create_seed.py --check
+```
+
+```powershell
+# 检查应用主源码是否误引入 Material / Material3 视觉导入（期望 0 命中）
+rg -n '^\s*import\s+androidx\.compose\.material(3)?\.' app/src/main
+```
+
+---
+
+## 3. UI 与组件规范（Miuix `0.9.5-rc04`）
+
+1. **官方示例优先复用**
+   - UI、导航、手势与动画优先核对 Miuix `0.9.5-rc04` 源码与官方示例 APP（如 `AppContent.kt`、`MainPage.kt`、`GlassPage.kt`），能直接移植的完整场景接法优先复用并保留来源及版权说明。
+   - 只有确认固定版本 API 与示例均无覆盖时，才以 Compose Foundation 在现有主题容器下做最小补充，不得绕过成熟 Miuix 组件自绘整套控件。
+   - 统一复用 [CountTheme.kt](app/src/main/java/dev/count/ledger/ui/CountTheme.kt)、[CountUiDefaults.kt](app/src/main/java/dev/count/ledger/ui/CountUiDefaults.kt) 与 [CountMotion.kt](app/src/main/java/dev/count/ledger/ui/CountMotion.kt)，禁止逐页重建密度和配色规范。
+2. **页面外壳与弹层分工**
+   - 根页各自持有带 `progressiveBlur = true` 的 `GlassTopAppBar` 与 `MiuixScrollBehavior`；二级页使用同一玻璃顶栏的紧凑模式；底部主导航使用 `GlassNavigationBar`（仅首页/账户/统计三项，且仅首页 `trailingAction` 显示记账按钮）。
+   - 路由统一由 `miuix-nav` `NavDisplay` + 类型化 `@Serializable CountRoute` 管理。
+   - **动作菜单**统一使用 `GlassIconButton` + `glassPopupAnchor` + `GlassIconDropdownMenu`（借助 `TopLayer` 提升至全屏）；**表单选择**（账户类型、左右分栏两级分类选择器、图标网格、年月日 `NumberPicker` 滚轮、`LinkedExpensePicker`）统一使用 `GlassBottomSheet`；**确认提示**使用 `GlassDialog` / `GlassDialogButton`；**方向分段**使用 `GlassTabRow`；**搜索栏**统一复用 `CountSearchBar`（`SearchBar` / `InputField`）。不得为图省事用底部面板替代锚定动作菜单，也不得用普通 `TabRow` 替代双项 `GlassTabRow`。
+3. **布局密度与信息层级**
+   - 当前密度基线：页面左右边距 `12dp`（`PagePadding`）、卡片正文水平内边距 `16dp`（`CardInset`）、卡片组间距 `16dp`（`SectionSpacing`）、`BasicComponent` 保持原生 `56dp` 最小行高不强行截断、编辑字段间距 `12dp`、前置图标底座 `36dp`（图形/眼睛 `20dp`）、顶栏多动作间距 `8dp`。
+   - 账户页按类型使用连续分组卡片（组标题与小计同行、小加号新增、纯眼睛仅控制账户余额可见性、小箭头折叠、预设模板收口在账户类型选择内部）。开启金额隐藏时立即移除具体账户/分账户逐笔/预检明文数值与无障碍语义（总金额与确认汇总显示星号），并禁用余额调整保存。
+   - 首页保留唯一预算+月度概览卡，其余支出/收入/转账/返还/预算/统计与导入预检金额正常显示；面向用户的关联列表与提示统一展示可读摘要，不向用户暴露内部 `#ID`。
+
+---
+
+## 4. 动画与安全区规范
+
+1. **保留原生交互反馈与过渡**
+   - 保留 `Button`、`IconButton`、`BasicComponent` 的 `MiuixIndication`、`DialogMotion.Glass`、`SheetMotion.Glass` 与 `GlassNavigationBar` / `GlassTabRow` 原生动画，禁止外层叠放重复波纹、缩放或引入第三方动画库。
+   - 根标签页沿用官方 `AppPager` / `MainPagerState` 的 `CrossAxis` 接法（`pagerGestureOverride`、`PagerGestureNestedScrollConnection`、`PagerNavigationSpringSpec`、`springAnimateToPage`）。
+   - 二级路由默认使用 `NavTransitions.MiuixDefault`（含 `NavDisplayEffects` 圆角与预测性返回），仅已确认的卡片/列表/记账展开入口使用 `NavTransitions.Expansion` + `Modifier.navTransitionSource(...)`。
+   - 补充动画集中维护在 [CountMotion.kt](app/src/main/java/dev/count/ledger/ui/CountMotion.kt)（页面 300ms/250ms、`DecelerateEasing(1.5)`、分组 `GroupEnter`/`GroupExit`、`animateItem` 配合稳定列表 key 与 `rememberSaveable`）。
+2. **安全区、键盘避让与状态独立性**
+   - 共享 `GlassBottomSheet` 内容宿主应用 `navigationBarsPadding`，外层负责 IME 避让；表单保存文字按钮放置于 `Scaffold` 悬浮槽位，滚动视口末尾保留足够留白确保最后字段可完整滚至按钮上方。
+   - 动画仅用于视觉呈现：保存、返回、金额隐藏（无淡出延迟）与数据校验不得依赖动画完成回调；保留系统 `MotionDurationScale`，缩放为 `0` 时直接到达终态；`minSdk 30` 保持不变，Android 13+ 使用玻璃着色器，低版本使用库内实色回退。
+
+---
+
+## 5. 变更交付前自检
+
+- [ ] 核对同场景 Miuix `0.9.5-rc04` 官方示例接法，未混用 Material/Material3（`app/src/main` 零命中）。
+- [ ] 检查深浅主题对比度、卡片外沿/正文起点对齐、顶栏与系统导航栏安全区、键盘弹起后的保存区与列表滚动。
+- [ ] 检查锚定菜单坐标、外部点击/系统返回/选中关闭与重开；检查表单面板搜索、取消与状态保留；检查金额隐藏对列表/明细/无障碍语义的即时清除。
+- [ ] 确认未破坏 [app/proguard-rules.pro](app/proguard-rules.pro) 中的 Room、序列化路由（`CountRoute`）、Miuix 与系统入口保留规则，离线 Debug/Release 构建、Lint 与 `python tools/create_seed.py --check` 全部通过。

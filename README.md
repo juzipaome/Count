@@ -31,6 +31,7 @@
 - [app/src/main/resources/icons/](app/src/main/resources/icons/)：1,542 枚内置离线矢量图标包与上游授权清单
 - [tools/](tools/)：`create_seed.py`（SQL/预置库校验与生成）及 `build_icon_pack.py`（图标包构建脚本）
 - [CHANGELOG.md](CHANGELOG.md)：版本演进与工程优化记录
+- [AGENTS.md](AGENTS.md)：仓库开发协作规范（UI / 动画 / 账务 / 数据库与工程边界）
 - [LICENSE](LICENSE)：Apache-2.0 开源许可协议
 
 ## 快速构建
