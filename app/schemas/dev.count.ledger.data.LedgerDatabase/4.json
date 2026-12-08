@@ -1,0 +1,1217 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 4,
+    "identityHash": "93320e41d624ad479c4cc2230c394b72",
+    "entities": [
+      {
+        "tableName": "currency_unit",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`code` TEXT NOT NULL, `minor_unit` INTEGER NOT NULL, PRIMARY KEY(`code`))",
+        "fields": [
+          {
+            "fieldPath": "code",
+            "columnName": "code",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minorUnit",
+            "columnName": "minor_unit",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "code"
+          ]
+        }
+      },
+      {
+        "tableName": "account",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `account_type` TEXT NOT NULL, `nature` TEXT NOT NULL DEFAULT 'ASSET', `currency_code` TEXT NOT NULL, `opening_minor` INTEGER NOT NULL, `opening_at` INTEGER NOT NULL, `icon_key` TEXT, `sort_order` INTEGER NOT NULL DEFAULT 0, `archived` INTEGER NOT NULL DEFAULT 0, `credit_limit_minor` INTEGER, `version` INTEGER NOT NULL DEFAULT 1, FOREIGN KEY(`currency_code`) REFERENCES `currency_unit`(`code`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountType",
+            "columnName": "account_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nature",
+            "columnName": "nature",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'ASSET'"
+          },
+          {
+            "fieldPath": "currencyCode",
+            "columnName": "currency_code",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openingMinor",
+            "columnName": "opening_minor",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openingAt",
+            "columnName": "opening_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "iconKey",
+            "columnName": "icon_key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "archived",
+            "columnName": "archived",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "creditLimitMinor",
+            "columnName": "credit_limit_minor",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_account_currency",
+            "unique": false,
+            "columnNames": [
+              "currency_code"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_account_currency` ON `${TABLE_NAME}` (`currency_code`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "currency_unit",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "currency_code"
+            ],
+            "referencedColumns": [
+              "code"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "category",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `parent_id` INTEGER, `direction` TEXT NOT NULL, `name` TEXT NOT NULL, `icon_key` TEXT, `sort_order` INTEGER NOT NULL DEFAULT 0, `archived` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`parent_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parentId",
+            "columnName": "parent_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "iconKey",
+            "columnName": "icon_key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "archived",
+            "columnName": "archived",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_category_parent",
+            "unique": false,
+            "columnNames": [
+              "parent_id",
+              "sort_order"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_category_parent` ON `${TABLE_NAME}` (`parent_id`, `sort_order`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "category",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "parent_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "app_settings",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `format_version` INTEGER NOT NULL DEFAULT 1, `settings_json` TEXT NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "formatVersion",
+            "columnName": "format_version",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "settingsJson",
+            "columnName": "settings_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "debt_case",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `direction` TEXT NOT NULL, `counterparty` TEXT, `note` TEXT, `status` TEXT NOT NULL DEFAULT 'OPEN', `version` INTEGER NOT NULL DEFAULT 1)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "counterparty",
+            "columnName": "counterparty",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'OPEN'"
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "business_transaction",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `operation_key` TEXT NOT NULL, `type` TEXT NOT NULL, `settlement_minor` INTEGER NOT NULL, `settlement_currency` TEXT NOT NULL, `original_minor` INTEGER, `original_currency` TEXT, `occurred_at` INTEGER NOT NULL, `utc_offset_min` INTEGER NOT NULL, `time_precision` TEXT NOT NULL DEFAULT 'EXACT', `category_id` INTEGER, `merchant` TEXT, `note` TEXT, `discount_minor` INTEGER NOT NULL DEFAULT 0, `fee_minor` INTEGER NOT NULL DEFAULT 0, `fee_parent_id` INTEGER, `debt_case_id` INTEGER, `source` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, `is_deleted` INTEGER NOT NULL DEFAULT 0, `deleted_at` INTEGER, `version` INTEGER NOT NULL DEFAULT 1, FOREIGN KEY(`settlement_currency`) REFERENCES `currency_unit`(`code`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`original_currency`) REFERENCES `currency_unit`(`code`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`category_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`debt_case_id`) REFERENCES `debt_case`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`fee_parent_id`) REFERENCES `business_transaction`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "operationKey",
+            "columnName": "operation_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "settlementMinor",
+            "columnName": "settlement_minor",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "settlementCurrency",
+            "columnName": "settlement_currency",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "originalMinor",
+            "columnName": "original_minor",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "originalCurrency",
+            "columnName": "original_currency",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "occurredAt",
+            "columnName": "occurred_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "utcOffsetMin",
+            "columnName": "utc_offset_min",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timePrecision",
+            "columnName": "time_precision",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'EXACT'"
+          },
+          {
+            "fieldPath": "categoryId",
+            "columnName": "category_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "merchant",
+            "columnName": "merchant",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "discountMinor",
+            "columnName": "discount_minor",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "feeMinor",
+            "columnName": "fee_minor",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "feeParentId",
+            "columnName": "fee_parent_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "debtCaseId",
+            "columnName": "debt_case_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDeleted",
+            "columnName": "is_deleted",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "deletedAt",
+            "columnName": "deleted_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ux_tx_operation",
+            "unique": true,
+            "columnNames": [
+              "operation_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `ux_tx_operation` ON `${TABLE_NAME}` (`operation_key`)"
+          },
+          {
+            "name": "ix_tx_time",
+            "unique": false,
+            "columnNames": [
+              "is_deleted",
+              "occurred_at",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_time` ON `${TABLE_NAME}` (`is_deleted`, `occurred_at`, `id`)"
+          },
+          {
+            "name": "ix_tx_type_time",
+            "unique": false,
+            "columnNames": [
+              "is_deleted",
+              "type",
+              "occurred_at",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_type_time` ON `${TABLE_NAME}` (`is_deleted`, `type`, `occurred_at`, `id`)"
+          },
+          {
+            "name": "ix_tx_category",
+            "unique": false,
+            "columnNames": [
+              "category_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_category` ON `${TABLE_NAME}` (`category_id`)"
+          },
+          {
+            "name": "ix_tx_trash",
+            "unique": false,
+            "columnNames": [
+              "is_deleted",
+              "deleted_at",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_trash` ON `${TABLE_NAME}` (`is_deleted`, `deleted_at`, `id`)"
+          },
+          {
+            "name": "ix_tx_settlement_currency",
+            "unique": false,
+            "columnNames": [
+              "settlement_currency"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_settlement_currency` ON `${TABLE_NAME}` (`settlement_currency`)"
+          },
+          {
+            "name": "ix_tx_original_currency",
+            "unique": false,
+            "columnNames": [
+              "original_currency"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_original_currency` ON `${TABLE_NAME}` (`original_currency`)"
+          },
+          {
+            "name": "ix_tx_debt",
+            "unique": false,
+            "columnNames": [
+              "debt_case_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_debt` ON `${TABLE_NAME}` (`debt_case_id`)"
+          },
+          {
+            "name": "ix_tx_fee_parent",
+            "unique": false,
+            "columnNames": [
+              "fee_parent_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_tx_fee_parent` ON `${TABLE_NAME}` (`fee_parent_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "currency_unit",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "settlement_currency"
+            ],
+            "referencedColumns": [
+              "code"
+            ]
+          },
+          {
+            "table": "currency_unit",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "original_currency"
+            ],
+            "referencedColumns": [
+              "code"
+            ]
+          },
+          {
+            "table": "category",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "category_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "debt_case",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "debt_case_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "business_transaction",
+            "onDelete": "SET NULL",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "fee_parent_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "account_entry",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `transaction_id` INTEGER NOT NULL, `account_id` INTEGER NOT NULL, `role` TEXT NOT NULL, `delta_minor` INTEGER NOT NULL, `reconciled` INTEGER NOT NULL DEFAULT 0, `reconciled_at` INTEGER, FOREIGN KEY(`transaction_id`) REFERENCES `business_transaction`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`account_id`) REFERENCES `account`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "transactionId",
+            "columnName": "transaction_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "role",
+            "columnName": "role",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deltaMinor",
+            "columnName": "delta_minor",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "reconciled",
+            "columnName": "reconciled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "reconciledAt",
+            "columnName": "reconciled_at",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ux_entry_role",
+            "unique": true,
+            "columnNames": [
+              "transaction_id",
+              "role"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `ux_entry_role` ON `${TABLE_NAME}` (`transaction_id`, `role`)"
+          },
+          {
+            "name": "ix_entry_account",
+            "unique": false,
+            "columnNames": [
+              "account_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_entry_account` ON `${TABLE_NAME}` (`account_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "business_transaction",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "transaction_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "account",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "account_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "transaction_item",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `transaction_id` INTEGER NOT NULL, `line_no` INTEGER NOT NULL, `product_name` TEXT NOT NULL, `quantity_text` TEXT, `observed_original_minor` INTEGER, `observed_settlement_minor` INTEGER, `suggested_category_id` INTEGER, `category_id` INTEGER, `source` TEXT NOT NULL, `note` TEXT, FOREIGN KEY(`transaction_id`) REFERENCES `business_transaction`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`category_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`suggested_category_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "transactionId",
+            "columnName": "transaction_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineNo",
+            "columnName": "line_no",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "productName",
+            "columnName": "product_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantityText",
+            "columnName": "quantity_text",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "observedOriginalMinor",
+            "columnName": "observed_original_minor",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "observedSettlementMinor",
+            "columnName": "observed_settlement_minor",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "suggestedCategoryId",
+            "columnName": "suggested_category_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "categoryId",
+            "columnName": "category_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ux_item_line",
+            "unique": true,
+            "columnNames": [
+              "transaction_id",
+              "line_no"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `ux_item_line` ON `${TABLE_NAME}` (`transaction_id`, `line_no`)"
+          },
+          {
+            "name": "ix_item_category",
+            "unique": false,
+            "columnNames": [
+              "category_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_item_category` ON `${TABLE_NAME}` (`category_id`)"
+          },
+          {
+            "name": "ix_item_suggested_category",
+            "unique": false,
+            "columnNames": [
+              "suggested_category_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_item_suggested_category` ON `${TABLE_NAME}` (`suggested_category_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "business_transaction",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "transaction_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "category",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "category_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "category",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "suggested_category_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "settlement_case",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`expense_id` INTEGER NOT NULL, `kind` TEXT NOT NULL, `status` TEXT NOT NULL DEFAULT 'OPEN', `expected_receipt_minor` INTEGER, `closed_at` INTEGER, `note` TEXT, `version` INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(`expense_id`, `kind`), FOREIGN KEY(`expense_id`) REFERENCES `business_transaction`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "expenseId",
+            "columnName": "expense_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'OPEN'"
+          },
+          {
+            "fieldPath": "expectedReceiptMinor",
+            "columnName": "expected_receipt_minor",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "closedAt",
+            "columnName": "closed_at",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "version",
+            "columnName": "version",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "expense_id",
+            "kind"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "business_transaction",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "expense_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "consumption_allocation",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`receipt_id` INTEGER NOT NULL, `expense_id` INTEGER NOT NULL, `amount_minor` INTEGER NOT NULL, `link_state` TEXT NOT NULL DEFAULT 'ACTIVE', PRIMARY KEY(`receipt_id`, `expense_id`), FOREIGN KEY(`receipt_id`) REFERENCES `business_transaction`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`expense_id`) REFERENCES `business_transaction`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "receiptId",
+            "columnName": "receipt_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expenseId",
+            "columnName": "expense_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "amountMinor",
+            "columnName": "amount_minor",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "linkState",
+            "columnName": "link_state",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'ACTIVE'"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "receipt_id",
+            "expense_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_allocation_expense",
+            "unique": false,
+            "columnNames": [
+              "expense_id",
+              "link_state",
+              "receipt_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_allocation_expense` ON `${TABLE_NAME}` (`expense_id`, `link_state`, `receipt_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "business_transaction",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "receipt_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "business_transaction",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "expense_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "tag",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `archived` INTEGER NOT NULL DEFAULT 0)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "archived",
+            "columnName": "archived",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "budget_plan",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `currency_code` TEXT NOT NULL, `scope_type` TEXT NOT NULL, `category_id` INTEGER, `tag_id` INTEGER, `cycle` TEXT NOT NULL, `rollover_policy` TEXT NOT NULL DEFAULT 'NONE', `archived` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`currency_code`) REFERENCES `currency_unit`(`code`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`category_id`) REFERENCES `category`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`tag_id`) REFERENCES `tag`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "currencyCode",
+            "columnName": "currency_code",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scopeType",
+            "columnName": "scope_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "categoryId",
+            "columnName": "category_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "tagId",
+            "columnName": "tag_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "cycle",
+            "columnName": "cycle",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rolloverPolicy",
+            "columnName": "rollover_policy",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'NONE'"
+          },
+          {
+            "fieldPath": "archived",
+            "columnName": "archived",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "ix_budget_currency",
+            "unique": false,
+            "columnNames": [
+              "currency_code"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_budget_currency` ON `${TABLE_NAME}` (`currency_code`)"
+          },
+          {
+            "name": "ix_budget_category",
+            "unique": false,
+            "columnNames": [
+              "category_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_budget_category` ON `${TABLE_NAME}` (`category_id`)"
+          },
+          {
+            "name": "ix_budget_tag",
+            "unique": false,
+            "columnNames": [
+              "tag_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `ix_budget_tag` ON `${TABLE_NAME}` (`tag_id`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "currency_unit",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "currency_code"
+            ],
+            "referencedColumns": [
+              "code"
+            ]
+          },
+          {
+            "table": "category",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "category_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "tag",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "tag_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "budget_period",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `plan_id` INTEGER NOT NULL, `start_date` TEXT NOT NULL, `end_date` TEXT NOT NULL, `limit_minor` INTEGER NOT NULL, FOREIGN KEY(`plan_id`) REFERENCES `budget_plan`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "planId",
+            "columnName": "plan_id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startDate",
+            "columnName": "start_date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endDate",
+            "columnName": "end_date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "limitMinor",
+            "columnName": "limit_minor",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "budget_plan",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "plan_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "viewName": "v_live_transaction",
+        "createSql": "CREATE VIEW `${VIEW_NAME}` AS SELECT * FROM business_transaction WHERE is_deleted = 0"
+      },
+      {
+        "viewName": "v_live_account_entry",
+        "createSql": "CREATE VIEW `${VIEW_NAME}` AS SELECT e.id AS entry_id, e.transaction_id, e.account_id, e.role,\n    e.delta_minor, typeof(e.delta_minor) AS delta_storage_type, e.reconciled, e.reconciled_at,\n    t.occurred_at, t.type AS business_type, t.settlement_currency AS currency_code\n    FROM account_entry e JOIN v_live_transaction t ON t.id = e.transaction_id"
+      },
+      {
+        "viewName": "v_effective_allocation",
+        "createSql": "CREATE VIEW `${VIEW_NAME}` AS SELECT a.receipt_id, a.expense_id, a.amount_minor\n    FROM consumption_allocation a JOIN v_live_transaction r ON r.id=a.receipt_id\n    JOIN v_live_transaction e ON e.id=a.expense_id WHERE a.link_state='ACTIVE'"
+      },
+      {
+        "viewName": "v_expense_components",
+        "createSql": "CREATE VIEW `${VIEW_NAME}` AS WITH credit AS (\n    SELECT a.expense_id,\n      SUM(CASE WHEN r.type IN ('REFUND','REBATE') THEN a.amount_minor ELSE 0 END) AS refund_rebate_minor,\n      SUM(CASE WHEN r.type='REIMBURSEMENT' THEN a.amount_minor ELSE 0 END) AS reimbursement_minor,\n      SUM(CASE WHEN r.type='AA_RECEIPT' THEN a.amount_minor ELSE 0 END) AS aa_minor\n    FROM v_effective_allocation a JOIN v_live_transaction r ON r.id=a.receipt_id GROUP BY a.expense_id\n), settlement AS (\n    SELECT sc.expense_id, SUM(CASE WHEN sc.status='OPEN' THEN 1 ELSE 0 END) AS open_count\n    FROM settlement_case sc JOIN v_live_transaction e ON e.id=sc.expense_id GROUP BY sc.expense_id\n), restoration_conflict AS (\n    SELECT a.expense_id, COUNT(*) AS restore_conflict_count\n    FROM consumption_allocation a JOIN v_live_transaction r ON r.id=a.receipt_id\n    JOIN v_live_transaction e ON e.id=a.expense_id WHERE a.link_state='CONFLICT' GROUP BY a.expense_id\n)\nSELECT t.id AS expense_id, t.category_id, t.settlement_currency AS currency_code,\n    date(t.occurred_at / 1000, 'unixepoch', printf('%+d minutes', t.utc_offset_min)) AS expense_date,\n    t.settlement_minor AS gross_minor,\n    COALESCE(c.refund_rebate_minor,0) AS refund_rebate_minor,\n    COALESCE(c.reimbursement_minor,0) AS reimbursement_minor,\n    COALESCE(c.aa_minor,0) AS aa_minor,\n    COALESCE(s.open_count,0) AS open_count,\n    COALESCE(rc.restore_conflict_count,0) AS restore_conflict_count,\n    typeof(t.settlement_minor) AS gross_storage_type,\n    typeof(COALESCE(c.refund_rebate_minor,0)) AS refund_storage_type,\n    typeof(COALESCE(c.reimbursement_minor,0)) AS reimbursement_storage_type,\n    typeof(COALESCE(c.aa_minor,0)) AS aa_storage_type\nFROM v_live_transaction t LEFT JOIN credit c ON c.expense_id=t.id\nLEFT JOIN settlement s ON s.expense_id=t.id\nLEFT JOIN restoration_conflict rc ON rc.expense_id=t.id WHERE t.type='EXPENSE'"
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '93320e41d624ad479c4cc2230c394b72')"
+    ]
+  }
+}

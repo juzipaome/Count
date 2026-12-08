@@ -1,0 +1,350 @@
+package dev.count.ledger.automation
+
+import dev.count.ledger.data.Account
+
+object WeChatAccountMatcher {
+    private val fourDigitRegex = Regex("""(?<!\d)\d{4}(?!\d)""")
+    private val combinedSplitRegex = Regex("""[+、/]|及|和""")
+    private val maskSuffixRegex = Regex("""[（(]\s*(?:尾号\s*)?\*{2,}\s*[)）]""")
+    private val maskLabelRegex = Regex("""(?:尾号|卡号)\s*[:：]?\s*\*{2,}""")
+    private val trailingParenRegex = Regex("""[（(][^()（）]*[)）]$""")
+    private val whitespaceRegex = Regex("""\s+""")
+
+    private val exactLingqianNames = setOf("零钱", "微信零钱", "零钱余额")
+    private val secondaryWalletNames = setOf("微信钱包", "微信", "微信支付")
+    private val exactAlipayNames = setOf("支付宝余额", "支付宝账户余额")
+    private val secondaryAlipayNames = setOf("支付宝", "支付宝钱包")
+    private val pinduoduoWalletNames = setOf("多多钱包", "多多钱包余额", "拼多多钱包", "拼多多余额", "多多零钱")
+    private val genericThirdPartyWalletNames = setOf("微信", "微信支付", "微信钱包", "支付宝", "支付宝支付")
+    private val creditChannelMarkers = listOf(
+        "花呗", "借呗", "白条", "美团月付", "抖音月付", "月付", "先用后付", "分付", "信用购",
+    )
+    private val genericCardWords = setOf("储蓄卡", "借记卡", "信用卡", "贷记卡", "银行卡", "银行")
+    private val channelIndicatorTokens = listOf(
+        "零钱通", "零钱", "微信", "钱包", "银行", "储蓄卡", "借记卡", "信用卡", "贷记卡",
+        "银行卡", "亲属卡", "分付", "数字人民币", "云闪付", "余额",
+    )
+
+    // Longer aliases must match first so e.g. "中国工商银行" never collides with "中国银行".
+    private val bankAliases: List<Pair<String, String>> = listOf(
+        "中国邮政储蓄银行" to "BANK_PSBC",
+        "上海浦东发展银行" to "BANK_SPDB",
+        "中国工商银行" to "BANK_ICBC",
+        "中国建设银行" to "BANK_CCB",
+        "中国农业银行" to "BANK_ABC",
+        "中国光大银行" to "BANK_CEB",
+        "中国民生银行" to "BANK_CMBC",
+        "邮政储蓄银行" to "BANK_PSBC",
+        "浦东发展银行" to "BANK_SPDB",
+        "广东发展银行" to "BANK_GDB",
+        "工商银行" to "BANK_ICBC",
+        "建设银行" to "BANK_CCB",
+        "农业银行" to "BANK_ABC",
+        "中国银行" to "BANK_BOC",
+        "招商银行" to "BANK_CMB",
+        "交通银行" to "BANK_BOCOM",
+        "邮储银行" to "BANK_PSBC",
+        "邮政银行" to "BANK_PSBC",
+        "兴业银行" to "BANK_CIB",
+        "光大银行" to "BANK_CEB",
+        "平安银行" to "BANK_PAB",
+        "中信银行" to "BANK_CITIC",
+        "浦发银行" to "BANK_SPDB",
+        "民生银行" to "BANK_CMBC",
+        "广发银行" to "BANK_GDB",
+        "华夏银行" to "BANK_HXB",
+        "浙商银行" to "BANK_CZB",
+        "渤海银行" to "BANK_CBHB",
+        "恒丰银行" to "BANK_HFB",
+        "北京银行" to "BANK_BOB",
+        "上海银行" to "BANK_BOS",
+        "江苏银行" to "BANK_JSB",
+        "宁波银行" to "BANK_NBCB",
+        "南京银行" to "BANK_NJCB",
+        "杭州银行" to "BANK_HZB",
+        "微众银行" to "BANK_WEBANK",
+        "网商银行" to "BANK_MYBANK",
+        "工行" to "BANK_ICBC",
+        "建行" to "BANK_CCB",
+        "农行" to "BANK_ABC",
+        "中行" to "BANK_BOC",
+        "招行" to "BANK_CMB",
+        "交行" to "BANK_BOCOM",
+        "邮储" to "BANK_PSBC",
+        "兴行" to "BANK_CIB",
+        "光大" to "BANK_CEB",
+        "浦发" to "BANK_SPDB",
+        "广发" to "BANK_GDB",
+    ).sortedByDescending { it.first.length }
+
+    fun matchAccount(
+        paymentChannelHint: String?,
+        ephemeralCardTail4: String?,
+        accounts: List<Account>,
+        platform: AutomationPlatform? = null,
+    ): Account? {
+        val hintRaw = paymentChannelHint?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val activeAccounts = accounts.filter { !it.archived && it.nature == "ASSET" }
+        if (activeAccounts.isEmpty()) return null
+
+        if (isCombinedPaymentHint(hintRaw)) return null
+        if (creditChannelMarkers.any { hintRaw.contains(it) }) return null
+
+        val hintHasCredit = isCreditCardText(hintRaw)
+        val hintHasDebit = isDebitCardText(hintRaw)
+        val validCandidates = activeAccounts.filter { account ->
+            passesPolarityGuard(hintHasCredit, hintHasDebit, account.name) &&
+                passesTail4Guard(ephemeralCardTail4, account.name)
+        }
+        if (validCandidates.isEmpty()) return null
+
+        val hintCore = stripMaskAndTrailingParen(hintRaw)
+        val hintNorm = normalizeChannelName(hintCore)
+
+        // 0. 余额宝 must be checked before 支付宝余额 and must never fall back to 支付宝.
+        if (hintRaw.contains("余额宝") || hintCore.contains("余额宝")) {
+            val yebMatches = validCandidates.filter { normalizeChannelName(it.name).contains("余额宝") }
+            if (yebMatches.size <= 1) return yebMatches.singleOrNull()
+            val exactYeb = yebMatches.filter {
+                normalizeChannelName(it.name) in setOf("余额宝", "支付宝余额宝")
+            }
+            return exactYeb.singleOrNull()
+        }
+
+        // 0b. 支付宝余额 / 支付宝账户余额 (or Alipay-context 余额 / 账户余额 / 支付宝).
+        if (hintNorm in exactAlipayNames ||
+            (platform == AutomationPlatform.ALIPAY && hintNorm in setOf("余额", "账户余额", "支付宝"))
+        ) {
+            val eligible = validCandidates.filter { account ->
+                val n = normalizeChannelName(account.name)
+                !n.contains("余额宝") &&
+                    !n.contains("花呗") &&
+                    !n.contains("借呗") &&
+                    !n.contains("信用卡") &&
+                    !n.contains("贷记卡")
+            }
+            val tier1a = eligible.filter { normalizeChannelName(it.name) in exactAlipayNames }
+            if (tier1a.isNotEmpty()) return tier1a.singleOrNull()
+
+            val tier1b = eligible.filter { normalizeChannelName(it.name) in secondaryAlipayNames }
+            if (tier1b.isNotEmpty()) return tier1b.singleOrNull()
+
+            val tier2 = eligible.filter { normalizeChannelName(it.name).contains("支付宝") }
+            return tier2.singleOrNull()
+        }
+
+        // 1. 零钱通 must be checked before 零钱 and must never fall back to 微信钱包 / 零钱.
+        if (hintRaw.contains("零钱通") || hintCore.contains("零钱通")) {
+            val lqtMatches = validCandidates.filter { normalizeChannelName(it.name).contains("零钱通") }
+            if (lqtMatches.size <= 1) return lqtMatches.singleOrNull()
+            val exactLqt = lqtMatches.filter {
+                normalizeChannelName(it.name) in setOf("零钱通", "微信零钱通")
+            }
+            return exactLqt.singleOrNull()
+        }
+
+        // 2. 零钱 / 微信零钱 / 微信钱包 / 零钱余额 (never matches 零钱通 / 信用卡 / 亲属卡 / 分付).
+        if (hintNorm in exactLingqianNames || hintNorm == "微信钱包") {
+            val eligible = validCandidates.filter { account ->
+                val n = normalizeChannelName(account.name)
+                !n.contains("零钱通") &&
+                    !n.contains("信用卡") &&
+                    !n.contains("贷记卡") &&
+                    !n.contains("亲属卡") &&
+                    !n.contains("分付")
+            }
+            val tier1a = eligible.filter { normalizeChannelName(it.name) in exactLingqianNames }
+            if (tier1a.isNotEmpty()) return tier1a.singleOrNull()
+
+            val tier1b = eligible.filter { normalizeChannelName(it.name) in secondaryWalletNames }
+            if (tier1b.isNotEmpty()) return tier1b.singleOrNull()
+
+            val tier2 = eligible.filter {
+                val n = normalizeChannelName(it.name)
+                n.contains("微信") || n.contains("零钱")
+            }
+            return tier2.singleOrNull()
+        }
+
+        // 2b. 多多钱包 / 多多钱包余额 / 多多零钱 (excludes credit / 先用后付).
+        if (hintNorm in pinduoduoWalletNames ||
+            (platform == AutomationPlatform.PINDUODUO && hintNorm in setOf("钱包余额", "账户余额", "余额"))
+        ) {
+            val eligible = validCandidates.filter { account ->
+                val n = normalizeChannelName(account.name)
+                !n.contains("先用后付") && !n.contains("月付") && !n.contains("信用卡") && !n.contains("贷记卡")
+            }
+            val exact = eligible.filter { normalizeChannelName(it.name) in pinduoduoWalletNames }
+            if (exact.isNotEmpty()) return exact.singleOrNull()
+            return eligible.filter {
+                val n = normalizeChannelName(it.name)
+                n.contains("多多钱包") || n.contains("拼多多")
+            }.singleOrNull()
+        }
+
+        // 2c. 支付宝小荷包 / 小荷包账户匹配.
+        if (hintCore.contains("小荷包") || hintNorm.contains("小荷包")) {
+            val eligible = validCandidates.filter { account ->
+                val n = normalizeChannelName(account.name)
+                !n.contains("花呗") && !n.contains("借呗") && !n.contains("信用卡") && !n.contains("贷记卡")
+            }
+            val fullHintNorm = normalizeChannelName(hintRaw)
+            val innerName = extractInnerParenText(hintRaw)?.let(::normalizeChannelName)
+            val tier1 = eligible.filter {
+                val n = normalizeChannelName(it.name)
+                n == fullHintNorm || (innerName != null && n == innerName)
+            }
+            if (tier1.isNotEmpty()) return tier1.singleOrNull()
+            val tier2 = eligible.filter {
+                val n = normalizeChannelName(it.name)
+                n == hintNorm || n == hintCore || n == "支付宝小荷包" || n == "小荷包"
+            }
+            if (tier2.isNotEmpty()) return tier2.singleOrNull()
+            return eligible.filter { normalizeChannelName(it.name).contains("小荷包") }.singleOrNull()
+        }
+
+        // 3. Bank card matching (canonical aliases + generic regional bank stem).
+        val innerParenHint = extractInnerParenText(hintRaw)
+        val hintBankId = extractBankIdentity(hintCore) ?: innerParenHint?.let(::extractBankIdentity)
+        val isBankCardHint = hintBankId != null ||
+            hintHasDebit ||
+            hintHasCredit ||
+            hintRaw.contains("银行卡") ||
+            hintCore.contains("银行") ||
+            innerParenHint?.contains("银行") == true
+        if (isBankCardHint) {
+            if (hintBankId != null) {
+                var bankMatches = validCandidates.filter { extractBankIdentity(it.name) == hintBankId }
+                if (bankMatches.size <= 1) return bankMatches.singleOrNull()
+
+                if (ephemeralCardTail4 != null) {
+                    val byTail = bankMatches.filter { extract4DigitGroups(it.name).contains(ephemeralCardTail4) }
+                    if (byTail.size == 1) return byTail.single()
+                    if (byTail.isNotEmpty()) bankMatches = byTail
+                }
+                val byType = bankMatches.filter { it.accountType == "BANK" }
+                if (byType.size == 1) return byType.single()
+                if (byType.isNotEmpty()) bankMatches = byType
+
+                if (hintHasDebit) {
+                    val byDebit = bankMatches.filter { isDebitCardText(it.name) }
+                    if (byDebit.size == 1) return byDebit.single()
+                } else if (hintHasCredit) {
+                    val byCredit = bankMatches.filter { isCreditCardText(it.name) }
+                    if (byCredit.size == 1) return byCredit.single()
+                }
+                return bankMatches.singleOrNull()
+            }
+
+            // Generic card hint without bank name (e.g. "储蓄卡(****)"): only match on unique tail-4 match.
+            if (ephemeralCardTail4 == null) return null
+            val tailMatches = validCandidates.filter { extract4DigitGroups(it.name).contains(ephemeralCardTail4) }
+            return tailMatches.singleOrNull()
+        }
+
+        // On e-commerce platforms, generic "微信支付"/"支付宝" labels hide underlying card vs wallet vs credit.
+        if (platform != null && !platform.isWallet && hintNorm in genericThirdPartyWalletNames) {
+            return null
+        }
+
+        // 4. Exact normalized name fallback (e.g. 数字人民币 / 云闪付 / 亲属卡 / 抖音零钱 / 美团余额).
+        if (hintNorm.length < 2 || hintNorm in genericCardWords) return null
+        return validCandidates.filter {
+            normalizeChannelName(stripMaskAndTrailingParen(it.name)) == hintNorm
+        }.singleOrNull()
+    }
+
+    fun matchAccountId(
+        paymentChannelHint: String?,
+        ephemeralCardTail4: String?,
+        accounts: List<Account>,
+        platform: AutomationPlatform? = null,
+    ): Long? = matchAccount(paymentChannelHint, ephemeralCardTail4, accounts, platform)?.id
+
+    internal fun extractBankIdentity(text: String): String? {
+        val cleaned = normalizeChannelName(stripMaskAndTrailingParen(text))
+        if (cleaned.isEmpty()) return null
+        for ((alias, bankId) in bankAliases) {
+            if (cleaned.contains(alias)) return bankId
+        }
+        var stem = cleaned
+            .replace(Regex("""(?:(?:尾号|卡号)\s*)?\*+$"""), "")
+            .replace(Regex("""(?:尾号|卡号)?\d+$"""), "")
+            .replace(Regex("""(?:储蓄卡|借记卡|信用卡|贷记卡)$"""), "")
+            .replace(Regex("""银行卡$"""), "银行")
+            .replace(Regex("""(?:尾号|卡号)?\d+$"""), "")
+            .replace("农村商业银行", "农商银行")
+            .replace("农商行", "农商银行")
+            .replace("农信社", "农村信用社")
+            .trim()
+        if (stem.startsWith("中国") && stem != "中国银行" && stem.length > 4) {
+            stem = stem.removePrefix("中国")
+        }
+        val suffix = when {
+            stem.endsWith("农村信用社") -> "农村信用社"
+            stem.endsWith("银行") -> "银行"
+            else -> return null
+        }
+        val prefix = stem.removeSuffix(suffix)
+        if (prefix.length < 2) return null
+        return "STEM:$stem"
+    }
+
+    private fun isCombinedPaymentHint(hint: String): Boolean {
+        if (hint.contains("组合")) return true
+        val parts = hint.split(combinedSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 2) return false
+        return parts.count(::looksLikePaymentChannelToken) >= 2
+    }
+
+    private fun looksLikePaymentChannelToken(part: String): Boolean =
+        channelIndicatorTokens.any { part.contains(it) } || extractBankIdentity(part) != null
+
+    private fun isCreditCardText(text: String): Boolean =
+        text.contains("信用卡") || text.contains("贷记卡")
+
+    private fun isDebitCardText(text: String): Boolean =
+        text.contains("储蓄卡") || text.contains("借记卡")
+
+    private fun passesPolarityGuard(hintHasCredit: Boolean, hintHasDebit: Boolean, accountName: String): Boolean {
+        val accountIsCredit = isCreditCardText(accountName)
+        if (hintHasCredit && !accountIsCredit) return false
+        if (hintHasDebit && accountIsCredit) return false
+        return true
+    }
+
+    private fun passesTail4Guard(ephemeralCardTail4: String?, accountName: String): Boolean {
+        if (ephemeralCardTail4 == null) return true
+        val groups = extract4DigitGroups(accountName)
+        return groups.isEmpty() || ephemeralCardTail4 in groups
+    }
+
+    private fun extract4DigitGroups(text: String): Set<String> =
+        fourDigitRegex.findAll(text).map { it.value }.toSet()
+
+    private fun extractInnerParenText(text: String): String? {
+        val inner = trailingParenRegex.find(text.trim())?.value
+            ?.trim('(', ')', '（', '）')
+            ?.trim()
+            ?: return null
+        if (inner.isEmpty() || inner == "****" || inner == "尾号****" || inner.all { it == '*' }) {
+            return null
+        }
+        return inner
+    }
+
+    private fun stripMaskAndTrailingParen(text: String): String {
+        var result = maskSuffixRegex.replace(text, "")
+        result = maskLabelRegex.replace(result, "")
+        result = result.trim()
+        while (true) {
+            val stripped = trailingParenRegex.replace(result, "").trim()
+            if (stripped == result) break
+            result = stripped
+        }
+        return result
+    }
+
+    private fun normalizeChannelName(text: String): String =
+        whitespaceRegex.replace(text, "").trim()
+}

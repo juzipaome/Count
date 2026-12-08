@@ -1,0 +1,776 @@
+package dev.count.ledger.ui
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.count.ledger.automation.AmountExtractionStatus
+import dev.count.ledger.automation.AutomationAlertMode
+import dev.count.ledger.BuildConfig
+import dev.count.ledger.automation.AutomationDebugLog
+import dev.count.ledger.automation.AutomationDraftPayload
+import dev.count.ledger.automation.AutomationIslandNotifier
+import dev.count.ledger.automation.AutomationOverlayController
+import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.automation.WeChatAccessibilityService
+import dev.count.ledger.automation.WeChatPaymentParser
+import dev.count.ledger.core.Money
+import dev.count.ledger.data.RecognitionTask
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+private val draftTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val debugTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+private data class PlatformSwitchSpec(
+    val platform: AutomationPlatform,
+    val title: String,
+    val summary: String,
+    val rowTag: String,
+    val switchTag: String,
+    val contentDescription: String,
+)
+
+private val platformSwitchSpecs = listOf(
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.WECHAT,
+        title = "微信支付",
+        summary = "识别支付结果与单笔账单",
+        rowTag = "微信自动记账开关状态",
+        switchTag = "开关-微信支付自动记账",
+        contentDescription = "开启微信支付自动记账",
+    ),
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.ALIPAY,
+        title = "支付宝",
+        summary = "识别收银台与单笔账单",
+        rowTag = "支付宝自动记账开关状态",
+        switchTag = "开关-支付宝自动记账",
+        contentDescription = "开启支付宝自动记账",
+    ),
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.MEITUAN,
+        title = "美团",
+        summary = "识别收银台与钱包账单",
+        rowTag = "美团自动记账开关状态",
+        switchTag = "开关-美团自动记账",
+        contentDescription = "开启美团自动记账",
+    ),
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.TAOBAO,
+        title = "淘宝",
+        summary = "识别支付收银台与付款成功页",
+        rowTag = "淘宝自动记账开关状态",
+        switchTag = "开关-淘宝自动记账",
+        contentDescription = "开启淘宝自动记账",
+    ),
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.DOUYIN,
+        title = "抖音",
+        summary = "识别抖音支付与钱包账单",
+        rowTag = "抖音自动记账开关状态",
+        switchTag = "开关-抖音自动记账",
+        contentDescription = "开启抖音自动记账",
+    ),
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.PINDUODUO,
+        title = "拼多多",
+        summary = "识别支付页与多多钱包凭据",
+        rowTag = "拼多多自动记账开关状态",
+        switchTag = "开关-拼多多自动记账",
+        contentDescription = "开启拼多多自动记账",
+    ),
+)
+
+@Composable
+internal fun AutomationSettingsPage(
+    state: FoundationState,
+    busy: Boolean,
+    pendingDraftCount: Int,
+    memoryRuleCount: Int = 0,
+    categoryAccountPrefCount: Int = 0,
+    onToggleMaster: (Boolean) -> Unit = {},
+    onTogglePlatform: (AutomationPlatform, Boolean) -> Unit,
+    onToggleHistoryDetail: (Boolean) -> Unit,
+    onSelectAlertMode: (AutomationAlertMode) -> Unit = {},
+    onToggleAutoChannelTag: (Boolean) -> Unit = {},
+    onOpenMemoryRules: () -> Unit = {},
+    onOpenDrafts: () -> Unit,
+    onSimulateHistoryDetail: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isDebuggable = remember(context) { BuildConfig.DEBUG && AutomationDebugLog.isDebuggableBuild(context) }
+    var systemEnabled by remember { mutableStateOf(WeChatAccessibilityService.isServiceEnabledInSystem(context)) }
+    var overlayEnabled by remember { mutableStateOf(AutomationOverlayController.canDrawOverlays(context)) }
+    var notificationEnabled by remember { mutableStateOf(AutomationIslandNotifier.canPostNotifications(context)) }
+    var requestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationEnabled = granted && AutomationIslandNotifier.canPostNotifications(context)
+    }
+    val serviceConnected by WeChatAccessibilityService.serviceConnected.collectAsStateWithLifecycle()
+    val debugRecords by AutomationDebugLog.records.collectAsStateWithLifecycle()
+    var copyFeedback by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemEnabled = WeChatAccessibilityService.isServiceEnabledInSystem(context)
+                overlayEnabled = AutomationOverlayController.canDrawOverlays(context)
+                notificationEnabled = AutomationIslandNotifier.canPostNotifications(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val masterEnabled = state.automationMasterEnabled
+    val selectedPlatforms = state.selectedAutomationPlatforms
+    val enabledPlatforms = state.enabledAutomationPlatforms
+    var showPlatformMenu by remember { mutableStateOf(false) }
+    val selectedPlatformSummary = remember(selectedPlatforms) {
+        val activeTitles = platformSwitchSpecs
+            .filter { it.platform in selectedPlatforms }
+            .map { it.platform.shortName }
+        if (activeTitles.isEmpty()) {
+            "未选择平台，点击勾选"
+        } else {
+            "已选 ${activeTitles.size} 个：${activeTitles.joinToString("、")}"
+        }
+    }
+    fun openAccessibilitySettings() {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+    fun togglePlatformWithAccessibility(platform: AutomationPlatform, enable: Boolean) {
+        onTogglePlatform(platform, enable)
+        if (enable && !systemEnabled && !serviceConnected) {
+            openAccessibilitySettings()
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .scrollEndHaptic()
+            .overScrollVertical()
+            .verticalScroll(rememberScrollState())
+            .padding(secondaryContentPadding()),
+        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+    ) {
+        if (enabledPlatforms.isNotEmpty() && !systemEnabled && !serviceConnected) {
+            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = "未开启系统无障碍服务",
+                    summary = "点击前往系统设置开启，否则无法自动识别",
+                    modifier = Modifier.testTag("系统无障碍状态"),
+                    onClick = ::openAccessibilitySettings,
+                    endActions = { FormChoiceChevron() },
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "开启自动记账",
+                summary = "关闭后暂停全部自动识别，保留已选平台与已有草稿",
+                modifier = Modifier.testTag("自动记账总开关状态"),
+                enabled = !busy,
+                onClick = {
+                    val next = !masterEnabled
+                    onToggleMaster(next)
+                    if (next && selectedPlatforms.isNotEmpty() && !systemEnabled && !serviceConnected) {
+                        openAccessibilitySettings()
+                    }
+                },
+                endActions = {
+                    Switch(
+                        checked = masterEnabled,
+                        enabled = !busy,
+                        onCheckedChange = { next ->
+                            onToggleMaster(next)
+                            if (next && selectedPlatforms.isNotEmpty() && !systemEnabled && !serviceConnected) {
+                                openAccessibilitySettings()
+                            }
+                        },
+                        modifier = Modifier
+                            .testTag("开关-开启自动记账")
+                            .semantics {
+                                contentDescription = "开启自动记账"
+                                stateDescription = if (masterEnabled) "已开启" else "已关闭"
+                            },
+                    )
+                },
+            )
+        }
+
+        AnimatedVisibility(visible = masterEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing)) {
+                val platformAnchor = rememberGlassPopupAnchor()
+                val backdrop = LocalCountBackdrop.current
+                val platformChevron: @Composable () -> Unit = { FormChoiceChevron() }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassPopupAnchor(
+                            anchor = platformAnchor,
+                            cornerRadius = 16.dp,
+                            floating = false,
+                        ),
+                    insideMargin = PaddingValues(0.dp),
+                ) {
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "平台自动识别",
+                        summary = selectedPlatformSummary,
+                        modifier = Modifier.testTag("平台自动识别入口"),
+                        enabled = !busy,
+                        onClick = { showPlatformMenu = !showPlatformMenu },
+                        endActions = {
+                            Box(Modifier.glassPopupAnchorContent(platformAnchor)) { platformChevron() }
+                        },
+                    )
+                }
+                TopLayer {
+                    GlassIconDropdownMenu(
+                        show = showPlatformMenu && masterEnabled,
+                        onDismissRequest = { showPlatformMenu = false },
+                        anchor = platformAnchor,
+                        anchorContent = platformChevron,
+                        entries = listOf(
+                            DropdownEntry(
+                                items = platformSwitchSpecs.map { spec ->
+                                    val checked = spec.platform in selectedPlatforms
+                                    DropdownItem(
+                                        text = spec.title,
+                                        selected = checked,
+                                        onClick = {
+                                            if (!busy) {
+                                                togglePlatformWithAccessibility(spec.platform, !checked)
+                                            }
+                                        },
+                                    )
+                                },
+                            ),
+                        ),
+                        backdrop = backdrop,
+                        collapseOnSelection = false,
+                    )
+                }
+
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                    SmallTitle(text = "识别与入账行为")
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "允许从历史账单详情补录",
+                        summary = "点开单笔账单详情时生成补录草稿",
+                        modifier = Modifier.testTag("历史账单详情开关状态"),
+                        enabled = !busy,
+                        onClick = { onToggleHistoryDetail(!state.weChatHistoryDetailEnabled) },
+                        endActions = {
+                            Switch(
+                                checked = state.weChatHistoryDetailEnabled,
+                                enabled = !busy,
+                                onCheckedChange = onToggleHistoryDetail,
+                                modifier = Modifier
+                                    .testTag("开关-历史账单详情补录")
+                                    .semantics {
+                                        contentDescription = "允许从历史账单详情补录"
+                                        stateDescription = if (state.weChatHistoryDetailEnabled) "已开启" else "已关闭"
+                                    },
+                            )
+                        },
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "自动绑定交易渠道标签",
+                        summary = "入账时自动添加微信、支付宝等渠道标签",
+                        modifier = Modifier.testTag("自动渠道标签开关状态"),
+                        enabled = !busy,
+                        onClick = { onToggleAutoChannelTag(!state.autoChannelTagEnabled) },
+                        endActions = {
+                            Switch(
+                                checked = state.autoChannelTagEnabled,
+                                enabled = !busy,
+                                onCheckedChange = onToggleAutoChannelTag,
+                                modifier = Modifier
+                                    .testTag("开关-自动绑定渠道标签")
+                                    .semantics {
+                                        contentDescription = "自动绑定交易渠道标签"
+                                        stateDescription = if (state.autoChannelTagEnabled) "已开启" else "已关闭"
+                                    },
+                            )
+                        },
+                    )
+                }
+
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                    SmallTitle(text = "提醒与权限")
+                    val alertModes = AutomationAlertMode.entries
+                    GlassDropdownPreference(
+                        backdrop = LocalCountBackdrop.current,
+                        title = "识别提醒方式",
+                        items = alertModes.map { it.label },
+                        selectedIndex = alertModes.indexOf(state.automationAlertMode).coerceAtLeast(0),
+                        onSelectedIndexChange = { index ->
+                            onSelectAlertMode(alertModes[index])
+                        },
+                        insideMargin = CountUiDefaults.RowPadding,
+                        modifier = Modifier.testTag("自动记账提醒方式"),
+                    )
+                    when (state.automationAlertMode) {
+                        AutomationAlertMode.HYPER_ISLAND -> {
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                            BasicComponent(
+                                insideMargin = CountUiDefaults.RowPadding,
+                                title = "系统通知权限",
+                                summary = if (notificationEnabled) "已开启，点击调整通知渠道" else "未开启，点击前往开启通知权限",
+                                modifier = Modifier.testTag("通知权限状态"),
+                                onClick = {
+                                    val needsRuntimePermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                                        PackageManager.PERMISSION_GRANTED
+                                    if (needsRuntimePermission && !requestedNotificationPermission) {
+                                        requestedNotificationPermission = true
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        AutomationIslandNotifier.ensureChannel(context)
+                                        val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            putExtra(Settings.EXTRA_CHANNEL_ID, AutomationIslandNotifier.CHANNEL_ID)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        val appNotifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { context.startActivity(channelIntent) }
+                                            .onFailure { runCatching { context.startActivity(appNotifIntent) } }
+                                    }
+                                },
+                                endActions = { FormChoiceChevron() },
+                            )
+                        }
+                        AutomationAlertMode.OVERLAY -> {
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                            BasicComponent(
+                                insideMargin = CountUiDefaults.RowPadding,
+                                title = "悬浮弹窗权限",
+                                summary = if (overlayEnabled) "已开启，识别后底部弹窗" else "未开启，点击前往开启悬浮窗权限",
+                                modifier = Modifier.testTag("悬浮窗权限状态"),
+                                onClick = {
+                                    val pkgIntent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    val fallbackIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { context.startActivity(pkgIntent) }
+                                        .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+                                },
+                                endActions = { FormChoiceChevron() },
+                            )
+                        }
+                        AutomationAlertMode.NONE -> Unit
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+            SmallTitle(text = "草稿与记忆")
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "待确认草稿",
+                summary = if (pendingDraftCount == 0) "暂无待确认草稿" else "$pendingDraftCount 笔待核对",
+                modifier = Modifier.testTag("设置-待确认草稿"),
+                onClick = onOpenDrafts,
+                endActions = { FormChoiceChevron() },
+            )
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "分类与账户记忆",
+                summary = "${if (state.automationMemoryEnabled) "已开启" else "已暂停"} · $memoryRuleCount 条规则 · $categoryAccountPrefCount 条常用",
+                modifier = Modifier.testTag("设置-分类与账户记忆"),
+                onClick = onOpenMemoryRules,
+                endActions = { FormChoiceChevron() },
+            )
+        }
+
+        if (isDebuggable) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("自动记账调试卡片"),
+                insideMargin = PaddingValues(0.dp),
+            ) {
+                SmallTitle(text = "调试诊断（仅 Debug 版可见）")
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = "复制最近诊断日志",
+                    summary = copyFeedback ?: "包含最近 ${debugRecords.size} 条自动识别事件与命中/忽略原因（仅内存保留，卡号已脱敏）",
+                    modifier = Modifier.testTag("复制诊断日志"),
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("AutoRecordDebugLog", AutomationDebugLog.formatForClipboard()),
+                        )
+                        copyFeedback = "已复制到剪贴板（${debugRecords.size} 条记录）"
+                    },
+                )
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = "模拟一条历史账单详情",
+                    summary = "无需花钱，生成并检验一条已开启平台的单笔详情补录草稿",
+                    modifier = Modifier.testTag("模拟历史账单补录"),
+                    enabled = !busy,
+                    onClick = onSimulateHistoryDetail,
+                )
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = "清空诊断日志",
+                    modifier = Modifier.testTag("清空诊断日志"),
+                    onClick = {
+                        AutomationDebugLog.clear()
+                        copyFeedback = "已清空内存诊断日志"
+                    },
+                )
+                val zone = ZoneId.systemDefault()
+                debugRecords.take(5).forEach { entry ->
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    val timeStr = Instant.ofEpochMilli(entry.timestampMs).atZone(zone).toLocalTime().format(debugTimeFormatter)
+                    val platformTag = AutomationPlatform.fromPackage(entry.packageName)?.shortName?.let { "[$it] " } ?: ""
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "[$timeStr] $platformTag${entry.outcomeSummary}",
+                        summary = buildString {
+                            entry.rootClassName?.let { append("界面：$it · ") }
+                            append("${entry.lineCount} 行")
+                            entry.treeStats?.let { append(" · $it") }
+                            if (entry.previewLines.isNotEmpty()) {
+                                append("\n")
+                                append(entry.previewLines.take(5).joinToString(" | "))
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+internal fun AutomationDraftsPage(
+    drafts: List<RecognitionTask>,
+    state: FoundationState,
+    busy: Boolean,
+    onOpenDraft: (String) -> Unit,
+    onDismissDraft: (RecognitionTask) -> Unit,
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelection: ((String) -> Unit)? = null,
+    onLongPressDraft: ((String) -> Unit)? = null,
+) {
+    var pendingDismiss by remember { mutableStateOf<RecognitionTask?>(null) }
+    val haptics = LocalHapticFeedback.current
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .scrollEndHaptic()
+            .overScrollVertical()
+            .testTag("自动记账草稿列表"),
+        contentPadding = secondaryContentPadding(extraBottom = if (selectionMode) BatchToolbarHeight else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+    ) {
+        if (drafts.isEmpty()) {
+            item(key = "empty") {
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "暂无待确认草稿",
+                        summary = "识别到已开启平台的支付完成页面或单笔账单/支付凭据页后，草稿会先在此等待确认。",
+                    )
+                }
+            }
+        }
+        items(drafts, key = { it.id }) { task ->
+            val payload = remember(task.parsedJson, task.extractedText) {
+                AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
+            }
+            val platform = AutomationPlatform.fromPackage(task.sourcePackage) ?: AutomationPlatform.WECHAT
+            val platformShort = platform.shortName
+            val txType = payload?.transactionType ?: WeChatPaymentParser.TX_TYPE_EXPENSE
+            val zone = ZoneId.systemDefault()
+            val timeText = Instant.ofEpochMilli(payload?.occurredAt ?: task.captureAt)
+                .atZone(zone)
+                .toLocalDateTime()
+                .format(draftTimeFormatter)
+            val amountColor = if (payload?.amountMinor == null) {
+                MiuixTheme.colorScheme.error
+            } else {
+                transactionPrimaryAmountColor(txType)
+            }
+            val amountLabel = when {
+                payload?.amountMinor != null -> {
+                    val sign = when {
+                        txType == WeChatPaymentParser.TX_TYPE_INCOME ||
+                            AutomationDraftPayload.isReceiptType(txType) -> "+"
+                        txType == AutomationDraftPayload.TX_TYPE_TRANSFER -> ""
+                        else -> "-"
+                    }
+                    "$sign${Money.format(payload.amountMinor)}"
+                }
+                payload?.amountStatus == AmountExtractionStatus.AMBIGUOUS -> "金额待核对"
+                else -> "金额待补全"
+            }
+            val isReceiptTx = AutomationDraftPayload.isReceiptType(txType)
+            val txTypeLabel = typeName(txType)
+            val statusParts = buildList {
+                add(platformShort)
+                val sceneLabel = payload?.sceneTag
+                    ?: if (task.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL) {
+                        if (platform.isWallet) "历史账单补录" else "账单补录"
+                    } else null
+                sceneLabel?.let(::add)
+                if (txType == WeChatPaymentParser.TX_TYPE_INCOME && sceneLabel?.contains("收入") != true) {
+                    add("收入")
+                }
+                if (txType == AutomationDraftPayload.TX_TYPE_TRANSFER && sceneLabel?.contains("转账") != true) {
+                    add("转账")
+                }
+                if (isReceiptTx && sceneLabel?.contains(txTypeLabel) != true) {
+                    add(txTypeLabel)
+                }
+                add(timeText)
+                if (txType == AutomationDraftPayload.TX_TYPE_TRANSFER) {
+                    val fromName = payload?.accountId?.let { id ->
+                        state.accounts.firstOrNull { it.id == id }?.name ?: "已选转出"
+                    } ?: "待选转出"
+                    val toName = payload?.toAccountId?.let { id ->
+                        state.accounts.firstOrNull { it.id == id }?.name ?: "已选转入"
+                    } ?: "待选转入"
+                    add("$fromName → $toName")
+                } else {
+                    add(if (payload?.accountId == null) "待选账户" else state.accounts.firstOrNull { it.id == payload.accountId }?.name ?: "已选账户")
+                }
+                if (txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
+                    if (payload?.markReimbursement == true) add("待报销")
+                    if (payload?.markAa == true) add("待 AA")
+                }
+                if (payload?.amountMinor == null) {
+                    add(if (payload?.amountStatus == AmountExtractionStatus.AMBIGUOUS) "多金额歧义" else "需补金额")
+                }
+                payload?.paymentChannelHint?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            val isSelected = task.id in selectedIds
+            val interactionSource = remember(task.id) { MutableInteractionSource() }
+            val onRowClick: () -> Unit = {
+                if (selectionMode) onToggleSelection?.invoke(task.id) else onOpenDraft(task.id)
+            }
+            val rowBackground = if (selectionMode && isSelected) {
+                MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            } else {
+                Color.Transparent
+            }
+            val rowModifier = Modifier
+                .background(rowBackground)
+                .then(
+                    if (onLongPressDraft != null) {
+                        Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                            onClick = onRowClick,
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLongPressDraft(task.id)
+                            },
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (selectionMode) {
+                        Modifier.semantics {
+                            selected = isSelected
+                            stateDescription = if (isSelected) "已选中" else "未选中"
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .testTag("草稿条目-${task.id}")
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("自动记账草稿-${task.id}"),
+                insideMargin = PaddingValues(0.dp),
+            ) {
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = payload?.merchant ?: when {
+                        txType == WeChatPaymentParser.TX_TYPE_INCOME -> "${platformShort}收入（待补全来源）"
+                        txType == AutomationDraftPayload.TX_TYPE_TRANSFER -> "${platformShort}转账（待核对）"
+                        isReceiptTx -> "${platformShort}${txTypeLabel}（待补全商户）"
+                        else -> "${platformShort}支付消费（待补全商户）"
+                    },
+                    summary = buildString {
+                        append(statusParts.joinToString(" · "))
+                        payload?.advisoryNotice?.takeIf { it.isNotBlank() }?.let {
+                            append("\n")
+                            append(it)
+                        }
+                    },
+                    modifier = rowModifier,
+                    startAction = if (selectionMode) {
+                        {
+                            Checkbox(
+                                state = ToggleableState(isSelected),
+                                onClick = onRowClick,
+                                modifier = Modifier.testTag("选中草稿-${task.id}"),
+                            )
+                        }
+                    } else null,
+                    onClick = if (onLongPressDraft == null) onRowClick else null,
+                    interactionSource = if (onLongPressDraft == null) null else interactionSource,
+                    endActions = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = amountLabel,
+                                style = MiuixTheme.textStyles.main,
+                                color = amountColor,
+                            )
+                            if (!selectionMode) FormChoiceChevron()
+                        }
+                    },
+                )
+                if (!selectionMode) {
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "忽略草稿",
+                        modifier = Modifier.testTag("忽略草稿-${task.id}"),
+                        enabled = !busy,
+                        onClick = { pendingDismiss = task },
+                    )
+                }
+            }
+        }
+    }
+
+    val target = pendingDismiss
+    CountGlassDialog(
+        show = target != null,
+        title = "忽略自动记账草稿",
+        summary = "忽略后该草稿不会记入正式账本；若后续再次打开该笔交易或账单详情，仍会重新识别。",
+        onDismissRequest = { pendingDismiss = null },
+    ) {
+        Row(horizontalArrangement = Arrangement.SpaceBetween) {
+            CountDialogButton(
+                text = "取消",
+                onClick = { pendingDismiss = null },
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(20.dp))
+            CountDialogButton(
+                text = "确认忽略",
+                onClick = {
+                    val toDismiss = pendingDismiss
+                    pendingDismiss = null
+                    if (toDismiss != null) onDismissDraft(toDismiss)
+                },
+                enabled = !busy,
+                role = GlassDialogButtonRole.Destructive,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}

@@ -1,0 +1,2078 @@
+package dev.count.ledger.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.count.ledger.core.Money
+import dev.count.ledger.data.Category
+import dev.count.ledger.data.CategoryRank
+import dev.count.ledger.data.CategoryTrendSeries
+import dev.count.ledger.data.LedgerEntrySummary
+import dev.count.ledger.data.MonthStatisticDetails
+import dev.count.ledger.data.MonthlyTrendPoint
+import dev.count.ledger.data.OTHER_SHARE_CATEGORY_ID
+import dev.count.ledger.data.ShareSlice
+import dev.count.ledger.data.StatisticsSixMonthTrend
+import dev.count.ledger.data.StatisticsSummary
+import dev.count.ledger.data.SubcategoryRank
+import dev.count.ledger.data.rootCategoryIdFor
+import dev.count.ledger.data.sixTrendMonths
+import dev.count.ledger.data.subcategoryRanking
+import java.time.YearMonth
+import kotlin.math.abs
+import kotlin.math.sqrt
+import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.glass.GlassTabRow
+import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+// Component composition follows Miuix v0.9.5-beta01 GlassTabRow/GlassBottomSheet/NumberPicker APIs and official examples.
+// Copyright 2025, compose-miuix-ui contributors. SPDX-License-Identifier: Apache-2.0
+
+internal data class CubicSegment(
+    val start: Offset,
+    val control1: Offset,
+    val control2: Offset,
+    val end: Offset,
+)
+
+/**
+ * Fritsch-Carlson monotone cubic Hermite interpolation converted to cubic Bezier segments.
+ * Ensures smooth transitions without overshooting or introducing extra peaks/valleys between months.
+ */
+internal fun computeMonotoneCubicSegments(points: List<Offset>): List<CubicSegment> {
+    if (points.size < 2) return emptyList()
+    val n = points.size
+    val dx = FloatArray(n - 1)
+    val dy = FloatArray(n - 1)
+    val slopes = FloatArray(n - 1)
+    for (i in 0 until n - 1) {
+        dx[i] = points[i + 1].x - points[i].x
+        dy[i] = points[i + 1].y - points[i].y
+        slopes[i] = if (dx[i] > 1e-6f) dy[i] / dx[i] else 0f
+    }
+    val tangents = FloatArray(n)
+    tangents[0] = slopes[0]
+    tangents[n - 1] = slopes[n - 2]
+    for (i in 1 until n - 1) {
+        val prev = slopes[i - 1]
+        val next = slopes[i]
+        tangents[i] = if (prev * next <= 0f) 0f else (prev + next) / 2f
+    }
+    for (i in 0 until n - 1) {
+        val s = slopes[i]
+        if (abs(s) < 1e-6f) {
+            tangents[i] = 0f
+            tangents[i + 1] = 0f
+        } else {
+            val a = tangents[i] / s
+            val b = tangents[i + 1] / s
+            val hypot2 = a * a + b * b
+            if (hypot2 > 9f) {
+                val tau = 3f / sqrt(hypot2)
+                tangents[i] = tau * a * s
+                tangents[i + 1] = tau * b * s
+            }
+        }
+    }
+    return (0 until n - 1).map { i ->
+        val thirdDx = dx[i] / 3f
+        CubicSegment(
+            start = points[i],
+            control1 = Offset(points[i].x + thirdDx, points[i].y + tangents[i] * thirdDx),
+            control2 = Offset(points[i + 1].x - thirdDx, points[i + 1].y - tangents[i + 1] * thirdDx),
+            end = points[i + 1],
+        )
+    }
+}
+
+private fun buildCurvePath(points: List<Offset>, segments: List<CubicSegment>): Path = Path().apply {
+    if (points.isEmpty()) return@apply
+    moveTo(points.first().x, points.first().y)
+    segments.forEach { seg ->
+        cubicTo(seg.control1.x, seg.control1.y, seg.control2.x, seg.control2.y, seg.end.x, seg.end.y)
+    }
+}
+
+private fun buildFillPath(points: List<Offset>, segments: List<CubicSegment>, baselineY: Float): Path = Path().apply {
+    if (points.size < 2) return@apply
+    moveTo(points.first().x, points.first().y)
+    segments.forEach { seg ->
+        cubicTo(seg.control1.x, seg.control1.y, seg.control2.x, seg.control2.y, seg.end.x, seg.end.y)
+    }
+    lineTo(points.last().x, baselineY)
+    lineTo(points.first().x, baselineY)
+    close()
+}
+
+private fun nicePositiveCeiling(maxMinor: Long): Long {
+    if (maxMinor <= 0L) return 100L
+    var unit = 100L
+    while (unit <= maxMinor / 10L) unit *= 10L
+    for (multiple in listOf(1L, 2L, 5L, 10L)) {
+        if (unit <= Long.MAX_VALUE / multiple && unit * multiple >= maxMinor) return unit * multiple
+    }
+    return maxMinor
+}
+
+@Composable
+internal fun MonthSwitcherBar(
+    month: YearMonth,
+    onMonth: (YearMonth) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val minMonth = remember { YearMonth.of(1900, 1) }
+    val maxMonth = remember { YearMonth.of(2100, 12) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    var pickerYear by rememberSaveable { mutableIntStateOf(month.year) }
+    var pickerMonth by rememberSaveable { mutableIntStateOf(month.monthValue) }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CountGlassIconButton(
+            onClick = { if (month > minMonth) onMonth(month.minusMonths(1)) },
+            enabled = month > minMonth,
+            size = 40.dp,
+            modifier = Modifier.testTag("上一个月"),
+        ) {
+            Icon(
+                MiuixIcons.Symbol.ChevronBackward.toImageVector(),
+                contentDescription = "上一个月",
+                modifier = Modifier.size(18.dp).mirrorInRtl(),
+            )
+        }
+        Surface(
+            onClick = {
+                pickerYear = month.year
+                pickerMonth = month.monthValue
+                open = true
+            },
+            shape = RoundedCornerShape(50),
+            color = MiuixTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.testTag("统计月份"),
+        ) {
+            Text(
+                text = "${month.year}年${month.monthValue}月",
+                style = MiuixTheme.textStyles.body1,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 9.dp),
+            )
+        }
+        CountGlassIconButton(
+            onClick = { if (month < maxMonth) onMonth(month.plusMonths(1)) },
+            enabled = month < maxMonth,
+            size = 40.dp,
+            modifier = Modifier.testTag("下一个月"),
+        ) {
+            Icon(
+                MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                contentDescription = "下一个月",
+                modifier = Modifier.size(18.dp).mirrorInRtl(),
+            )
+        }
+    }
+
+    CountGlassBottomSheet(
+        show = open,
+        title = "选择年月",
+        onDismissRequest = { open = false },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NumberPicker(
+                    value = pickerYear,
+                    onValueChange = { pickerYear = it },
+                    modifier = Modifier.weight(1.3f).testTag("统计月份-年份"),
+                    range = 1900..2100,
+                    label = { "${it}年" },
+                )
+                NumberPicker(
+                    value = pickerMonth,
+                    onValueChange = { pickerMonth = it },
+                    modifier = Modifier.weight(1f).testTag("统计月份-月份"),
+                    range = 1..12,
+                    label = { "${it}月" },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+            ) {
+                TextButton(
+                    text = "取消",
+                    onClick = { open = false },
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        onMonth(YearMonth.of(pickerYear, pickerMonth))
+                        open = false
+                    },
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("确认")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+internal fun StatisticsHomeContent(
+    month: YearMonth,
+    summaryReport: StatisticsReport,
+    trendReport: StatisticsSixMonthTrendReport,
+    state: FoundationState,
+    onMonth: (YearMonth) -> Unit,
+    onOpenMonthlyExpense: () -> Unit,
+    onOpenExpenseTrend: () -> Unit,
+    onOpenMonthlyIncome: () -> Unit,
+    onOpenIncomeTrend: () -> Unit,
+    onOpenSurplusTrend: () -> Unit,
+) {
+    val summary = summaryReport.value?.takeIf { summaryReport.month == month }
+    val summaryError = summaryReport.error?.takeIf { summaryReport.month == month }
+    val trend = trendReport.value?.takeIf { trendReport.endMonth == month }
+    val trendError = trendReport.error?.takeIf { trendReport.endMonth == month }
+    val expenseColor = rememberExpenseColor()
+    val incomeColor = rememberIncomeColor()
+    val fallbackMonths = remember(month) { sixTrendMonths(month) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        MonthSwitcherBar(month = month, onMonth = onMonth)
+
+        // 1. 支出区块（当月净支出 + Top3 分类排行预览 + 逐月支出曲线）
+        StatisticsDirectionOverviewCard(
+            directionTitle = "支出",
+            trendTitle = "逐月支出",
+            amountMinor = summary?.currentNet,
+            ranks = summary?.ranks.orEmpty(),
+            trendPoints = trend?.points?.map { it.month to it.expenseMinor }
+                ?: fallbackMonths.map { it to 0L },
+            pendingCount = summary?.pendingCount ?: 0L,
+            conflictCount = summary?.conflictCount ?: 0L,
+            summaryLoaded = summary != null,
+            summaryError = summaryError,
+            trendLoaded = trend != null,
+            trendError = trendError,
+            accentColor = expenseColor,
+            state = state,
+            cardTag = "统计首页-支出卡片",
+            overviewTag = "统计首页-支出入口",
+            trendTag = "统计首页-逐月支出入口",
+            emptyPreviewText = "本月暂无支出",
+            onOpenMonthlyDetail = onOpenMonthlyExpense,
+            onOpenTrendDetail = onOpenExpenseTrend,
+        )
+
+        // 2. 收入区块（与支出对称）
+        StatisticsDirectionOverviewCard(
+            directionTitle = "收入",
+            trendTitle = "逐月收入",
+            amountMinor = summary?.ordinaryIncome,
+            ranks = summary?.incomeRanks.orEmpty(),
+            trendPoints = trend?.points?.map { it.month to it.incomeMinor }
+                ?: fallbackMonths.map { it to 0L },
+            pendingCount = 0L,
+            conflictCount = 0L,
+            summaryLoaded = summary != null,
+            summaryError = summaryError,
+            trendLoaded = trend != null,
+            trendError = trendError,
+            accentColor = incomeColor,
+            state = state,
+            cardTag = "统计首页-收入卡片",
+            overviewTag = "统计首页-收入入口",
+            trendTag = "统计首页-逐月收入入口",
+            emptyPreviewText = "本月暂无收入",
+            onOpenMonthlyDetail = onOpenMonthlyIncome,
+            onOpenTrendDetail = onOpenIncomeTrend,
+        )
+
+        // 3. 收支差区块（整块点击进逐月收支详情）
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("统计首页-收支差卡片"),
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSurplusTrend)
+                    .semantics { role = Role.Button }
+                    .testTag("统计首页-收支差入口")
+                    .padding(horizontal = CountUiDefaults.CardInset, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "收支差",
+                        style = MiuixTheme.textStyles.title4,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if ((summary?.pendingCount ?: 0L) > 0L) {
+                        StatusHintPill("含待结算")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    SmallTrailingChevron()
+                }
+                when {
+                    summaryError != null -> Text(
+                        text = summaryError,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                    summary == null -> Text(
+                        text = "读取中",
+                        style = MiuixTheme.textStyles.title2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    else -> SurplusStatusHeadline(
+                        surplusMinor = summary.surplusMinor,
+                        state = state,
+                        incomeColor = incomeColor,
+                        expenseColor = expenseColor,
+                    )
+                }
+                when {
+                    trendError != null -> Text(
+                        text = trendError,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                    else -> SixMonthSurplusCurveChart(
+                        points = trend?.points?.map { it.month to it.surplusMinor }
+                            ?: fallbackMonths.map { it to 0L },
+                        detailed = false,
+                        state = state,
+                        chartHeight = 68.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatisticsDirectionOverviewCard(
+    directionTitle: String,
+    trendTitle: String,
+    amountMinor: Long?,
+    ranks: List<CategoryRank>,
+    trendPoints: List<Pair<YearMonth, Long>>,
+    pendingCount: Long,
+    conflictCount: Long,
+    summaryLoaded: Boolean,
+    summaryError: String?,
+    trendLoaded: Boolean,
+    trendError: String?,
+    accentColor: Color,
+    state: FoundationState,
+    cardTag: String,
+    overviewTag: String,
+    trendTag: String,
+    emptyPreviewText: String,
+    onOpenMonthlyDetail: () -> Unit,
+    onOpenTrendDetail: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag(cardTag),
+        insideMargin = PaddingValues(0.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenMonthlyDetail)
+                .semantics { role = Role.Button }
+                .testTag(overviewTag)
+                .padding(horizontal = CountUiDefaults.CardInset, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = directionTitle,
+                    style = MiuixTheme.textStyles.title4,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (pendingCount > 0L) StatusHintPill("含待结算")
+                if (conflictCount > 0L) StatusHintPill("含关联异常 $conflictCount 笔", isError = true)
+                Spacer(Modifier.weight(1f))
+                SmallTrailingChevron()
+            }
+            when {
+                summaryError != null -> Text(
+                    text = summaryError,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.error,
+                )
+                !summaryLoaded || amountMinor == null -> Text(
+                    text = "读取中",
+                    style = MiuixTheme.textStyles.title2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                else -> {
+                    Text(
+                        text = statisticAmount(amountMinor, state),
+                        style = MiuixTheme.textStyles.title2,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                        modifier = Modifier.testTag("统计首页-${directionTitle}总额"),
+                    )
+                    val topThree = ranks.take(3)
+                    if (topThree.isEmpty()) {
+                        Text(
+                            text = emptyPreviewText,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    } else {
+                        val maxAmount = topThree.first().amountMinor.coerceAtLeast(1L)
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            topThree.forEach { rank ->
+                                HomeCategoryPreviewRow(
+                                    rank = rank,
+                                    maxAmount = maxAmount,
+                                    accentColor = accentColor,
+                                    state = state,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenTrendDetail)
+                .semantics { role = Role.Button }
+                .testTag(trendTag)
+                .padding(horizontal = CountUiDefaults.CardInset, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = trendTitle,
+                    style = MiuixTheme.textStyles.body1,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                SmallTrailingChevron()
+            }
+            when {
+                trendError != null -> Text(
+                    text = trendError,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.error,
+                )
+                else -> SixMonthSingleCurveChart(
+                    points = trendPoints,
+                    lineColor = accentColor,
+                    detailed = false,
+                    state = state,
+                    chartHeight = 56.dp,
+                    dimmed = !trendLoaded,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeCategoryPreviewRow(
+    rank: CategoryRank,
+    maxAmount: Long,
+    accentColor: Color,
+    state: FoundationState,
+) {
+    val ratio = (rank.amountMinor.toDouble() / maxAmount.toDouble()).toFloat().coerceIn(0.06f, 1f)
+    val amountText = statisticAmount(rank.amountMinor, state)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = "${rank.name} $amountText ${rank.percentText}"
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = rank.name,
+            style = MiuixTheme.textStyles.footnote1,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(68.dp),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(accentColor.copy(alpha = 0.14f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(accentColor),
+            )
+        }
+        Text(
+            text = amountText,
+            style = MiuixTheme.textStyles.footnote1,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+        )
+        Text(
+            text = rank.percentText,
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(min = 42.dp),
+        )
+    }
+}
+
+@Composable
+private fun SurplusStatusHeadline(
+    surplusMinor: Long,
+    state: FoundationState,
+    incomeColor: Color,
+    expenseColor: Color,
+) {
+    val (label, amountText, color) = when {
+        surplusMinor > 0L -> Triple("结余", Money.format(surplusMinor), incomeColor)
+        surplusMinor < 0L -> {
+            val absText = runCatching { Money.format(Math.negateExact(surplusMinor)) }
+                .getOrElse { Money.format(surplusMinor).removePrefix("-") }
+            Triple("超支", absText, expenseColor)
+        }
+        else -> Triple("收支持平", "0.00", MiuixTheme.colorScheme.onSurface)
+    }
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(bottom = 2.dp),
+        )
+        Text(
+            text = amountText,
+            style = MiuixTheme.textStyles.title2,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            modifier = Modifier.testTag("统计首页-收支差金额"),
+        )
+    }
+}
+
+@Composable
+internal fun SixMonthSingleCurveChart(
+    points: List<Pair<YearMonth, Long>>,
+    lineColor: Color,
+    detailed: Boolean,
+    state: FoundationState,
+    chartHeight: Dp,
+    dimmed: Boolean = false,
+) {
+    val values = points.map { it.second }
+    val maxVal = values.maxOrNull()?.coerceAtLeast(0L) ?: 0L
+    val ceiling = nicePositiveCeiling(maxVal)
+    val gridColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = if (detailed) 0.28f else 0.18f)
+    val zeroLineColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f)
+    val effectiveLine = if (dimmed) lineColor.copy(alpha = 0.35f) else lineColor
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(chartHeight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (detailed) {
+                val yLabels = if (maxVal == 0L) listOf("", "", "0.00")
+                else listOf(Money.format(ceiling), Money.format(ceiling / 2L), "0.00")
+                Column(
+                    modifier = Modifier.widthIn(min = 52.dp).fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    yLabels.forEach { tick ->
+                        Text(
+                            text = tick,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+            Canvas(Modifier.weight(1f).fillMaxHeight()) {
+                val hInset = 6.dp.toPx()
+                val topInset = 6.dp.toPx()
+                val bottomInset = 4.dp.toPx()
+                val plotWidth = (size.width - hInset * 2f).coerceAtLeast(1f)
+                val plotHeight = (size.height - topInset - bottomInset).coerceAtLeast(1f)
+                val baselineY = topInset + plotHeight
+                if (detailed) {
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                    for (i in 0..1) {
+                        val y = topInset + plotHeight * i / 2f
+                        drawLine(gridColor, Offset(hInset, y), Offset(size.width - hInset, y), 1.dp.toPx(), pathEffect = dash)
+                    }
+                }
+                drawLine(zeroLineColor, Offset(hInset, baselineY), Offset(size.width - hInset, baselineY), 1.dp.toPx())
+                if (values.size >= 2) {
+                    val offsets = values.mapIndexed { idx, v ->
+                        val ratio = if (maxVal == 0L) 0f else (v.toDouble() / ceiling.toDouble()).toFloat().coerceIn(0f, 1f)
+                        val x = hInset + plotWidth * idx / (values.size - 1)
+                        val y = baselineY - plotHeight * ratio
+                        Offset(x, y)
+                    }
+                    val segments = computeMonotoneCubicSegments(offsets)
+                    val curvePath = buildCurvePath(offsets, segments)
+                    val fillPath = buildFillPath(offsets, segments, baselineY)
+                    val minCurveY = offsets.minOf { it.y }
+                    if (baselineY - minCurveY > 1f) {
+                        drawPath(
+                            path = fillPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(effectiveLine.copy(alpha = 0.30f), effectiveLine.copy(alpha = 0.01f)),
+                                startY = minCurveY,
+                                endY = baselineY,
+                            ),
+                        )
+                    }
+                    drawPath(
+                        path = curvePath,
+                        color = effectiveLine,
+                        style = Stroke(width = (if (detailed) 2.5.dp else 2.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = if (detailed) 60.dp else 0.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            points.forEach { (pointMonth, _) ->
+                Text(
+                    text = "${pointMonth.monthValue}月",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SixMonthSurplusCurveChart(
+    points: List<Pair<YearMonth, Long>>,
+    detailed: Boolean,
+    state: FoundationState,
+    chartHeight: Dp,
+) {
+    val incomeColor = rememberIncomeColor()
+    val expenseColor = rememberExpenseColor()
+    val lineColor = MiuixTheme.colorScheme.primary
+    val gridColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.24f)
+    val zeroColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+    val values = points.map { it.second }
+    val rawMax = values.maxOrNull()?.coerceAtLeast(0L) ?: 0L
+    val rawMin = values.minOrNull()?.coerceAtMost(0L) ?: 0L
+    val minAbs = runCatching { if (rawMin == Long.MIN_VALUE) Long.MAX_VALUE else -rawMin }.getOrDefault(Long.MAX_VALUE)
+    val maxAbs = maxOf(rawMax, minAbs)
+    val hasPositive = rawMax > 0L
+    val hasNegative = rawMin < 0L
+    val ceiling = nicePositiveCeiling(maxAbs)
+
+    val topValue = when {
+        !hasPositive && !hasNegative -> 100L
+        hasPositive && hasNegative -> ceiling
+        hasPositive -> ceiling
+        else -> 0L
+    }
+    val bottomValue = when {
+        !hasPositive && !hasNegative -> -100L
+        hasPositive && hasNegative -> -ceiling
+        hasPositive -> 0L
+        else -> -ceiling
+    }
+    val span = (topValue.toDouble() - bottomValue.toDouble()).coerceAtLeast(1.0)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(chartHeight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (detailed) {
+                val ticks = when {
+                    !hasPositive && !hasNegative -> listOf("", "0.00", "")
+                    hasPositive && hasNegative -> listOf(Money.format(topValue), "0.00", "-${Money.format(topValue)}")
+                    hasPositive -> listOf(Money.format(topValue), Money.format(topValue / 2L), "0.00")
+                    else -> listOf("0.00", "-${Money.format(ceiling / 2L)}", "-${Money.format(ceiling)}")
+                }
+                Column(
+                    modifier = Modifier.widthIn(min = 56.dp).fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    ticks.forEach { tick ->
+                        Text(
+                            text = tick,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+            Canvas(Modifier.weight(1f).fillMaxHeight()) {
+                val hInset = 6.dp.toPx()
+                val vInset = 6.dp.toPx()
+                val plotWidth = (size.width - hInset * 2f).coerceAtLeast(1f)
+                val plotHeight = (size.height - vInset * 2f).coerceAtLeast(1f)
+                fun valueToY(value: Long): Float {
+                    val norm = ((topValue.toDouble() - value.toDouble()) / span).toFloat().coerceIn(0f, 1f)
+                    return vInset + plotHeight * norm
+                }
+                val zeroY = valueToY(0L)
+                if (detailed) {
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                    listOf(topValue, bottomValue).forEach { bound ->
+                        if (bound != 0L) {
+                            val y = valueToY(bound)
+                            drawLine(gridColor, Offset(hInset, y), Offset(size.width - hInset, y), 1.dp.toPx(), pathEffect = dash)
+                        }
+                    }
+                }
+                drawLine(zeroColor, Offset(hInset, zeroY), Offset(size.width - hInset, zeroY), 1.dp.toPx())
+                if (values.size >= 2) {
+                    val offsets = values.mapIndexed { idx, v ->
+                        Offset(hInset + plotWidth * idx / (values.size - 1), valueToY(v))
+                    }
+                    val segments = computeMonotoneCubicSegments(offsets)
+                    val curvePath = buildCurvePath(offsets, segments)
+                    val fillPath = buildFillPath(offsets, segments, zeroY)
+                    val minCurveY = offsets.minOf { it.y }
+                    val maxCurveY = offsets.maxOf { it.y }
+                    if (zeroY - minCurveY > 1f) {
+                        clipRect(left = 0f, top = 0f, right = size.width, bottom = zeroY) {
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(incomeColor.copy(alpha = 0.30f), incomeColor.copy(alpha = 0.02f)),
+                                    startY = minCurveY,
+                                    endY = zeroY,
+                                ),
+                            )
+                        }
+                    }
+                    if (maxCurveY - zeroY > 1f) {
+                        clipRect(left = 0f, top = zeroY, right = size.width, bottom = size.height) {
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(expenseColor.copy(alpha = 0.02f), expenseColor.copy(alpha = 0.30f)),
+                                    startY = zeroY,
+                                    endY = maxCurveY,
+                                ),
+                            )
+                        }
+                    }
+                    drawPath(
+                        path = curvePath,
+                        color = lineColor,
+                        style = Stroke(width = (if (detailed) 2.5.dp else 2.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = if (detailed) 64.dp else 0.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            points.forEach { (pointMonth, _) ->
+                Text(
+                    text = "${pointMonth.monthValue}月",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SixMonthDualCurveChart(
+    points: List<MonthlyTrendPoint>,
+    state: FoundationState,
+    chartHeight: Dp = 180.dp,
+) {
+    val incomeColor = rememberIncomeColor()
+    val expenseColor = rememberExpenseColor()
+    val gridColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.25f)
+    val maxVal = points.maxOfOrNull { maxOf(it.incomeMinor, it.expenseMinor) }?.coerceAtLeast(0L) ?: 0L
+    val ceiling = nicePositiveCeiling(maxVal)
+    val yLabels = if (maxVal == 0L) listOf("", "", "0.00")
+    else listOf(Money.format(ceiling), Money.format(ceiling / 2L), "0.00")
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LegendDot("收入", incomeColor)
+            LegendDot("支出", expenseColor)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(chartHeight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.widthIn(min = 56.dp).fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                yLabels.forEach { tick ->
+                    Text(
+                        text = tick,
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+            Canvas(Modifier.weight(1f).fillMaxHeight()) {
+                val hInset = 6.dp.toPx()
+                val topInset = 6.dp.toPx()
+                val bottomInset = 4.dp.toPx()
+                val plotWidth = (size.width - hInset * 2f).coerceAtLeast(1f)
+                val plotHeight = (size.height - topInset - bottomInset).coerceAtLeast(1f)
+                val baselineY = topInset + plotHeight
+                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                for (i in 0..1) {
+                    val y = topInset + plotHeight * i / 2f
+                    drawLine(gridColor, Offset(hInset, y), Offset(size.width - hInset, y), 1.dp.toPx(), pathEffect = dash)
+                }
+                drawLine(gridColor, Offset(hInset, baselineY), Offset(size.width - hInset, baselineY), 1.dp.toPx())
+                if (points.size >= 2) {
+                    fun toOffsets(selector: (MonthlyTrendPoint) -> Long): List<Offset> = points.mapIndexed { idx, p ->
+                        val ratio = if (maxVal == 0L) 0f else (selector(p).toDouble() / ceiling.toDouble()).toFloat().coerceIn(0f, 1f)
+                        Offset(hInset + plotWidth * idx / (points.size - 1), baselineY - plotHeight * ratio)
+                    }
+                    val incomeOffsets = toOffsets { it.incomeMinor }
+                    val expenseOffsets = toOffsets { it.expenseMinor }
+                    val incomeSegments = computeMonotoneCubicSegments(incomeOffsets)
+                    val expenseSegments = computeMonotoneCubicSegments(expenseOffsets)
+                    drawPath(
+                        path = buildCurvePath(incomeOffsets, incomeSegments),
+                        color = incomeColor,
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path = buildCurvePath(expenseOffsets, expenseSegments),
+                        color = expenseColor,
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 64.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            points.forEach { point ->
+                Text(
+                    text = "${point.month.monthValue}月",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(label, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    }
+}
+
+@Composable
+internal fun StatisticsMonthlyDetailScreen(
+    direction: String,
+    month: YearMonth,
+    report: MonthDetailsReport,
+    state: FoundationState,
+    onMonth: (YearMonth) -> Unit,
+    onOpenCategory: (Long?) -> Unit,
+    onOpenTransaction: (Long) -> Unit,
+    selectionMode: Boolean = false,
+    selectedIds: Set<Long> = emptySet(),
+    onToggleSelection: ((Long) -> Unit)? = null,
+    onLongPressTransaction: ((Long) -> Unit)? = null,
+    onEntriesChange: (List<LedgerEntrySummary>) -> Unit = {},
+) {
+    val isExpense = direction == "EXPENSE"
+    val accentColor = if (isExpense) rememberExpenseColor() else rememberIncomeColor()
+    val details = report.value?.takeIf { it.month == month }
+    val error = report.error?.takeIf { report.month == month }
+    val palette = rememberSharePalette()
+
+    val entries = remember(details, isExpense) {
+        if (details == null) emptyList()
+        else if (isExpense) details.expenseEntries
+        else details.incomeEntries.map { it.summary }
+    }
+    androidx.compose.runtime.LaunchedEffect(entries) {
+        onEntriesChange(entries)
+    }
+    val incomeContributions = remember(details, isExpense) {
+        if (details == null || isExpense) emptyMap()
+        else details.incomeEntries
+            .filter { it.fromReceipt }
+            .associate { it.summary.transaction.id to (it.contributionMinor to it.categoryName) }
+    }
+
+    TransactionsPage(
+        transactions = entries,
+        state = state,
+        openDetail = onOpenTransaction,
+        returnedExpenses = details?.expenseProjections.orEmpty(),
+        incomeContributions = incomeContributions,
+        listTag = if (isExpense) "当月支出详情列表" else "当月收入详情列表",
+        emptyTitle = if (error != null) "明细读取失败" else if (isExpense) "该月暂无支出" else "该月暂无收入",
+        emptySummary = error ?: "当前月份还没有可展示的${if (isExpense) "支出" else "收入"}账单。",
+        selectionMode = selectionMode,
+        selectedIds = selectedIds,
+        onToggleSelection = onToggleSelection,
+        onLongPressTransaction = onLongPressTransaction,
+        topContent = {
+            item(key = "month-switcher") {
+                MonthSwitcherBar(month = month, onMonth = onMonth)
+            }
+            item(key = "monthly-summary") {
+                val totalMinor = if (isExpense) details?.expenseMinor else details?.incomeMinor
+                val count = if (isExpense) details?.expenseBillCount else details?.incomeBillCount
+                Card(modifier = Modifier.fillMaxWidth().testTag("当月详情汇总"), insideMargin = PaddingValues(0.dp)) {
+                    Column(
+                        modifier = Modifier.padding(CountUiDefaults.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "${month.year}年${month.monthValue}月${if (isExpense) "净支出" else "普通收入"}",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            if (isExpense && (details?.pendingCount ?: 0L) > 0L) StatusHintPill("含待结算")
+                            if (isExpense && (details?.conflictCount ?: 0L) > 0L) {
+                                StatusHintPill("含关联异常 ${details?.conflictCount} 笔", isError = true)
+                            }
+                        }
+                        when {
+                            error != null -> Text(error, color = MiuixTheme.colorScheme.error)
+                            details == null || totalMinor == null -> Text(
+                                text = "读取中",
+                                style = MiuixTheme.textStyles.title1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            else -> {
+                                Text(
+                                    text = statisticAmount(totalMinor, state),
+                                    style = MiuixTheme.textStyles.title1,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentColor,
+                                    modifier = Modifier.testTag("当月详情总额"),
+                                )
+                                Text(
+                                    text = "共 ${count ?: 0L} 笔",
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (error == null && details != null) {
+                val shares = if (isExpense) details.expenseShares else details.incomeShares
+                val ranks = if (isExpense) details.expenseRanks else details.incomeRanks
+                val totalMinor = if (isExpense) details.expenseMinor else details.incomeMinor
+                if (shares.isNotEmpty()) {
+                    item(key = "donut") {
+                        Card(modifier = Modifier.fillMaxWidth().testTag("统计分类占比"), insideMargin = PaddingValues(0.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(CountUiDefaults.CardPadding),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+                            ) {
+                                Text(
+                                    text = if (isExpense) "分类支出构成" else "分类收入构成",
+                                    style = MiuixTheme.textStyles.title4,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                DonutShareChart(
+                                    slices = shares,
+                                    palette = palette,
+                                    centerTitle = "${month.monthValue}月${if (isExpense) "净支出" else "收入"}",
+                                    centerAmount = statisticAmount(totalMinor, state),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (ranks.isNotEmpty()) {
+                    item(key = "ranking") {
+                        SmallTitle(text = if (isExpense) "支出分类排行" else "收入分类排行", insideMargin = PaddingValues(horizontal = 0.dp, vertical = 8.dp))
+                        Card(modifier = Modifier.fillMaxWidth().testTag("分类排行卡片"), insideMargin = PaddingValues(0.dp)) {
+                            ranks.forEachIndexed { index, rank ->
+                                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                val amountText = statisticAmount(rank.amountMinor, state)
+                                BasicComponent(
+                                    insideMargin = CountUiDefaults.RowPadding,
+                                    title = rank.name,
+                                    summary = "${rank.billCount} 笔 · ${rank.percentText}",
+                                    startAction = { BadgeTile(rank.iconKey ?: "other", direction) },
+                                    endActions = {
+                                        Text(
+                                            text = amountText,
+                                            style = MiuixTheme.textStyles.body1,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = accentColor,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        SmallTrailingChevron()
+                                    },
+                                    onClick = { onOpenCategory(rank.categoryId) },
+                                    modifier = Modifier.testTag(if (rank.categoryId == null) "分类排行-未分类" else "分类排行-${rank.categoryId}"),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (entries.isNotEmpty()) {
+                    item(key = "bills-header") {
+                        SmallTitle(text = "账单明细", insideMargin = PaddingValues(horizontal = 0.dp, vertical = 4.dp))
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun StatisticsCategoryDetailScreen(
+    direction: String,
+    rootCategoryId: Long?,
+    month: YearMonth,
+    report: MonthDetailsReport,
+    trendReport: CategoryTrendReport = CategoryTrendReport(),
+    state: FoundationState,
+    onMonth: (YearMonth) -> Unit,
+    onOpenTransaction: (Long) -> Unit,
+    selectionMode: Boolean = false,
+    selectedIds: Set<Long> = emptySet(),
+    onToggleSelection: ((Long) -> Unit)? = null,
+    onLongPressTransaction: ((Long) -> Unit)? = null,
+    onEntriesChange: (List<LedgerEntrySummary>) -> Unit = {},
+) {
+    val isExpense = direction == "EXPENSE"
+    val accentColor = if (isExpense) rememberExpenseColor() else rememberIncomeColor()
+    val details = report.value?.takeIf { report.month == month && it.month == month }
+    val error = report.error?.takeIf { report.month == month }
+    val categoryTrend = if (isExpense) {
+        trendReport.value?.takeIf {
+            trendReport.loaded &&
+                trendReport.endMonth == month &&
+                trendReport.rootCategoryId == rootCategoryId &&
+                it.endMonth == month &&
+                it.rootCategoryId == rootCategoryId
+        }
+    } else null
+    val trendError = if (isExpense) {
+        trendReport.error?.takeIf {
+            trendReport.loaded &&
+                trendReport.endMonth == month &&
+                trendReport.rootCategoryId == rootCategoryId
+        }
+    } else null
+    val subcategoryStateKey = if (isExpense) "" else month.toString()
+    var selectedSubcategoryId by rememberSaveable(direction, rootCategoryId, subcategoryStateKey) {
+        mutableStateOf<Long?>(null)
+    }
+
+    val categoriesById = remember(details) { details?.categories?.associateBy { it.id }.orEmpty() }
+    val stateCategoriesById = remember(state.categories) { state.categories.associateBy { it.id } }
+    val effectiveById = if (categoriesById.isNotEmpty()) categoriesById else stateCategoriesById
+    val rootName = remember(rootCategoryId, effectiveById) {
+        if (rootCategoryId == null) "未分类" else effectiveById[rootCategoryId]?.name ?: "分类详情"
+    }
+
+    val rootRank = remember(details, isExpense, rootCategoryId) {
+        val ranks = if (isExpense) details?.expenseRanks else details?.incomeRanks
+        ranks?.firstOrNull { it.categoryId == rootCategoryId }
+    }
+
+    val rootItemsForSub = remember(details, isExpense) {
+        if (details == null) emptyList()
+        else if (isExpense) {
+            details.expenseEntries.map { entry ->
+                val amount = requireNotNull(details.expenseProjections[entry.transaction.id]) {
+                    "支出净额缺失"
+                }.temporaryNetMinor
+                entry.transaction.categoryId to amount
+            }
+        } else {
+            details.incomeEntries.map { it.categoryId to it.contributionMinor }
+        }
+    }
+
+    val subcategories = remember(details, rootCategoryId, rootItemsForSub) {
+        if (details == null || rootCategoryId == null) emptyList()
+        else subcategoryRanking(rootCategoryId, rootItemsForSub, details.categories)
+    }
+
+    val displaySubcategories = remember(isExpense, subcategories, selectedSubcategoryId, rootCategoryId, rootName, effectiveById) {
+        val selectedId = selectedSubcategoryId
+        if (!isExpense || selectedId == null || subcategories.any { it.categoryId == selectedId }) {
+            subcategories
+        } else {
+            subcategories + SubcategoryRank(
+                categoryId = selectedId,
+                name = subcategoryDisplayLabel(selectedId, rootCategoryId, rootName, effectiveById),
+                amountMinor = 0L,
+                shareBasisPoints = 0L,
+                percentText = "0.0%",
+                billCount = 0L,
+                isRootDirect = selectedId == rootCategoryId,
+            )
+        }
+    }
+
+    val showSubSummary = isExpense && selectedSubcategoryId != null
+
+    val selectedSubRank = remember(displaySubcategories, selectedSubcategoryId) {
+        selectedSubcategoryId?.let { id -> displaySubcategories.firstOrNull { it.categoryId == id } }
+    }
+
+    val activeSeries = remember(categoryTrend, selectedSubcategoryId) {
+        categoryTrend?.seriesFor(selectedSubcategoryId)
+    }
+
+    val activeTrendName = remember(selectedSubcategoryId, selectedSubRank, rootCategoryId, rootName, effectiveById) {
+        val selectedId = selectedSubcategoryId
+        if (selectedId == null) rootName
+        else selectedSubRank?.name ?: subcategoryDisplayLabel(selectedId, rootCategoryId, rootName, effectiveById)
+    }
+
+    val activePendingCount = remember(details, isExpense, rootCategoryId, selectedSubcategoryId, effectiveById) {
+        if (details == null || !isExpense) 0L
+        else details.expenseEntries.count { entry ->
+            val catId = entry.transaction.categoryId
+            val matches = if (selectedSubcategoryId != null) catId == selectedSubcategoryId
+            else rootCategoryIdFor(catId, effectiveById) == rootCategoryId
+            matches && details.expenseProjections[entry.transaction.id]?.budgetStatus == "PENDING"
+        }.toLong()
+    }
+
+    val activeMonthConflictCount = activeSeries?.points?.lastOrNull()?.conflictCount ?: 0L
+
+    val filteredEntries = remember(details, isExpense, rootCategoryId, selectedSubcategoryId, effectiveById) {
+        if (details == null) emptyList()
+        else if (isExpense) {
+            details.expenseEntries.filter { entry ->
+                val catId = entry.transaction.categoryId
+                if (selectedSubcategoryId != null) catId == selectedSubcategoryId
+                else rootCategoryIdFor(catId, effectiveById) == rootCategoryId
+            }
+        } else {
+            details.incomeEntries.filter { item ->
+                val catId = item.categoryId
+                if (selectedSubcategoryId != null) catId == selectedSubcategoryId
+                else rootCategoryIdFor(catId, effectiveById) == rootCategoryId
+            }.map { it.summary }
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(filteredEntries) {
+        onEntriesChange(filteredEntries)
+    }
+
+    val incomeContributions = remember(details, isExpense) {
+        if (details == null || isExpense) emptyMap()
+        else details.incomeEntries
+            .filter { it.fromReceipt }
+            .associate { it.summary.transaction.id to (it.contributionMinor to it.categoryName) }
+    }
+
+    TransactionsPage(
+        transactions = filteredEntries,
+        state = state,
+        openDetail = onOpenTransaction,
+        returnedExpenses = details?.expenseProjections.orEmpty(),
+        incomeContributions = incomeContributions,
+        listTag = "分类详情账单列表",
+        emptyTitle = if (error != null) "分类明细读取失败" else "暂无账单",
+        emptySummary = error ?: "该月份在此分类下没有可展示的账单。",
+        selectionMode = selectionMode,
+        selectedIds = selectedIds,
+        onToggleSelection = onToggleSelection,
+        onLongPressTransaction = onLongPressTransaction,
+        topContent = {
+            item(key = "month-switcher") {
+                MonthSwitcherBar(month = month, onMonth = onMonth)
+            }
+            item(key = "category-summary") {
+                val summaryHeader = if (!showSubSummary) {
+                    "$rootName · ${month.year}年${month.monthValue}月"
+                } else if (selectedSubcategoryId == rootCategoryId) {
+                    "$activeTrendName · ${month.year}年${month.monthValue}月"
+                } else {
+                    "$rootName / $activeTrendName · ${month.year}年${month.monthValue}月"
+                }
+                Card(modifier = Modifier.fillMaxWidth().testTag("分类详情汇总"), insideMargin = PaddingValues(0.dp)) {
+                    Column(
+                        modifier = Modifier.padding(CountUiDefaults.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = summaryHeader,
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            if (activePendingCount > 0L) StatusHintPill("含待结算")
+                            if (activeMonthConflictCount > 0L) {
+                                StatusHintPill("含关联异常 $activeMonthConflictCount 笔", isError = true)
+                            }
+                        }
+                        when {
+                            error != null -> Text(error, color = MiuixTheme.colorScheme.error)
+                            details == null -> Text(
+                                text = "读取中",
+                                style = MiuixTheme.textStyles.title1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            else -> {
+                                val totalMinor = if (!showSubSummary) {
+                                    rootRank?.amountMinor ?: 0L
+                                } else {
+                                    selectedSubRank?.amountMinor ?: 0L
+                                }
+                                val summaryText = if (!showSubSummary) {
+                                    if (rootRank != null) "占本月${if (isExpense) "支出" else "收入"} ${rootRank.percentText} · 共 ${rootRank.billCount} 笔"
+                                    else "本月暂无金额 · ${filteredEntries.size} 笔"
+                                } else {
+                                    val subRank = selectedSubRank
+                                    if (subRank != null && subRank.amountMinor > 0L) {
+                                        "占本类支出 ${subRank.percentText} · 共 ${subRank.billCount} 笔"
+                                    } else {
+                                        "本月暂无金额 · ${filteredEntries.size} 笔"
+                                    }
+                                }
+                                Text(
+                                    text = statisticAmount(totalMinor, state),
+                                    style = MiuixTheme.textStyles.title1,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentColor,
+                                    modifier = Modifier.testTag("分类详情总额"),
+                                )
+                                Text(
+                                    text = summaryText,
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (isExpense) {
+                item(key = "category-trend") {
+                    CategorySixMonthTrendCard(
+                        categoryName = activeTrendName,
+                        endMonth = month,
+                        series = activeSeries,
+                        loaded = details != null && categoryTrend != null,
+                        error = trendError ?: error,
+                        lineColor = accentColor,
+                        state = state,
+                    )
+                }
+            }
+            if (error == null && displaySubcategories.isNotEmpty()) {
+                item(key = "subcategories") {
+                    SmallTitle(text = "小类构成（点击筛选账单）", insideMargin = PaddingValues(horizontal = 0.dp, vertical = 8.dp))
+                    Card(modifier = Modifier.fillMaxWidth().testTag("小类构成卡片"), insideMargin = PaddingValues(0.dp)) {
+                        displaySubcategories.forEachIndexed { index, sub ->
+                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                            val selected = selectedSubcategoryId == sub.categoryId
+                            BasicComponent(
+                                insideMargin = CountUiDefaults.RowPadding,
+                                title = sub.name,
+                                summary = "${sub.billCount} 笔 · ${sub.percentText}${if (selected) " · 已筛选" else ""}",
+                                endActions = {
+                                    Text(
+                                        text = statisticAmount(sub.amountMinor, state),
+                                        style = MiuixTheme.textStyles.body1,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) MiuixTheme.colorScheme.primary else accentColor,
+                                    )
+                                },
+                                onClick = {
+                                    selectedSubcategoryId = if (selected) null else sub.categoryId
+                                },
+                                modifier = Modifier.testTag("小类排行-${sub.categoryId ?: "direct"}"),
+                            )
+                        }
+                    }
+                }
+            }
+            if (error == null && filteredEntries.isNotEmpty()) {
+                item(key = "bills-header") {
+                    SmallTitle(
+                        text = if (selectedSubcategoryId != null) {
+                            val label = if (isExpense) activeTrendName else (effectiveById[selectedSubcategoryId]?.name ?: "小类")
+                            "${label}账单"
+                        } else {
+                            "对应账单"
+                        },
+                        insideMargin = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun CategorySixMonthTrendCard(
+    categoryName: String,
+    endMonth: YearMonth,
+    series: CategoryTrendSeries?,
+    loaded: Boolean,
+    error: String?,
+    lineColor: Color,
+    state: FoundationState,
+) {
+    Card(modifier = Modifier.fillMaxWidth().testTag("分类详情趋势"), insideMargin = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier.padding(CountUiDefaults.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${categoryName}消费趋势",
+                    style = MiuixTheme.textStyles.title4,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).testTag("分类趋势标题"),
+                )
+                if (error == null && loaded && series != null) {
+                    if (series.totalPendingCount > 0L) StatusHintPill("含待结算")
+                    if (series.totalConflictCount > 0L) {
+                        StatusHintPill("含关联异常 ${series.totalConflictCount} 笔", isError = true)
+                    }
+                }
+            }
+            when {
+                error != null -> Text(
+                    text = error,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.error,
+                    modifier = Modifier.testTag("分类趋势错误"),
+                )
+                !loaded || series == null -> Text(
+                    text = "正在读取趋势",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.testTag("分类趋势加载"),
+                )
+                else -> {
+                    Text(
+                        text = "近6月累计 ${statisticAmount(series.totalExpenseMinor, state)} · 月均 ${statisticAmount(series.averageExpenseMinor, state)}",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.testTag("分类趋势汇总"),
+                    )
+                    SixMonthSingleCurveChart(
+                        points = series.points.map { it.month to it.expenseMinor },
+                        lineColor = lineColor,
+                        detailed = true,
+                        state = state,
+                        chartHeight = 128.dp,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        series.points.chunked(3).forEach { rowPoints ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowPoints.forEach { point ->
+                                    val isEndMonth = point.month == endMonth
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("分类趋势月份-${point.month}"),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${point.month.monthValue}月",
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = if (isEndMonth) MiuixTheme.colorScheme.onSurface
+                                            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontWeight = if (isEndMonth) FontWeight.Medium else FontWeight.Normal,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            text = statisticAmount(point.expenseMinor, state),
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            fontWeight = if (isEndMonth) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isEndMonth) lineColor else MiuixTheme.colorScheme.onSurface,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .then(if (isEndMonth) Modifier.testTag("分类趋势末月金额") else Modifier),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun subcategoryDisplayLabel(
+    categoryId: Long,
+    rootCategoryId: Long?,
+    rootName: String,
+    categoriesById: Map<Long, Category>,
+): String {
+    if (categoryId == rootCategoryId) {
+        val hasChildren = categoriesById.values.any { it.parentId == rootCategoryId }
+        return if (hasChildren) "$rootName（直属）" else rootName
+    }
+    return categoriesById[categoryId]?.name ?: rootName
+}
+
+@Composable
+internal fun StatisticsMonthlyTrendDetailScreen(
+    direction: String,
+    endMonth: YearMonth,
+    report: StatisticsSixMonthTrendReport,
+    state: FoundationState,
+    onMonth: (YearMonth) -> Unit,
+    onOpenMonthDetail: (YearMonth) -> Unit,
+) {
+    val isExpense = direction == "EXPENSE"
+    val accentColor = if (isExpense) rememberExpenseColor() else rememberIncomeColor()
+    val incomeColor = rememberIncomeColor()
+    val expenseColor = rememberExpenseColor()
+    val trend = report.value?.takeIf { it.endMonth == endMonth }
+    val error = report.error?.takeIf { report.endMonth == endMonth }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .scrollEndHaptic()
+            .overScrollVertical()
+            .testTag(if (isExpense) "逐月支出详情列表" else "逐月收入详情列表"),
+        contentPadding = secondaryContentPadding(),
+        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+    ) {
+        item(key = "month-switcher") {
+            MonthSwitcherBar(month = endMonth, onMonth = onMonth)
+        }
+        item(key = "trend-card") {
+            Card(modifier = Modifier.fillMaxWidth().testTag("逐月趋势主卡"), insideMargin = PaddingValues(0.dp)) {
+                Column(
+                    modifier = Modifier.padding(CountUiDefaults.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when {
+                        error != null -> Text(error, color = MiuixTheme.colorScheme.error)
+                        trend == null -> Text(
+                            text = "正在读取趋势",
+                            style = MiuixTheme.textStyles.title2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        else -> {
+                            val total = if (isExpense) trend.totalExpenseMinor else trend.totalIncomeMinor
+                            val average = if (isExpense) trend.averageExpenseMinor else trend.averageIncomeMinor
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = statisticAmount(total, state),
+                                    style = MiuixTheme.textStyles.title1,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentColor,
+                                    modifier = Modifier.testTag("逐月趋势累计"),
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "6个月平均${if (isExpense) "支出" else "收入"} ${statisticAmount(average, state)}",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.testTag("逐月趋势月均"),
+                                    )
+                                    if (isExpense && trend.totalPendingCount > 0L) StatusHintPill("含待结算")
+                                }
+                            }
+                            SixMonthSingleCurveChart(
+                                points = trend.points.map { it.month to (if (isExpense) it.expenseMinor else it.incomeMinor) },
+                                lineColor = accentColor,
+                                detailed = true,
+                                state = state,
+                                chartHeight = 180.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (error == null && trend != null) {
+            val descending = trend.points.asReversed()
+            val maxAmount = descending.maxOfOrNull { if (isExpense) it.expenseMinor else it.incomeMinor }?.coerceAtLeast(1L) ?: 1L
+            item(key = "monthly-list") {
+                Card(modifier = Modifier.fillMaxWidth().testTag("逐月趋势列表"), insideMargin = PaddingValues(0.dp)) {
+                    descending.forEachIndexed { index, point ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        val amount = if (isExpense) point.expenseMinor else point.incomeMinor
+                        val billCount = if (isExpense) point.expenseBillCount else point.incomeBillCount
+                        val momText = if (isExpense) point.expenseMomText else point.incomeMomText
+                        val momIncrease = if (isExpense) point.expenseMomIncrease else point.incomeMomIncrease
+                        val momColor = when (momIncrease) {
+                            true -> incomeColor
+                            false -> expenseColor
+                            null -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        }
+                        val barRatio = if (amount <= 0L) 0f else (amount.toDouble() / maxAmount.toDouble()).toFloat().coerceIn(0.05f, 1f)
+                        BasicComponent(
+                            insideMargin = CountUiDefaults.RowPadding,
+                            startAction = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(accentColor.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "${point.month.monthValue}",
+                                        style = MiuixTheme.textStyles.body2,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accentColor,
+                                    )
+                                }
+                            },
+                            endActions = {
+                                Text(
+                                    text = "${billCount}笔",
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                SmallTrailingChevron()
+                            },
+                            onClick = { onOpenMonthDetail(point.month) },
+                            modifier = Modifier.testTag("趋势月份-${point.month}"),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = point.month.toString(),
+                                        style = MiuixTheme.textStyles.body1,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = statisticAmount(amount, state),
+                                        style = MiuixTheme.textStyles.body1,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = momText,
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = momColor,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.75f)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(accentColor.copy(alpha = 0.12f)),
+                                ) {
+                                    if (barRatio > 0f) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(barRatio)
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(accentColor),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun StatisticsSurplusTrendDetailScreen(
+    endMonth: YearMonth,
+    report: StatisticsSixMonthTrendReport,
+    state: FoundationState,
+    onMonth: (YearMonth) -> Unit,
+) {
+    val incomeColor = rememberIncomeColor()
+    val expenseColor = rememberExpenseColor()
+    val trend = report.value?.takeIf { it.endMonth == endMonth }
+    val error = report.error?.takeIf { report.endMonth == endMonth }
+    // Default "结余" (index 1); "收支" is index 0. Switching only affects the chart.
+    var chartMode by rememberSaveable { mutableIntStateOf(1) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .scrollEndHaptic()
+            .overScrollVertical()
+            .testTag("逐月收支详情列表"),
+        contentPadding = secondaryContentPadding(),
+        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+    ) {
+        item(key = "month-switcher") {
+            MonthSwitcherBar(month = endMonth, onMonth = onMonth)
+        }
+        item(key = "top-summary") {
+            Row(
+                modifier = Modifier.fillMaxWidth().testTag("逐月收支汇总"),
+                horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+            ) {
+                SurplusSummaryTile(
+                    title = "收入",
+                    totalText = trend?.let { statisticAmount(it.totalIncomeMinor, state) } ?: "—",
+                    averageText = trend?.let { "月均 ${statisticAmount(it.averageIncomeMinor, state)}" } ?: "",
+                    amountColor = incomeColor,
+                    modifier = Modifier.weight(1f).testTag("逐月收支-收入汇总"),
+                )
+                SurplusSummaryTile(
+                    title = "支出",
+                    totalText = trend?.let { statisticAmount(it.totalExpenseMinor, state) } ?: "—",
+                    averageText = trend?.let { "月均 ${statisticAmount(it.averageExpenseMinor, state)}" } ?: "",
+                    amountColor = expenseColor,
+                    modifier = Modifier.weight(1f).testTag("逐月收支-支出汇总"),
+                )
+                SurplusSummaryTile(
+                    title = "结余",
+                    totalText = trend?.let { signedStatisticAmount(it.totalSurplusMinor, state) } ?: "—",
+                    averageText = trend?.let { "月均 ${signedStatisticAmount(it.averageSurplusMinor, state)}" } ?: "",
+                    amountColor = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).testTag("逐月收支-结余汇总"),
+                )
+            }
+        }
+        item(key = "chart-card") {
+            Card(modifier = Modifier.fillMaxWidth().testTag("逐月收支图表卡片"), insideMargin = PaddingValues(0.dp)) {
+                Column(
+                    modifier = Modifier.padding(CountUiDefaults.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when {
+                        error != null -> Text(error, color = MiuixTheme.colorScheme.error)
+                        trend == null -> Text(
+                            text = "正在读取趋势",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        else -> {
+                            if (chartMode == 0) {
+                                SixMonthDualCurveChart(
+                                    points = trend.points,
+                                    state = state,
+                                    chartHeight = 180.dp,
+                                )
+                            } else {
+                                SixMonthSurplusCurveChart(
+                                    points = trend.points.map { it.month to it.surplusMinor },
+                                    detailed = true,
+                                    state = state,
+                                    chartHeight = 180.dp,
+                                )
+                            }
+                            if (trend.totalPendingCount > 0L) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    StatusHintPill("含待结算")
+                                }
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                GlassTabRow(
+                                    tabs = listOf("收支", "结余"),
+                                    selectedIndex = chartMode,
+                                    onSelect = { chartMode = it },
+                                    backdrop = null,
+                                    modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth().testTag("收支结余切换"),
+                                    colors = GlassTabRowDefaults.primaryColors().copy(
+                                        selectedContentColor = MiuixTheme.colorScheme.onPrimary,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (error == null && trend != null) {
+            item(key = "surplus-table") {
+                Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = CountUiDefaults.CardInset, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "月份",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.weight(1.1f),
+                        )
+                        Text(
+                            text = "收入",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "支出",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "结余",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.1f),
+                        )
+                    }
+                    Card(modifier = Modifier.fillMaxWidth().testTag("逐月收支列表"), insideMargin = PaddingValues(0.dp)) {
+                        val descending = trend.points.asReversed()
+                        descending.forEachIndexed { index, point ->
+                            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = CountUiDefaults.CardInset, vertical = 12.dp)
+                                    .testTag("收支行-${point.month}"),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = point.month.toString(),
+                                    style = MiuixTheme.textStyles.body2,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1.1f),
+                                )
+                                Text(
+                                    text = statisticAmount(point.incomeMinor, state),
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = incomeColor,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = statisticAmount(point.expenseMinor, state),
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = expenseColor,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = signedStatisticAmount(point.surplusMinor, state),
+                                    style = MiuixTheme.textStyles.body2,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1.1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SurplusSummaryTile(
+    title: String,
+    totalText: String,
+    averageText: String,
+    amountColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Card(modifier = modifier, insideMargin = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = title,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Text(
+                text = totalText,
+                style = MiuixTheme.textStyles.body1,
+                fontWeight = FontWeight.SemiBold,
+                color = amountColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (averageText.isNotEmpty()) {
+                Text(
+                    text = averageText,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusHintPill(text: String, isError: Boolean = false) {
+    val container = if (isError) MiuixTheme.colorScheme.error.copy(alpha = 0.14f)
+    else MiuixTheme.colorScheme.primaryContainer
+    val content = if (isError) MiuixTheme.colorScheme.error
+    else MiuixTheme.colorScheme.onPrimaryContainer
+    Surface(color = container, shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text = text,
+            style = MiuixTheme.textStyles.footnote1,
+            color = content,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun SmallTrailingChevron() {
+    Icon(
+        MiuixIcons.Symbol.ChevronForward.toImageVector(),
+        contentDescription = null,
+        modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
+        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    )
+}
+
+@Composable
+private fun DonutShareChart(
+    slices: List<ShareSlice>,
+    palette: List<Color>,
+    centerTitle: String,
+    centerAmount: String,
+) {
+    Box(Modifier.size(188.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize().testTag("占比图")) {
+            val strokePx = 14.dp.toPx()
+            val diameter = size.minDimension - strokePx
+            val radius = diameter / 2f
+            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+            val arcSize = Size(diameter, diameter)
+            if (slices.size == 1) {
+                drawArc(
+                    color = shareSliceColor(slices.single(), 0, palette),
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Butt),
+                )
+            } else {
+                val gapDegrees = Math.toDegrees((2.dp.toPx() / radius).toDouble()).coerceAtLeast(0.5)
+                val available = (360.0 - gapDegrees * slices.size).coerceAtLeast(1.0)
+                val sweeps = computeDonutSweepAngles(slices.map { it.amountMinor }, available)
+                var startAngle = -90f
+                slices.forEachIndexed { index, slice ->
+                    val sweep = sweeps[index]
+                    drawArc(
+                        color = shareSliceColor(slice, index, palette),
+                        startAngle = startAngle,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Butt),
+                    )
+                    startAngle += sweep + gapDegrees.toFloat()
+                }
+            }
+        }
+        Column(
+            modifier = Modifier.widthIn(max = 132.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
+        ) {
+            Text(
+                text = centerTitle,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = centerAmount,
+                style = MiuixTheme.textStyles.title3,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("占比中心金额"),
+            )
+        }
+    }
+}
+
+internal fun computeDonutSweepAngles(
+    amounts: List<Long>,
+    availableDegrees: Double,
+    minSweepDegrees: Double = 2.0,
+): List<Float> {
+    if (amounts.isEmpty()) return emptyList()
+    if (amounts.size == 1) return listOf(availableDegrees.toFloat())
+    val total = amounts.fold(0L) { acc, value -> Math.addExact(acc, value) }.toDouble()
+    if (total <= 0.0) return List(amounts.size) { 0f }
+    val floor = minSweepDegrees.coerceAtMost(availableDegrees / amounts.size)
+    val raw = amounts.map { amount -> availableDegrees * (amount.toDouble() / total) }
+    val small = raw.map { it < floor }
+    val smallCount = small.count { it }
+    if (smallCount == 0) return raw.map { it.toFloat() }
+    val largeTotal = amounts.zip(small)
+        .filterNot { it.second }
+        .fold(0L) { acc, pair -> Math.addExact(acc, pair.first) }
+        .toDouble()
+    val remaining = (availableDegrees - smallCount * floor).coerceAtLeast(0.0)
+    return amounts.mapIndexed { index, amount ->
+        if (small[index]) floor.toFloat()
+        else (remaining * (amount.toDouble() / largeTotal)).toFloat()
+    }
+}
+
+private fun shareSliceColor(slice: ShareSlice, index: Int, palette: List<Color>): Color =
+    if (slice.categoryId == OTHER_SHARE_CATEGORY_ID) palette.last() else palette[index % palette.size]
+
+private fun statisticAmount(amount: Long, @Suppress("UNUSED_PARAMETER") state: FoundationState): String =
+    Money.format(amount)
+
+private fun signedStatisticAmount(amount: Long, @Suppress("UNUSED_PARAMETER") state: FoundationState): String =
+    Money.format(amount)

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wechat_accessibility_service_label">个人记账 · 支付自动识别</string>
+    <string name="wechat_accessibility_service_description">仅在您主动开启对应平台后，于微信、支付宝、美团、淘宝、抖音、拼多多的特定支付结果或单笔账单/支付凭据页读取文本生成待确认草稿；不读取聊天、视频、首页或商品浏览页，不上传网络。</string>
+</resources>
