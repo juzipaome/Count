@@ -10,6 +10,10 @@
 - `debug` 构建启用 `applicationIdSuffix = ".debug"` 与 `versionNameSuffix = "-debug"`，支持调试包与日常正式包同机共存。
 - 通过 `BuildConfig.BUILD_TIME` 与 `BuildConfig.SOURCE_REVISION` 注入构建时间与 Git 短哈希，并在「设置 → 关于」展示构建信息。
 
+### 自动记账与文档
+- 正式版「设置 → 自动记账」新增默认关闭的 **「本地识别诊断（临时）」** 开关：仅在手动开启期间于内存保留最近 15 条已脱敏识别事件，关闭开关或重启应用后自动清空，不写磁盘、不进备份、不联网；支持 **「复制最近诊断日志」**（已屏蔽卡尾号与手机号）与 **「仅复制页面类名与结构」**（不含页面文字内容）两种反馈模式。
+- 在根目录及远端 `README.md` 补充 **开源组件与致谢**（说明 [Miuix](https://github.com/compose-miuix-ui/miuix) 与内置矢量图标库的开源许可信息）。
+
 ### 代码结构与仓库整理
 - 按职责拆分体积较大的核心源码文件（保持包名与公开接口不变）：
   - `ExpenseEditor.kt` 拆出 `ReceiptEditor.kt`（返还/报销/AA 表单）与 `RecordingFormComponents.kt`（共享表单底座、分类快捷网格、标签选择器、时间选择器等）。

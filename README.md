@@ -48,3 +48,13 @@ python tools/create_seed.py --check
 ```
 
 Release 签名可通过本地 `keystore.properties`（`storeFile` / `storePassword` / `keyAlias` / `keyPassword`，已忽略）或环境变量 `ANDROID_KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` 指定；未配置时自动回退至本地调试签名以便验证打包。
+
+## 识别漏抓排查（Release 版）
+
+自动记账默认不记录任何识别日志。若某个支付结果页或账单详情页未触发识别，可在 **「设置 → 自动记账 → 本地识别诊断（临时）」** 手动开启临时记录，复现该页面后点击 **「复制最近诊断日志」**（卡号/手机号已脱敏）或 **「仅复制页面类名与结构」**（不含页面文字），反馈完成后关闭开关即可立即清空内存记录。
+
+## 开源组件与致谢
+
+- **[Miuix](https://github.com/compose-miuix-ui/miuix)**（`Apache-2.0`）：本应用 UI 视觉与交互基于 Miuix `0.9.5-rc04` 构建（包含 `miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol` 与 `miuix-nav`），部分页面组件与动效接法参考其官方示例工程。
+- **Jetpack Compose / AndroidX / Room / Kotlinx Serialization**（`Apache-2.0`）：提供声明式 UI、本地数据库持久化与类型化路由序列化支持。
+- **内置离线图标资源**（详见 [ICON_LICENSES.txt](app/src/main/resources/icons/ICON_LICENSES.txt)）：`@phosphor-icons/core`（MIT）、`icongo/bank-logos`（MIT）、`simple-icons`（CC0-1.0）与 `remixicon`（Apache-2.0）。

@@ -93,7 +93,7 @@ class WeChatAccessibilityService : AccessibilityService() {
     }
 
     private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        if (AutomationDebugLog.isDebuggableBuild(applicationContext)) {
+        if (AutomationDebugLog.isCaptureActive(applicationContext)) {
             AutomationDebugLog.record(
                 rootClassName = currentPackageName,
                 rawLines = emptyList(),
@@ -191,7 +191,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         val key = "$packageName|$className|$outcomeSummary"
         if (key == lastSkippedWindowKey) return
         lastSkippedWindowKey = key
-        if (!AutomationDebugLog.isDebuggableBuild(applicationContext)) return
+        if (!AutomationDebugLog.isCaptureActive(applicationContext)) return
         // Class name only; no node text is read for gated/non-payment pages.
         AutomationDebugLog.record(
             rootClassName = className,
@@ -383,7 +383,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                                 }
                             }
                         }
-                        if (AutomationDebugLog.isDebuggableBuild(applicationContext)) {
+                        if (AutomationDebugLog.isCaptureActive(applicationContext)) {
                             val summary = when (result) {
                                 is IngestResult.CreatedDraft -> {
                                     val sign = if (
@@ -462,7 +462,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                             is IngestResult.Ignored -> Unit
                         }
                     }.onFailure { err ->
-                        if (AutomationDebugLog.isDebuggableBuild(applicationContext)) {
+                        if (AutomationDebugLog.isCaptureActive(applicationContext)) {
                             AutomationDebugLog.record(
                                 rootClassName = snapshot.rootClassName,
                                 rawLines = snapshot.lines,

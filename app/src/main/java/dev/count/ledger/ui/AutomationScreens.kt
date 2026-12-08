@@ -183,6 +183,8 @@ internal fun AutomationSettingsPage(
     }
     val serviceConnected by WeChatAccessibilityService.serviceConnected.collectAsStateWithLifecycle()
     val debugRecords by AutomationDebugLog.records.collectAsStateWithLifecycle()
+    val captureOptIn by AutomationDebugLog.captureOptIn.collectAsStateWithLifecycle()
+    val showDiagnosticsCard = isDebuggable || captureOptIn
     var copyFeedback by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -478,36 +480,91 @@ internal fun AutomationSettingsPage(
             )
         }
 
-        if (isDebuggable) {
+        if (!isDebuggable) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("自动记账诊断开关卡片"),
+                insideMargin = PaddingValues(0.dp),
+            ) {
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = "本地识别诊断（临时）",
+                    summary = if (captureOptIn) {
+                        "已开启：仅在内存保留最近 15 条脱敏事件，关闭或重启后自动清空，不写盘、不联网"
+                    } else {
+                        "默认关闭；遇到某页面漏识别时可临时开启抓日志用于排查反馈"
+                    },
+                    modifier = Modifier.testTag("自动记账诊断开关状态"),
+                    onClick = {
+                        AutomationDebugLog.setCaptureEnabled(!captureOptIn)
+                        copyFeedback = null
+                    },
+                    endActions = {
+                        Switch(
+                            checked = captureOptIn,
+                            onCheckedChange = { next ->
+                                AutomationDebugLog.setCaptureEnabled(next)
+                                copyFeedback = null
+                            },
+                            modifier = Modifier
+                                .testTag("开关-临时诊断日志")
+                                .semantics {
+                                    contentDescription = "本地识别诊断"
+                                    stateDescription = if (captureOptIn) "已开启" else "已关闭"
+                                },
+                        )
+                    },
+                )
+            }
+        }
+
+        if (showDiagnosticsCard) {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("自动记账调试卡片"),
                 insideMargin = PaddingValues(0.dp),
             ) {
-                SmallTitle(text = "调试诊断（仅 Debug 版可见）")
+                SmallTitle(text = if (isDebuggable) "调试诊断（仅 Debug 版可见）" else "识别诊断日志（临时）")
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "复制最近诊断日志",
-                    summary = copyFeedback ?: "包含最近 ${debugRecords.size} 条自动识别事件与命中/忽略原因（仅内存保留，卡号已脱敏）",
+                    summary = copyFeedback ?: "包含最近 ${debugRecords.size} 条自动识别事件与脱敏节点内容（仅内存保留，发送前请确认无隐私）",
                     modifier = Modifier.testTag("复制诊断日志"),
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         clipboard?.setPrimaryClip(
-                            ClipData.newPlainText("AutoRecordDebugLog", AutomationDebugLog.formatForClipboard()),
+                            ClipData.newPlainText("AutoRecordDebugLog", AutomationDebugLog.formatForClipboard(includeTextLines = true)),
                         )
-                        copyFeedback = "已复制到剪贴板（${debugRecords.size} 条记录）"
+                        copyFeedback = "已复制脱敏诊断日志到剪贴板（${debugRecords.size} 条记录）"
                     },
                 )
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = "模拟一条历史账单详情",
-                    summary = "无需花钱，生成并检验一条已开启平台的单笔详情补录草稿",
-                    modifier = Modifier.testTag("模拟历史账单补录"),
-                    enabled = !busy,
-                    onClick = onSimulateHistoryDetail,
+                    title = "仅复制页面类名与结构",
+                    summary = "不含页面文字内容，仅复制包名、页面类名与忽略原因",
+                    modifier = Modifier.testTag("复制结构诊断日志"),
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("AutoRecordStructureLog", AutomationDebugLog.formatForClipboard(includeTextLines = false)),
+                        )
+                        copyFeedback = "已复制页面类名与结构到剪贴板（${debugRecords.size} 条记录）"
+                    },
                 )
+                if (isDebuggable) {
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "模拟一条历史账单详情",
+                        summary = "无需花钱，生成并检验一条已开启平台的单笔详情补录草稿",
+                        modifier = Modifier.testTag("模拟历史账单补录"),
+                        enabled = !busy,
+                        onClick = onSimulateHistoryDetail,
+                    )
+                }
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,

@@ -27,10 +27,23 @@ object AutomationDebugLog {
     private val seq = AtomicLong(0L)
     private val _records = MutableStateFlow<List<DebugCaptureRecord>>(emptyList())
     val records = _records.asStateFlow()
+    private val _captureOptIn = MutableStateFlow(false)
+    val captureOptIn = _captureOptIn.asStateFlow()
     private val formatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
     fun isDebuggableBuild(context: Context): Boolean =
         BuildConfig.DEBUG || (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    fun isCaptureActive(context: Context): Boolean =
+        isDebuggableBuild(context) || _captureOptIn.value
+
+    @Synchronized
+    fun setCaptureEnabled(enabled: Boolean) {
+        _captureOptIn.value = enabled
+        if (!enabled) {
+            _records.value = emptyList()
+        }
+    }
 
     @Synchronized
     fun record(
@@ -65,7 +78,7 @@ object AutomationDebugLog {
         _records.value = emptyList()
     }
 
-    fun formatForClipboard(): String {
+    fun formatForClipboard(includeTextLines: Boolean = true): String {
         val items = _records.value
         if (items.isEmpty()) return "暂无自动记账事件诊断记录"
         val zone = ZoneId.systemDefault()
@@ -78,7 +91,7 @@ object AutomationDebugLog {
                 item.rootClassName?.let { append("\n页面类: $it") }
                 item.treeStats?.let { append("\n树诊断: $it") }
                 append("\n节点行数: ${item.lineCount}")
-                if (item.previewLines.isNotEmpty()) {
+                if (includeTextLines && item.previewLines.isNotEmpty()) {
                     append("\n脱敏内容:\n")
                     item.previewLines.forEachIndexed { idx, line ->
                         append("  ${idx + 1}. $line\n")
