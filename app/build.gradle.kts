@@ -1,9 +1,42 @@
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+val buildInstant = Date()
+val buildTime: String = SimpleDateFormat("yyyy-MM-dd HH:mm").format(buildInstant)
+val sourceRevision: String = runCatching {
+    providers.exec {
+        workingDir(rootProject.projectDir)
+        commandLine("git", "rev-parse", "--short=8", "HEAD")
+    }.standardOutput.asText.get().trim().ifEmpty { "unknown" }
+}.getOrDefault("unknown")
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+val releaseStorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+    ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+    ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = providers.environmentVariable("KEY_ALIAS").orNull
+    ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
+    ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    file(releaseStorePath).isFile
 
 android {
     namespace = "dev.count.ledger"
@@ -17,12 +50,47 @@ android {
         versionCode = 42
         versionName = "0.10.2-schema10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
+        buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
     }
     buildFeatures {
         compose = true
         buildConfig = true
     }
-    signingConfigs.getByName("debug") { storeFile = rootProject.file(".gradle/debug.keystore") }
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file(".gradle/debug.keystore")
+        }
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        release {
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21

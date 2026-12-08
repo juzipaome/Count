@@ -53,6 +53,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -64,6 +65,7 @@ import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Date
 import top.yukonga.miuix.kmp.icon.symbol.Sort1
+import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -85,6 +87,12 @@ internal fun HomeCalendarEntryCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .navTransitionSource(
+                route = CountRoute.Calendar,
+                containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                cornerRadius = CardDefaults.CornerRadius,
+                sourceKey = "home-calendar-card",
+            )
             .testTag("首页日历卡片"),
         insideMargin = PaddingValues(0.dp),
         showIndication = true,
@@ -425,6 +433,7 @@ internal fun CalendarScreen(
                             expense = returnedExpenses[txId],
                             incomeContributionMinor = incomeInfo?.first,
                             incomeCategoryName = incomeInfo?.second,
+                            expansionSource = true,
                         )
                     }
                 }

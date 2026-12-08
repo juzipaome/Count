@@ -39,6 +39,7 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -50,6 +51,7 @@ internal fun PendingCard(
     expenses: Int,
     receipts: Int,
     drafts: Int = 0,
+    singleReceiptId: Long? = null,
     onExpenses: () -> Unit,
     onReceipts: () -> Unit,
     onDrafts: () -> Unit = {},
@@ -62,7 +64,13 @@ internal fun PendingCard(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "待确认草稿",
                 summary = "${drafts} 笔",
-                modifier = Modifier.testTag("首页待确认草稿"),
+                modifier = Modifier
+                    .navTransitionSource(
+                        route = CountRoute.AutomationDrafts,
+                        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                        sourceKey = "home-pending-drafts",
+                    )
+                    .testTag("首页待确认草稿"),
                 onClick = onDrafts,
                 endActions = { FormChoiceChevron() },
             )
@@ -70,11 +78,38 @@ internal fun PendingCard(
         if (drafts > 0 && (expenses > 0 || receipts > 0)) {
             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
         }
-        if (expenses > 0) BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "待回款",
-            summary = "${expenses} 笔", onClick = onExpenses, endActions = { FormChoiceChevron() })
+        if (expenses > 0) BasicComponent(
+            insideMargin = CountUiDefaults.RowPadding,
+            title = "待回款",
+            summary = "${expenses} 笔",
+            modifier = Modifier.navTransitionSource(
+                route = CountRoute.PendingExpenses,
+                containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                sourceKey = "home-pending-expenses",
+            ),
+            onClick = onExpenses,
+            endActions = { FormChoiceChevron() },
+        )
         if (expenses > 0 && receipts > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-        if (receipts > 0) BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "待分配",
-            summary = "${receipts} 笔", onClick = onReceipts, endActions = { FormChoiceChevron() })
+        if (receipts > 0) {
+            val receiptRoute = if (receipts == 1 && singleReceiptId != null) {
+                CountRoute.TransactionDetail(singleReceiptId)
+            } else {
+                CountRoute.PendingReceipts
+            }
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "待分配",
+                summary = "${receipts} 笔",
+                modifier = Modifier.navTransitionSource(
+                    route = receiptRoute,
+                    containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                    sourceKey = "home-pending-receipts",
+                ),
+                onClick = onReceipts,
+                endActions = { FormChoiceChevron() },
+            )
+        }
     }
 }
 

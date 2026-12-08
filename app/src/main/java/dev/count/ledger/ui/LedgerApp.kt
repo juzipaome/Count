@@ -116,7 +116,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
 private val rootPages = listOf("home", "accounts", "statistics")
-private val accountTypes = linkedMapOf("CASH" to "现金", "BANK" to "储蓄卡", "WALLET" to "电子钱包", "PLATFORM" to "平台账户", "OTHER" to "其他资产")
 
 @Composable
 fun LedgerApp(
@@ -708,6 +707,7 @@ private fun LedgerContent(
                                                     expenses = pendingExpenses.size,
                                                     receipts = pendingReceipts.size,
                                                     drafts = pendingAutomationDrafts.size,
+                                                    singleReceiptId = pendingReceipts.singleOrNull()?.id,
                                                     onExpenses = { navigateTo(CountRoute.PendingExpenses) },
                                                     onReceipts = {
                                                         val only = pendingReceipts.singleOrNull()
@@ -830,6 +830,11 @@ private fun LedgerContent(
                                                                             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                                                             BasicComponent(insideMargin = CountUiDefaults.RowPadding,
                                                                                 title = account.name,
+                                                                                modifier = Modifier.navTransitionSource(
+                                                                                    route = CountRoute.AccountEntries(account.id),
+                                                                                    containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                                                                                    sourceKey = "account-${account.id}",
+                                                                                ),
                                                                                 startAction = { BadgeTile(account.iconKey) },
                                                                                 summary = if (account.archived) "已停用" else null,
                                                                                 endActions = {
@@ -873,7 +878,7 @@ private fun LedgerContent(
                         }
                     }
                 }
-                entry<CountRoute.StatisticsMonthly>(swipeDismiss = swipeBackDirection) { route ->
+                entry<CountRoute.StatisticsMonthly>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val direction = if (route.direction == "INCOME") "INCOME" else "EXPENSE"
                     val initialMonth = route.month ?: statisticsMonth.toString()
                     var detailMonthText by rememberSaveable(direction, initialMonth) { mutableStateOf(initialMonth) }
@@ -951,7 +956,7 @@ private fun LedgerContent(
                         )
                     }
                 }
-                entry<CountRoute.StatisticsCategory>(swipeDismiss = swipeBackDirection) { route ->
+                entry<CountRoute.StatisticsCategory>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val direction = if (route.direction == "INCOME") "INCOME" else "EXPENSE"
                     val categoryKey = route.categoryKey
                     val rootCategoryId = categoryKey.takeIf { it != "unclassified" }?.toLongOrNull()
@@ -1052,7 +1057,7 @@ private fun LedgerContent(
                         )
                     }
                 }
-                entry<CountRoute.StatisticsTrend>(swipeDismiss = swipeBackDirection) { route ->
+                entry<CountRoute.StatisticsTrend>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val kind = route.kind
                     val initialMonth = route.month ?: statisticsMonth.toString()
                     var detailMonthText by rememberSaveable(kind, initialMonth) { mutableStateOf(initialMonth) }
@@ -1228,6 +1233,12 @@ private fun LedgerContent(
                             SmallTitle("关于")
                             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.PagePadding), insideMargin = PaddingValues(0.dp)) {
                                 BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "版本", summary = versionName)
+                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                BasicComponent(
+                                    insideMargin = CountUiDefaults.RowPadding,
+                                    title = "构建信息",
+                                    summary = "${BuildConfig.SOURCE_REVISION} · ${BuildConfig.BUILD_TIME}",
+                                )
                             }
                         }
                     }
@@ -1351,7 +1362,7 @@ private fun LedgerContent(
                         onShowUndo = showUndo,
                     )
                 }
-                entry<CountRoute.AutomationDrafts>(swipeDismiss = swipeBackDirection) {
+                entry<CountRoute.AutomationDrafts>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
                     val context = LocalContext.current
                     val app = remember(context) { context.applicationContext as? LedgerApplication }
                     val activeLedgerId = currentLedgerInstanceId.takeIf { it.isNotBlank() } ?: app?.currentLedgerInstanceId
@@ -1574,7 +1585,7 @@ private fun LedgerContent(
                         else AccountEditor(original, state, model, busy, showMessage, showUndo, onBack = { popBack() })
                     }
                 }
-                entry<CountRoute.AccountEntries>(swipeDismiss = swipeBackDirection) { route ->
+                entry<CountRoute.AccountEntries>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val id = route.id
                     val account = state.accounts.firstOrNull { it.id == id }
                     val historyState = if (account != null) {
@@ -1689,7 +1700,7 @@ private fun LedgerContent(
                         })
                     }
                 }
-                entry<CountRoute.Calendar>(swipeDismiss = swipeBackDirection) {
+                entry<CountRoute.Calendar>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
                     var monthRaw by rememberSaveable(CountRoute.Calendar) {
                         mutableStateOf(YearMonth.from(budgetToday).toString())
                     }
@@ -1755,7 +1766,14 @@ private fun LedgerContent(
                                     }
                                 },
                                 backdrop = LocalCountBackdrop.current,
-                                modifier = Modifier.testTag("日历记账"),
+                                modifier = Modifier
+                                    .navTransitionSource(
+                                        route = CountRoute.ExpenseNew(date = selectedDate.toString()),
+                                        containerColor = MiuixTheme.colorScheme.primary,
+                                        shape = CircleShape,
+                                        sourceKey = "calendar-fab",
+                                    )
+                                    .testTag("日历记账"),
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Symbol.Add.toImageVector(),
@@ -2004,13 +2022,13 @@ private fun LedgerContent(
                         )
                     }
                 }
-                entry<CountRoute.PendingExpenses>(swipeDismiss = swipeBackDirection) {
+                entry<CountRoute.PendingExpenses>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
                     SecondaryPage(title = "待回款", onBack = { popBack() }) {
                         PendingExpensesPage(pendingExpenses, state, onExpense = { navigateTo(CountRoute.TransactionDetail(it)) },
                             onReceive = { id, type -> navigateTo(CountRoute.TransactionSettlementNew(id, type)) })
                     }
                 }
-                entry<CountRoute.PendingReceipts>(swipeDismiss = swipeBackDirection) {
+                entry<CountRoute.PendingReceipts>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
                     SecondaryPage(title = "待分配", onBack = { popBack() }) {
                         PendingReceiptsPage(pendingReceipts, state) { navigateTo(CountRoute.TransactionDetail(it)) }
                     }
@@ -2332,530 +2350,3 @@ internal fun SecondaryPage(title: String, onBack: () -> Unit,
     }
 }
 
-@Composable
-private fun TrashPage(
-    trash: List<LedgerEntrySummary>,
-    state: FoundationState,
-    model: FoundationViewModel,
-    busy: Boolean,
-    selectionMode: Boolean = false,
-    selectedIds: Set<Long> = emptySet(),
-    onToggleSelection: ((Long) -> Unit)? = null,
-    onLongPressTransaction: ((Long) -> Unit)? = null,
-    onShowMessage: (String) -> Unit = {},
-) {
-    var selected by remember { mutableStateOf<LedgerEntrySummary?>(null) }
-    var selectedDelete by remember { mutableStateOf<LedgerEntrySummary?>(null) }
-    var dates by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var amounts by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var formError by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    var receiptImpact by remember { mutableStateOf<List<dev.count.ledger.data.ReceiptImpact>>(emptyList()) }
-    var impactLoaded by remember { mutableStateOf(false) }
-    var impactError by remember { mutableStateOf(false) }
-    fun triggerRestore(entry: LedgerEntrySummary) {
-        val accountIds = listOfNotNull(entry.transferFromAccountId, entry.transferToAccountId)
-            .ifEmpty { listOfNotNull(entry.singleAccountId) }
-        val affected = accountIds.distinct().mapNotNull { id -> state.accounts.firstOrNull { it.id == id } }
-        val needingOpening = affected.filter { entry.transaction.occurredAt < it.openingAt }
-        if (needingOpening.isEmpty()) {
-            model.restore(entry.transaction.id, entry.transaction.version, emptyMap()) {
-                onShowMessage("已恢复账单")
-            }
-        } else {
-            selected = entry
-            dates = emptyMap()
-            amounts = emptyMap()
-            formError = null
-        }
-    }
-    LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().testTag("回收站列表"),
-        contentPadding = secondaryContentPadding(extraBottom = if (selectionMode) BatchToolbarHeight else 0.dp),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-        if (trash.isEmpty()) item {
-            Card(insideMargin = PaddingValues(0.dp)) {
-                BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "回收站为空")
-            }
-        }
-        items(trash.chunked(30), key = { it.first().transaction.id }) { group ->
-            Card(insideMargin = PaddingValues(0.dp)) {
-                group.forEachIndexed { index, entry ->
-                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
-                    val txId = entry.transaction.id
-                    TransactionRow(
-                        entry = entry,
-                        state = state,
-                        showDate = true,
-                        onClick = {
-                            if (selectionMode) {
-                                onToggleSelection?.invoke(txId)
-                            } else {
-                                triggerRestore(entry)
-                            }
-                        },
-                        onLongClick = onLongPressTransaction?.let { cb -> { cb(txId) } },
-                        selectionMode = selectionMode,
-                        selected = txId in selectedIds,
-                        trailingAction = if (selectionMode) null else {
-                            {
-                                CountGlassMenu(enabled = !busy, entry = DropdownEntry(items = listOf(
-                                    DropdownItem(text = "恢复账单", onClick = { triggerRestore(entry) }),
-                                    DropdownItem(text = "永久删除", onClick = {
-                                        scope.launch {
-                                            receiptImpact = emptyList()
-                                            impactLoaded = false
-                                            impactError = false
-                                            try {
-                                                receiptImpact = model.receiptImpact(entry.transaction.id)
-                                                impactLoaded = true
-                                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                            catch (_: Exception) { impactError = true }
-                                            selectedDelete = entry
-                                        }
-                                    }),
-                                ))) {
-                                    Icon(MiuixIcons.Symbol.More.toImageVector(), contentDescription = "回收站账单操作", modifier = Modifier.size(CountUiDefaults.GlassActionGlyphSize))
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-        }
-    }
-    selected?.let { entry ->
-        val accountIds = listOfNotNull(entry.transferFromAccountId, entry.transferToAccountId)
-            .ifEmpty { listOfNotNull(entry.singleAccountId) }
-        val affected = accountIds.distinct().mapNotNull { id -> state.accounts.firstOrNull { it.id == id } }
-        val needingOpening = affected.filter { entry.transaction.occurredAt < it.openingAt }
-        CountGlassDialog(show = true, title = "恢复账单",
-            summary = if (needingOpening.isEmpty()) "恢复后账单将回到原交易日期，并重新计入账户余额。关联分配会按来源全部候选重新核验；冲突候选不会重复抵扣。"
-                else "交易早于账户当前期初。请确认更早的新期初日期及该日开始前的余额；关联分配将重新核验。",
-            onDismissRequest = { selected = null }) {
-            Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-                needingOpening.forEach { account ->
-                    Text(account.name)
-                    FormText(dates[account.id].orEmpty(), { dates = dates + (account.id to it) }, "${account.name}新期初日期")
-                    FormText(amounts[account.id].orEmpty(), { amounts = amounts + (account.id to it) },
-                        "${account.name}新期初余额", KeyboardType.Decimal)
-                }
-                formError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-                Row(horizontalArrangement = Arrangement.SpaceBetween) {
-                    CountDialogButton(text = "取消", onClick = { selected = null }, modifier = Modifier.weight(1f))
-                    Spacer(Modifier.width(20.dp))
-                    CountDialogButton(text = "确认恢复", enabled = !busy, role = GlassDialogButtonRole.Primary,
-                        modifier = Modifier.weight(1f), onClick = {
-                            try {
-                                check(affected.size == accountIds.distinct().size &&
-                                    affected.size == if (entry.transaction.type == "TRANSFER") 2 else 1) { "账单账户不存在" }
-                                val openings = needingOpening.associate { account ->
-                                    val date = LocalDate.parse(requireNotNull(dates[account.id]) { "请填写新期初日期" })
-                                        .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                                    require(date < account.openingAt && date <= entry.transaction.occurredAt) { "新期初须早于原期初且不晚于交易" }
-                                    account.id to OpeningConfirmation(account.version, date,
-                                        Money.parse(requireNotNull(amounts[account.id]) { "请填写新期初余额" }))
-                                }
-                                model.restore(entry.transaction.id, entry.transaction.version, openings) { selected = null }
-                            } catch (error: Exception) { formError = error.message ?: "请检查期初信息" }
-                        })
-                }
-            }
-        }
-    }
-    selectedDelete?.let { entry ->
-        val receiptSummary = receiptImpact.joinToString("；") { receipt ->
-            receipt.receiptDisplayLabel(hidden = false)
-        }
-        CountGlassDialog(show = true, title = "永久删除账单",
-            summary = "删除后不可恢复，仅清除本单及关联候选，不影响已保留的真实到账与当前余额。" +
-                if (impactError) " 关联信息读取失败，请关闭后重试。"
-                else if (!impactLoaded) " 正在核对关联到账…"
-                else if (receiptSummary.isNotEmpty()) " 关联到账：$receiptSummary。" else "",
-            onDismissRequest = { selectedDelete = null }) {
-            Row(horizontalArrangement = Arrangement.SpaceBetween) {
-                CountDialogButton(text = "取消", onClick = { selectedDelete = null }, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(20.dp))
-                CountDialogButton(text = "确认永久删除", enabled = !busy && impactLoaded,
-                    role = GlassDialogButtonRole.Destructive, modifier = Modifier.weight(1f), onClick = {
-                        model.permanentlyDelete(entry.transaction.id, entry.transaction.version) { selectedDelete = null }
-                    })
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountEditor(
-    original: Account?,
-    state: FoundationState,
-    model: FoundationViewModel,
-    busy: Boolean,
-    onShowMessage: (String) -> Unit,
-    onShowUndo: (String, () -> Unit) -> Unit,
-    onBack: () -> Unit,
-) {
-    var name by rememberSaveable(original?.id) { mutableStateOf(original?.name ?: "") }
-    var type by rememberSaveable(original?.id) { mutableStateOf(original?.accountType ?: "CASH") }
-    var amount by rememberSaveable(original?.id) { mutableStateOf(original?.let { Money.format(it.openingMinor) } ?: "0.00") }
-    var date by rememberSaveable(original?.id) { mutableStateOf(original?.let { Instant.ofEpochMilli(it.openingAt).atZone(ZoneId.systemDefault()).toLocalDate().toString() } ?: LocalDate.now().toString()) }
-    var icon by rememberSaveable(original?.id) { mutableStateOf(original?.iconKey ?: "cash") }
-    var sort by rememberSaveable(original?.id) { mutableStateOf((original?.sortOrder ?: 0).toString()) }
-    var localError by remember { mutableStateOf<String?>(null) }
-    var lastPresetName by rememberSaveable(original?.id) { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical()
-        .verticalScroll(rememberScrollState()).navigationBarsPadding()
-        .padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + CountUiDefaults.SectionSpacing),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-        FormText(name, { name = it }, "账户名称")
-        AccountTypeField(type) { selectedType, preset ->
-            type = selectedType
-            if (preset != null) {
-                if (name.isBlank() || name == lastPresetName) name = preset.name
-                lastPresetName = preset.name
-                icon = preset.iconKey
-            }
-        }
-        val openingLocked = original != null && original.id in state.accountsWithEntries
-        val openingHidden = original != null && !openingLocked && state.hidden
-        if (openingLocked || openingHidden) {
-            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "期初金额",
-                    endActions = { Text(if (state.hidden) "****" else amount, style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantActions) })
-                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "期初日期",
-                    endActions = { Text(date, style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantActions) })
-            }
-            Text(
-                if (openingLocked) "已有账单不可改期初，请用余额调整。"
-                else "隐藏余额时不可改期初。",
-                style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        } else {
-            FormText(amount, { amount = it }, "期初金额", KeyboardType.Decimal)
-            DateTimePickerField(date, "期初日期", includeTime = false, onValueChange = { date = it })
-            Text("不含该日及之后交易", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        }
-        IconPickerField("图标", icon, defaultGroup = "银行与支付") { icon = it }
-        FormText(sort, { value ->
-            sort = value
-            localError = if (value.toIntOrNull() == null) localError else null
-        }, "排序", KeyboardType.Number)
-        localError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-        Button(colors = ButtonDefaults.buttonColorsPrimary(), onClick = {
-            val order = sort.toIntOrNull()
-            if (order == null) localError = "排序请填写整数"
-            else {
-                localError = null
-                val saveAmount = if (openingHidden) Money.format(original.openingMinor) else amount
-                val saveDate = if (openingHidden) {
-                    Instant.ofEpochMilli(original.openingAt).atZone(ZoneId.systemDefault()).toLocalDate().toString()
-                } else date
-                model.saveAccount(
-                    original = original,
-                    name = name,
-                    type = type,
-                    amount = saveAmount,
-                    date = saveDate,
-                    icon = icon,
-                    sort = order,
-                    preserveOpening = openingLocked || openingHidden,
-                    done = onBack,
-                )
-            }
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("保存") }
-        if (original != null) Button(onClick = {
-            if (original.archived) {
-                model.archive(original) {
-                    onBack()
-                    onShowMessage("已启用账户「${original.name}」")
-                }
-            } else {
-                model.archive(original) {
-                    onBack()
-                    onShowUndo("已停用账户「${original.name}」") {
-                        model.archive(original.copy(version = Math.addExact(original.version, 1L), archived = true)) {}
-                    }
-                }
-            }
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            Text(if (original.archived) "启用账户" else "停用账户")
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun CategoryEditor(
-    original: Category?,
-    initialDirection: String,
-    state: FoundationState,
-    model: FoundationViewModel,
-    busy: Boolean,
-    onShowMessage: (String) -> Unit,
-    onShowUndo: (String, () -> Unit) -> Unit,
-    onBack: () -> Unit,
-) {
-    var name by rememberSaveable(original?.id) { mutableStateOf(original?.name ?: "") }
-    var direction by rememberSaveable(original?.id) { mutableStateOf(original?.direction ?: initialDirection) }
-    var parent by rememberSaveable(original?.id) { mutableStateOf(original?.parentId?.toString() ?: "none") }
-    var icon by rememberSaveable(original?.id) { mutableStateOf(original?.iconKey ?: "other") }
-    var sort by rememberSaveable(original?.id) { mutableStateOf((original?.sortOrder ?: 0).toString()) }
-    var localError by remember { mutableStateOf<String?>(null) }
-    val hasChildren = original != null && state.categories.any { it.parentId == original.id }
-    var directionLockReason by remember(original?.id, hasChildren) {
-        mutableStateOf<String?>(if (hasChildren) "已有二级分类，不能修改收支方向" else null)
-    }
-    LaunchedEffect(original?.id, hasChildren) {
-        directionLockReason = if (original == null) null else model.categoryDirectionLockReason(original.id)
-    }
-    val parents = listOf("none" to "无，作为一级分类") + state.categories.filter { it.parentId == null && it.direction == direction && !it.archived && it.id != original?.id }.map { it.id.toString() to it.name }
-    Column(Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical()
-        .verticalScroll(rememberScrollState()).navigationBarsPadding()
-        .padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + CountUiDefaults.SectionSpacing),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-        FormText(name, { name = it }, "分类名称")
-        val lockReason = directionLockReason
-        if (lockReason != null) {
-            Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = "方向",
-                    summary = "${if (direction == "EXPENSE") "支出" else "收入"}（$lockReason）",
-                )
-            }
-        } else {
-            ChoiceField("方向", direction, listOf("EXPENSE" to "支出", "INCOME" to "收入")) { direction = it; parent = "none" }
-        }
-        if (hasChildren) {
-            Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = "上级分类",
-                    summary = "一级分类（已有二级分类，不能设为下级）",
-                )
-            }
-        } else {
-            ChoiceField("上级分类", parent, parents) { parent = it }
-        }
-        IconPickerField("图标", icon, defaultGroup = "推荐") { icon = it }
-        FormText(sort, { sort = it; if (it.toIntOrNull() != null) localError = null }, "排序", KeyboardType.Number)
-        localError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-        Button(colors = ButtonDefaults.buttonColorsPrimary(), onClick = {
-            val order = sort.toIntOrNull()
-            if (order == null) localError = "排序请填写整数"
-            else model.saveCategory(original, name, direction, parent.toLongOrNull(), icon, order, onBack)
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("保存") }
-        if (original != null) Button(onClick = {
-            if (original.archived) {
-                model.archive(original) {
-                    onBack()
-                    onShowMessage("已启用分类「${original.name}」")
-                }
-            } else {
-                model.archive(original) {
-                    onBack()
-                    onShowUndo("已停用分类「${original.name}」") {
-                        model.archive(original.copy(archived = true)) {}
-                    }
-                }
-            }
-        }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            Text(if (original.archived) "启用分类" else "停用分类")
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable private fun EmptyMessage(title: String, message: String, topPadding: Dp = 0.dp) {
-    Card(modifier = Modifier.fillMaxWidth().padding(top = topPadding), insideMargin = PaddingValues(0.dp)) {
-        BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = title, summary = message)
-    }
-}
-internal fun badgeIcon(key: String?): androidx.compose.ui.graphics.vector.ImageVector = BadgeIcons.resolve(key)
-
-@Composable internal fun BadgeTile(key: String?, type: String? = null, colorArgb: Int? = null) {
-    val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-    val effectiveColorArgb = colorArgb ?: BadgeIcons.brandColorArgb(key, darkTheme = isDark)
-    val background = when {
-        type == "ADJUSTMENT" -> MiuixTheme.colorScheme.surfaceContainerHigh
-        effectiveColorArgb != null -> androidx.compose.ui.graphics.Color(effectiveColorArgb).copy(alpha = if (isDark) 0.18f else 0.13f)
-        else -> MiuixTheme.colorScheme.tertiaryContainer
-    }
-    val tint = when {
-        type == "ADJUSTMENT" -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-        effectiveColorArgb != null -> androidx.compose.ui.graphics.Color(effectiveColorArgb)
-        else -> MiuixTheme.colorScheme.onTertiaryContainer
-    }
-    Surface(color = background, shape = RoundedCornerShape(12.dp)) {
-        Box(Modifier.size(CountUiDefaults.AccountBadgeSize), contentAlignment = Alignment.Center) {
-            Icon(badgeIcon(key), contentDescription = null, tint = tint,
-                modifier = Modifier.size(CountUiDefaults.AccountGlyphSize))
-        }
-    }
-}
-@Composable private fun CategoryRow(value: Category, parent: String?, pinned: Boolean, pinEnabled: Boolean, onClick: () -> Unit, onTogglePinned: () -> Unit) {
-    Card(insideMargin = PaddingValues(0.dp)) {
-        BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = value.name, startAction = { BadgeTile(value.iconKey) },
-            summary = listOfNotNull(
-                parent ?: "一级分类",
-                "已停用".takeIf { value.archived },
-                "已固定".takeIf { pinned },
-            ).joinToString("　"),
-            onClick = onClick, endActions = {
-                CountGlassIconButton(onClick = onTogglePinned, enabled = pinEnabled, size = 40.dp, modifier = Modifier.testTag("固定分类-${value.id}")) {
-                    Icon(MiuixIcons.Symbol.Pin.toImageVector(), contentDescription = if (pinned) "取消固定" else "固定常用分类",
-                        tint = if (pinned) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.size(20.dp))
-                }
-            })
-    }
-}
-@Composable internal fun FormText(value: String, change: (String) -> Unit, label: String,
-                                   keyboard: KeyboardType = KeyboardType.Text, prominent: Boolean = false) {
-    TextField(value, change, label = label, singleLine = true, modifier = Modifier.fillMaxWidth().testTag(label),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        textStyle = if (prominent) MiuixTheme.textStyles.title1 else MiuixTheme.textStyles.main)
-}
-@Composable private fun AccountTypeField(value: String, selected: (String, AccountPreset?) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    var holdDown by rememberSaveable { mutableStateOf(false) }
-    var presetType by rememberSaveable { mutableStateOf<String?>(null) }
-    var search by rememberSaveable { mutableStateOf("") }
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val finish: (String, AccountPreset?) -> Unit = { type, preset -> selected(type, preset); open = false }
-    val dismiss = { open = false }
-    Card(insideMargin = PaddingValues(0.dp)) {
-        BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "账户类型", summary = accountTypes.getValue(value), holdDownState = holdDown,
-            endActions = { Icon(MiuixIcons.Symbol.ChevronForward.toImageVector(), contentDescription = null,
-                modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary) },
-            onClick = {
-                focusManager.clearFocus()
-                keyboard?.hide()
-                presetType = null
-                search = ""
-                holdDown = true
-                open = true
-            })
-    }
-    val presetDistance = with(LocalDensity.current) { CountMotion.PageDistance.roundToPx() } *
-        if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
-    val presetTitle = presetType?.let { "${accountTypes.getValue(it)}预设" } ?: "账户类型"
-    CountGlassBottomSheet(show = open, title = presetTitle,
-        startAction = {
-            if (presetType != null) CountGlassIconButton(onClick = { presetType = null; search = "" }) {
-                Icon(MiuixIcons.Symbol.Back.toImageVector(), contentDescription = "返回账户类型",
-                    modifier = Modifier.size(CountUiDefaults.GlassActionGlyphSize).mirrorInRtl())
-            }
-        }, onDismissRequest = dismiss, onDismissFinished = { holdDown = false }) {
-        AnimatedContent(targetState = presetType, label = "账户预设层级", transitionSpec = {
-            val distance = if (targetState == null) -presetDistance else presetDistance
-            CountMotion.enter(distance) togetherWith CountMotion.exit(-distance)
-        }) { currentType ->
-            if (currentType == null) {
-                ChoiceContent(accountTypes.toList(), "", {}, { type ->
-                    if (accountPresets[type].isNullOrEmpty()) finish(type, null)
-                    else { presetType = type; search = "" }
-                }, dismiss, searchable = false)
-            } else {
-                val presets = accountPresets[currentType].orEmpty()
-                Column {
-                    BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "自定义${accountTypes.getValue(currentType)}",
-                        modifier = Modifier.testTag("自定义账户-$currentType"), onClick = { finish(currentType, null) })
-                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                    ChoiceContent(
-                        choices = presets.map { it.id to it.name },
-                        search = search,
-                        searchChanged = { search = it },
-                        selected = { id -> finish(currentType, presets.first { it.id == id }) },
-                        dismiss = dismiss,
-                        searchable = true,
-                        leadingPreview = { id -> presets.firstOrNull { it.id == id }?.let { BadgeTile(it.iconKey) } },
-                    )
-                }
-            }
-        }
-    }
-}
-@Composable internal fun ChoiceField(label: String, value: String, choices: List<Pair<String, String>>,
-                                      inCard: Boolean = true, modifier: Modifier = Modifier,
-                                      compact: Boolean = false, trigger: (@Composable (() -> Unit) -> Unit)? = null,
-                                      leadingPreview: (@Composable (String) -> Unit)? = null,
-                                      preference: Boolean = false,
-                                      selected: (String) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    var holdDown by rememberSaveable(label) { mutableStateOf(false) }
-    var search by rememberSaveable { mutableStateOf("") }
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val choose: (String) -> Unit = { selected(it); open = false }
-    val dismiss = { open = false }
-    val openPicker = {
-        focusManager.clearFocus()
-        keyboard?.hide()
-        search = ""
-        holdDown = true
-        open = true
-    }
-    val displayValue = choices.firstOrNull { it.first == value }?.second ?: "请选择"
-    val row: @Composable () -> Unit = {
-        if (compact) CompactFormChoice(label, displayValue, holdDown, onClick = openPicker)
-        else if (preference) ArrowPreference(
-            insideMargin = CountUiDefaults.RowPadding,
-            title = label,
-            summary = displayValue,
-            holdDownState = holdDown,
-            onClick = openPicker,
-        )
-        else BasicComponent(
-            insideMargin = CountUiDefaults.RowPadding,
-            title = label,
-            summary = displayValue,
-            startAction = if (leadingPreview != null) ({ leadingPreview(value) }) else null,
-            holdDownState = holdDown,
-            endActions = { FormChoiceChevron() },
-            onClick = openPicker,
-        )
-    }
-    when {
-        trigger != null -> trigger(openPicker)
-        inCard -> Card(modifier = modifier, insideMargin = PaddingValues(0.dp)) { row() }
-        else -> Box(modifier) { row() }
-    }
-    CountGlassBottomSheet(show = open, title = label, onDismissRequest = dismiss, onDismissFinished = { holdDown = false }) {
-        ChoiceContent(choices, search, { search = it }, choose, dismiss, searchable = choices.size > 10, leadingPreview = leadingPreview)
-    }
-}
-@OptIn(ExperimentalLayoutApi::class)
-@Composable private fun ChoiceContent(choices: List<Pair<String, String>>, search: String, searchChanged: (String) -> Unit,
-                                      selected: (String) -> Unit, dismiss: () -> Unit, searchable: Boolean,
-                                      leadingPreview: (@Composable (String) -> Unit)? = null) {
-    var searchExpanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (searchable) CountSearchBar(
-            query = search,
-            onQueryChange = { next ->
-                searchChanged(next)
-                if (next.isNotEmpty() && !searchExpanded) searchExpanded = true
-            },
-            expanded = searchExpanded,
-            onExpandedChange = { searchExpanded = it },
-            inputModifier = Modifier.testTag("选项搜索"),
-            label = "搜索",
-        )
-        LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表")) {
-            items(choices.filter { it.second.contains(search, true) || it.first.contains(search, true) }, key = { it.first }) { item ->
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = item.second,
-                    startAction = if (leadingPreview != null) ({ leadingPreview(item.first) }) else null,
-                    onClick = { selected(item.first) },
-                    modifier = Modifier.testTag("选项-${item.first}"),
-                )
-            }
-        }
-        TextButton(text = "取消", onClick = dismiss, modifier = Modifier.fillMaxWidth())
-    }
-}

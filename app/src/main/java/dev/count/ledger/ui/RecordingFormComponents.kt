@@ -1,0 +1,518 @@
+package dev.count.ledger.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.count.ledger.core.Money
+import dev.count.ledger.data.Category
+import dev.count.ledger.data.ChannelTagResolver
+import dev.count.ledger.data.SettlementCase
+import dev.count.ledger.data.Tag
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Locale
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.FabPosition
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.NumberPicker
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.GridView
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+internal val transactionTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+    .withResolverStyle(ResolverStyle.STRICT)
+
+internal val recordingTypes = listOf("EXPENSE" to "支出", "INCOME" to "收入", "TRANSFER" to "转账", "RECEIPT" to "返还")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RecordingForm(
+    saveLabel: String,
+    enabled: Boolean,
+    error: String?,
+    save: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var actionHeight by remember { mutableIntStateOf(0) }
+    val actionHeightDp = with(LocalDensity.current) { actionHeight.toDp() }
+    val imeVisible = WindowInsets.isImeVisible
+    Scaffold(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        containerColor = MiuixTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+        floatingActionButtonPosition = FabPosition.Center,
+        floatingActionButton = {
+            Column(
+                Modifier.onSizeChanged { actionHeight = it.height }
+                    .padding(horizontal = CountUiDefaults.PagePadding),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+            ) {
+                error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
+                Button(
+                    onClick = save,
+                    enabled = enabled,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.fillMaxWidth().testTag(saveLabel),
+                ) { Text(saveLabel) }
+            }
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
+                .padding(bottom = if (imeVisible) actionHeightDp + CountUiDefaults.PagePadding else 0.dp)
+                .verticalScroll(rememberScrollState()).testTag("记账表单滚动")
+                .padding(
+                    start = CountUiDefaults.PagePadding,
+                    end = CountUiDefaults.PagePadding,
+                    top = countTopPadding() + CountUiDefaults.SectionSpacing,
+                    bottom = padding.calculateBottomPadding() +
+                        (if (imeVisible) 0.dp else actionHeightDp + CountUiDefaults.PagePadding),
+                ),
+            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun CategoryShortcuts(
+    shortcuts: List<Category>,
+    categories: List<Category>,
+    selectedId: Long?,
+    originalCategory: Category?,
+    select: (Long?) -> Unit,
+) {
+    val selectedShortcut = shortcuts.any { it.id == selectedId }
+    val selectedLabel = selectedId?.let { id ->
+        formatCategoryDisplay(categories, id, "").ifEmpty { originalCategory?.name }
+    }
+    Column(Modifier.testTag("常用分类"), verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+        (shortcuts + listOf(null)).chunked(4).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+                row.forEach { category ->
+                    val modifier = Modifier.weight(1f)
+                    if (category != null) {
+                        androidx.compose.runtime.key(category.id) {
+                            CategoryShortcutButton(category, category.id == selectedId, modifier) { select(category.id) }
+                        }
+                    } else {
+                        CategoryPickerField(
+                            label = "全部分类",
+                            selectedId = selectedId,
+                            categories = categories,
+                            allCategories = categories,
+                            allowUncategorized = false,
+                            trigger = { open ->
+                                CategoryShortcutButton(null, selectedId != null && !selectedShortcut, modifier, open)
+                            },
+                        ) { select(it) }
+                    }
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        if (selectedId != null && !selectedShortcut && selectedLabel != null) {
+            Text(selectedLabel, style = MiuixTheme.textStyles.body2, modifier = Modifier.testTag("已选分类"))
+        }
+    }
+}
+
+@Composable
+private fun CategoryShortcutButton(category: Category?, checked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MiuixTheme.colorScheme
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 64.dp)
+            .testTag(category?.let { "常用分类-${it.id}" } ?: "全部分类")
+            .semantics {
+                selected = checked
+                stateDescription = if (checked) "已选中" else "未选中"
+            },
+        backgroundColor = if (checked) colors.primaryContainer else Color.Transparent,
+        cornerRadius = ButtonDefaults.CornerRadius,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 2.dp, vertical = CountUiDefaults.ListSpacing),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+        ) {
+            val tint = if (checked) colors.onPrimaryContainer else colors.onSurface
+            Icon(
+                if (category == null) MiuixIcons.Symbol.GridView.toImageVector() else badgeIcon(category.iconKey),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(CountUiDefaults.AccountGlyphSize),
+            )
+            Text(
+                category?.name ?: "全部分类",
+                color = tint,
+                style = MiuixTheme.textStyles.body2,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LightweightTagSelector(
+    selectedTags: List<String>,
+    existingTags: List<Tag>,
+    enabled: Boolean,
+    onToggle: (String) -> Unit,
+) {
+    val candidateTags = remember(existingTags, selectedTags) {
+        buildList {
+            existingTags.filter { !it.archived }.forEach { add(it.name) }
+            selectedTags.forEach { add(it) }
+            ChannelTagResolver.standardChannelTagNames.forEach { add(it) }
+        }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(CountUiDefaults.RowPadding)
+            .testTag("账单标签选择"),
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            candidateTags.forEach { tagName ->
+                val selected = tagName in selectedTags
+                SelectableFilterChip(
+                    label = tagName,
+                    selected = selected,
+                    onClick = { if (enabled) onToggle(tagName) },
+                    modifier = Modifier.testTag("表单标签-$tagName"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MoreRecordingInfo(
+    expanded: Boolean,
+    onChange: (Boolean) -> Unit,
+    summary: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val arrowAngle by animateFloatAsState(if (expanded) -90f else 90f, CountMotion.StateChange, label = "更多信息箭头")
+    BasicComponent(
+        insideMargin = CountUiDefaults.RowPadding,
+        title = "更多信息",
+        summary = if (expanded) null else summary,
+        endActions = { FormChoiceChevron(Modifier.rotate(arrowAngle)) },
+        onClick = { onChange(!expanded) },
+        modifier = Modifier.testTag("更多信息").semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+    )
+    AnimatedVisibility(expanded, enter = CountMotion.GroupEnter, exit = CountMotion.GroupExit) {
+        Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing), content = content)
+    }
+}
+
+@Composable
+internal fun LedgerSwitchRow(
+    label: String,
+    summary: String,
+    checked: Boolean,
+    busy: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    BasicComponent(
+        title = label,
+        summary = summary,
+        insideMargin = CountUiDefaults.RowPadding,
+        modifier = Modifier.testTag("${label}状态"),
+        enabled = !busy,
+        onClick = { onToggle(!checked) },
+        endActions = {
+            Switch(
+                checked = checked,
+                enabled = !busy,
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag(label).semantics {
+                    contentDescription = label
+                    stateDescription = if (checked) "已开启" else "已关闭"
+                },
+            )
+        },
+    )
+}
+
+@Composable
+internal fun SettlementOption(
+    label: String,
+    tag: String,
+    case: SettlementCase?,
+    checked: Boolean,
+    busy: Boolean,
+    amountLabel: String,
+    expected: String,
+    onExpectedChange: (String) -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    val closed = case?.status == "CLOSED"
+    BasicComponent(
+        title = label,
+        summary = when {
+            closed -> "事项已结束，请在账单详情中重新打开"
+            case != null -> "进行中，可在账单详情中修改预计回款"
+            else -> null
+        },
+        insideMargin = CountUiDefaults.RowPadding,
+        modifier = Modifier.testTag("${tag}状态"),
+        endActions = {
+            Switch(
+                checked = checked,
+                enabled = !busy && case == null,
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag(tag).semantics {
+                    contentDescription = label
+                    stateDescription = if (closed) "已结束" else if (checked) "已开启" else "已关闭"
+                },
+            )
+        },
+    )
+    if (checked && case == null) {
+        Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
+            FormText(expected, onExpectedChange, amountLabel, KeyboardType.Decimal)
+        }
+    }
+}
+
+@Composable
+internal fun FormChoiceChevron(modifier: Modifier = Modifier) {
+    Icon(
+        MiuixIcons.Symbol.ChevronForward.toImageVector(),
+        contentDescription = null,
+        modifier = modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
+        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    )
+}
+
+@Composable
+internal fun CompactFormChoice(
+    label: String,
+    value: String,
+    holdDown: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    BasicComponent(
+        insideMargin = CountUiDefaults.RowPadding,
+        holdDownState = holdDown,
+        modifier = modifier,
+        onClick = onClick,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, style = MiuixTheme.textStyles.main, modifier = Modifier.weight(2f))
+            Text(
+                value,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.weight(3f),
+                textAlign = TextAlign.End,
+            )
+            FormChoiceChevron()
+        }
+    }
+}
+
+@Composable
+internal fun DateTimePickerField(
+    value: String,
+    label: String,
+    includeTime: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    onValueChange: (String) -> Unit,
+) {
+    var open by rememberSaveable(label) { mutableStateOf(false) }
+    var holdDown by rememberSaveable(label) { mutableStateOf(false) }
+    val parsedDate = remember(value, includeTime) {
+        runCatching { if (includeTime) LocalDateTime.parse(value, transactionTimeFormatter).toLocalDate() else LocalDate.parse(value) }
+            .getOrDefault(LocalDate.now())
+    }
+    val parsedTime = remember(value, includeTime) {
+        runCatching { LocalDateTime.parse(value, transactionTimeFormatter) }.getOrDefault(LocalDateTime.now())
+    }
+    var year by rememberSaveable(label) { mutableIntStateOf(parsedDate.year) }
+    var month by rememberSaveable(label) { mutableIntStateOf(parsedDate.monthValue) }
+    var day by rememberSaveable(label) { mutableIntStateOf(parsedDate.dayOfMonth) }
+    var hour by rememberSaveable(label) { mutableIntStateOf(parsedTime.hour) }
+    var minute by rememberSaveable(label) { mutableIntStateOf(parsedTime.minute) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val openPicker = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        year = parsedDate.year
+        month = parsedDate.monthValue
+        day = parsedDate.dayOfMonth
+        hour = parsedTime.hour
+        minute = parsedTime.minute
+        holdDown = true
+        open = true
+    }
+    if (compact) {
+        CompactFormChoice(label, value, holdDown, modifier.testTag(label), openPicker)
+    } else Card(modifier = modifier, insideMargin = PaddingValues(0.dp)) {
+        BasicComponent(
+            insideMargin = CountUiDefaults.RowPadding,
+            title = label,
+            summary = value,
+            holdDownState = holdDown,
+            endActions = { FormChoiceChevron() },
+            onClick = openPicker,
+            modifier = Modifier.testTag(label),
+        )
+    }
+    CountGlassBottomSheet(
+        show = open,
+        title = label,
+        onDismissRequest = { open = false },
+        onDismissFinished = { holdDown = false },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("日期", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                NumberPicker(
+                    year,
+                    { year = it; day = day.coerceAtMost(YearMonth.of(it, month).lengthOfMonth()) },
+                    modifier = Modifier.weight(1.4f).testTag("$label-年份"),
+                    range = 1900..2100,
+                    label = { it.toString() },
+                )
+                NumberPicker(
+                    month,
+                    { month = it; day = day.coerceAtMost(YearMonth.of(year, it).lengthOfMonth()) },
+                    modifier = Modifier.weight(1f).testTag("$label-月份"),
+                    range = 1..12,
+                    label = { String.format(Locale.ROOT, "%02d", it) },
+                )
+                NumberPicker(
+                    day,
+                    { day = it },
+                    modifier = Modifier.weight(1f).testTag("$label-日期"),
+                    range = 1..YearMonth.of(year, month).lengthOfMonth(),
+                    label = { String.format(Locale.ROOT, "%02d", it) },
+                )
+            }
+            if (includeTime) {
+                Text("时间", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    NumberPicker(
+                        hour,
+                        { hour = it },
+                        modifier = Modifier.weight(1f).testTag("$label-小时"),
+                        range = 0..23,
+                        label = { String.format(Locale.ROOT, "%02d", it) },
+                    )
+                    Text(":", style = MiuixTheme.textStyles.body1)
+                    NumberPicker(
+                        minute,
+                        { minute = it },
+                        modifier = Modifier.weight(1f).testTag("$label-分钟"),
+                        range = 0..59,
+                        label = { String.format(Locale.ROOT, "%02d", it) },
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+                TextButton(text = "取消", onClick = { open = false }, modifier = Modifier.weight(1f))
+                Button(
+                    onClick = {
+                        val date = LocalDate.of(year, month, day)
+                        onValueChange(
+                            if (includeTime) LocalDateTime.of(date, java.time.LocalTime.of(hour, minute)).format(transactionTimeFormatter)
+                            else date.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                        )
+                        open = false
+                    },
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                ) { Text("确认") }
+            }
+        }
+    }
+}
+
+internal fun parseOptionalDiscountMinor(raw: String): Long {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return 0L
+    val parsed = Money.parse(trimmed)
+    require(parsed >= 0L) { "优惠金额不能为负" }
+    return parsed
+}

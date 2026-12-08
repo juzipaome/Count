@@ -56,6 +56,7 @@ import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -310,6 +311,8 @@ internal fun StatisticsHomeContent(
             emptyPreviewText = "本月暂无支出",
             onOpenMonthlyDetail = onOpenMonthlyExpense,
             onOpenTrendDetail = onOpenExpenseTrend,
+            monthlyRoute = CountRoute.StatisticsMonthly("EXPENSE", month.toString()),
+            trendRoute = CountRoute.StatisticsTrend("EXPENSE", month.toString()),
         )
 
         // 2. 收入区块（与支出对称）
@@ -334,11 +337,21 @@ internal fun StatisticsHomeContent(
             emptyPreviewText = "本月暂无收入",
             onOpenMonthlyDetail = onOpenMonthlyIncome,
             onOpenTrendDetail = onOpenIncomeTrend,
+            monthlyRoute = CountRoute.StatisticsMonthly("INCOME", month.toString()),
+            trendRoute = CountRoute.StatisticsTrend("INCOME", month.toString()),
         )
 
         // 3. 收支差区块（整块点击进逐月收支详情）
         Card(
-            modifier = Modifier.fillMaxWidth().testTag("统计首页-收支差卡片"),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navTransitionSource(
+                    route = CountRoute.StatisticsTrend("SURPLUS", month.toString()),
+                    containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                    cornerRadius = CardDefaults.CornerRadius,
+                    sourceKey = "stats-trend-surplus",
+                )
+                .testTag("统计首页-收支差卡片"),
             insideMargin = PaddingValues(0.dp),
         ) {
             Column(
@@ -424,6 +437,8 @@ private fun StatisticsDirectionOverviewCard(
     emptyPreviewText: String,
     onOpenMonthlyDetail: () -> Unit,
     onOpenTrendDetail: () -> Unit,
+    monthlyRoute: CountRoute,
+    trendRoute: CountRoute,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag(cardTag),
@@ -432,6 +447,11 @@ private fun StatisticsDirectionOverviewCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navTransitionSource(
+                    route = monthlyRoute,
+                    containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                    sourceKey = "stats-monthly-$directionTitle",
+                )
                 .clickable(onClick = onOpenMonthlyDetail)
                 .semantics { role = Role.Button }
                 .testTag(overviewTag)
@@ -499,6 +519,11 @@ private fun StatisticsDirectionOverviewCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navTransitionSource(
+                    route = trendRoute,
+                    containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                    sourceKey = "stats-trend-$directionTitle",
+                )
                 .clickable(onClick = onOpenTrendDetail)
                 .semantics { role = Role.Button }
                 .testTag(trendTag)
@@ -1013,6 +1038,7 @@ internal fun StatisticsMonthlyDetailScreen(
         selectedIds = selectedIds,
         onToggleSelection = onToggleSelection,
         onLongPressTransaction = onLongPressTransaction,
+        expansionSource = true,
         topContent = {
             item(key = "month-switcher") {
                 MonthSwitcherBar(month = month, onMonth = onMonth)
@@ -1114,7 +1140,17 @@ internal fun StatisticsMonthlyDetailScreen(
                                         SmallTrailingChevron()
                                     },
                                     onClick = { onOpenCategory(rank.categoryId) },
-                                    modifier = Modifier.testTag(if (rank.categoryId == null) "分类排行-未分类" else "分类排行-${rank.categoryId}"),
+                                    modifier = Modifier
+                                        .navTransitionSource(
+                                            route = CountRoute.StatisticsCategory(
+                                                direction = direction,
+                                                categoryKey = rank.categoryId?.toString() ?: "unclassified",
+                                                month = month.toString(),
+                                            ),
+                                            containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                                            sourceKey = "stats-cat-$direction-${rank.categoryId ?: "unclassified"}",
+                                        )
+                                        .testTag(if (rank.categoryId == null) "分类排行-未分类" else "分类排行-${rank.categoryId}"),
                                 )
                             }
                         }
@@ -1287,6 +1323,7 @@ internal fun StatisticsCategoryDetailScreen(
         selectedIds = selectedIds,
         onToggleSelection = onToggleSelection,
         onLongPressTransaction = onLongPressTransaction,
+        expansionSource = true,
         topContent = {
             item(key = "month-switcher") {
                 MonthSwitcherBar(month = month, onMonth = onMonth)

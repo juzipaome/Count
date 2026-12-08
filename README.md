@@ -1,15 +1,15 @@
 # Count 个人记账 Android APP
 
-离线优先的个人记账 Android 应用（开发包名 `dev.count.ledger`，人民币单币种，当前版本 `0.10.2-schema10` / `versionCode 42` / Room Schema 10）。
+离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger`，Debug 包名 `dev.count.ledger.debug` 可同机共存；人民币单币种，当前版本 `0.10.2-schema10` / `versionCode 42` / Room Schema 10）。
 
 ## 核心功能
 
 - **资产账户与余额管理**：支持资产账户新增、编辑、排序、自定义图标（内置 1,542 枚离线矢量图标）、期初日期/金额、启停、分组折叠、金额隐藏与逐笔 Exact 余额追踪。
 - **两级分类与快捷选择**：支持收入/支出两级分类管理与分栏选择、常用/固定分类四列快捷入口及分类使用次数记忆。
 - **记一笔与双向关联分配**：支持支出、收入、转账、返还（退款、商品返利、报销到账、AA 回款）及余额调整；支持一笔支出并发标记待报销/待 AA，以及返还与原消费的一对多/多对多关联分配、部分结算、收支地点与交易渠道标签。
-- **本地自动记账与记忆学习**：支持微信、支付宝、美团、淘宝、抖音、拼多多六平台受限无障碍本地识别，支持商户/关键词分类与账户本地记忆学习、优惠金额采集、悬浮窗快捷入账与小米超级岛 / Android 16 实时通知联动。
+- **本地自动记账与记忆学习**：支持微信、支付宝、美团、淘宝、抖音、拼多多六平台受限无障碍本地识别，支持商户/关键词分类与账户本地记忆学习、优惠金额采集、悬浮窗快捷入账与小米超级岛 / Android 16 实时通知联动；严禁申请 `INTERNET` 与通知监听权限。
 - **预算计划、日历与统计分析**：支持总额/分类预算与月度/自定义周期进度、账单日历与全局搜索筛选；统计页提供月度收支指标、分类支出占比环形图与明细及月度消费趋势。
-- **数据主权与备份导出**：支持本地 ZIP/AES-256-GCM 加密备份与原子恢复（含打开应用每日自动备份轮换）、多 Sheet XLSX 导出与 Count/微信/支付宝表格导入，以及回收站软删除与安全恢复。
+- **数据主权与备份导出**：支持本地 ZIP/AES-256-GCM 加密备份与原子恢复（含打开应用每日自动备份 7 份轮转）、多 Sheet XLSX 导出与 Count/微信/支付宝表格导入，以及回收站软删除与安全恢复。
 
 ## 技术栈
 
@@ -20,15 +20,31 @@
 
 ## 目录结构
 
-- [app/](app/)：Android 应用源码、资源、内置离线矢量图标包、Room Schema（1–10）及数据库显式迁移与预置库
-- [gradle/](gradle/)、[build.gradle.kts](build.gradle.kts)、[settings.gradle.kts](settings.gradle.kts)、[gradle.properties](gradle.properties)、[gradlew](gradlew)：Gradle 构建配置与 Wrapper
-- [tools/](tools/)：`create_seed.py`（SQL/预置库校验与生成）及 `build_icon_pack.py`（离线矢量图标包构建脚本）
+- [app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)：
+  - `core/`：精确金额与运算（`Money`、`ExactBalance`）及地点来源
+  - `data/`：Room 实体/DAO/数据库、业务仓库、记忆学习与全局搜索
+  - `automation/`：六平台无障碍本地解析、超级岛通知与悬浮窗快捷入账
+  - `backup/`：ZIP/AES-256-GCM 备份加密、SAF 轮转与原子恢复
+  - `spreadsheet/`：纯 Kotlin `.xlsx`/CSV 导出与统一表格导入
+  - `ui/`：Compose 页面、`miuix-nav` 路由与 Miuix Glass 组件封装
+- [app/schemas/](app/schemas/) 与 [app/src/main/assets/db/](app/src/main/assets/db/)：Room Schema 1–10、逐版本 SQL 迁移及空预置库
+- [app/src/main/resources/icons/](app/src/main/resources/icons/)：1,542 枚内置离线矢量图标包与上游授权清单
+- [tools/](tools/)：`create_seed.py`（SQL/预置库校验与生成）及 `build_icon_pack.py`（图标包构建脚本）
+- [CHANGELOG.md](CHANGELOG.md)：版本演进与工程优化记录
 
 ## 快速构建
 
 在本地配置 JDK 21、Android SDK（`local.properties` 中设置 `sdk.dir`）后执行：
 
 ```powershell
+# Debug 构建（包名 dev.count.ledger.debug，可与正式版共存）与 Lint
 .\gradlew.bat :app:assembleDebug :app:lintDebug
+
+# Release 正式打包（开启 R8 混淆与资源裁剪）
+.\gradlew.bat :app:assembleRelease
+
+# 校验 Room Schema 与预置库一致性
 python tools/create_seed.py --check
 ```
+
+Release 签名可通过本地 `keystore.properties`（`storeFile` / `storePassword` / `keyAlias` / `keyPassword`，已忽略）或环境变量 `ANDROID_KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` 指定；未配置时自动回退至本地调试签名以便验证打包。

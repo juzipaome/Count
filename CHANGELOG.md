@@ -1,0 +1,57 @@
+# Changelog
+
+本文档记录 **Count 个人记账 Android APP** 的版本演进与工程优化历程。
+
+## [Unreleased] — 工程化与 Release 优化
+
+### 构建与发布
+- 新增 `release` 正式构建配置：开启 R8 代码混淆与资源压缩（`isMinifyEnabled = true`、`isShrinkResources = true`），补充 [proguard-rules.pro](app/proguard-rules.pro) 保护 Room 实体/视图/DAO、`kotlinx.serialization` 导航路由（`CountRoute`）、Miuix 组件及系统入口组件。
+- 支持从本机 `keystore.properties` 或环境变量（`ANDROID_KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`）读取正式签名密钥，未配置时回退至调试签名以便本地验证。
+- `debug` 构建启用 `applicationIdSuffix = ".debug"` 与 `versionNameSuffix = "-debug"`，支持调试包与日常正式包同机共存。
+- 通过 `BuildConfig.BUILD_TIME` 与 `BuildConfig.SOURCE_REVISION` 注入构建时间与 Git 短哈希，并在「设置 → 关于」展示构建信息。
+
+### 代码结构与仓库整理
+- 按职责拆分体积较大的核心源码文件（保持包名与公开接口不变）：
+  - `ExpenseEditor.kt` 拆出 `ReceiptEditor.kt`（返还/报销/AA 表单）与 `RecordingFormComponents.kt`（共享表单底座、分类快捷网格、标签选择器、时间选择器等）。
+  - `LedgerApp.kt` 拆出 `LedgerEditorsAndTrash.kt`（回收站页面、账户与分类编辑页、共享选择组件）。
+  - `BackupManager.kt` 拆出 `SafBackupStorage.kt`（SAF 存储抽象与快照模型）与 `BackupSchemaVerifier.kt`（Schema 规范比对与 SQL 规范化校验）。
+  - `RecognitionRepository.kt` 拆出 `RecognitionIdentityHelpers.kt`（跨平台关联证据与退款/交易身份角色比对）。
+- 整理本地工作区与远端仓库结构：远端仅保留软件主体源码、资源、Schema 与构建工具（扁平化至根目录），精简忽略规则与文档索引。
+
+---
+
+## [0.10.2-schema10] (versionCode 42) — U9 Miuix 导航与组件展开动效
+
+- **导航容器迁移**：接入 `top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc04` 与 `kotlin.plugin.serialization`，使用类型化 `@Serializable CountRoute : NavKey`、`rememberNavBackStack` 与 `NavDisplay`（含 `NavDisplayEffects` 圆角与预测性返回），JVM 目标升级至 21。
+- **组件展开动效**：为首页记账、预算概览、收支日历、待处理入口、全应用账单行、账户列表行及统计卡片/分类排行接入 `NavTransitions.Expansion` 与 `Modifier.navTransitionSource(...)`。
+- **细节修复**：修复全账单搜索金额匹配（`TransactionSearch`）与抖音历史退款详情识别。
+
+## [0.10.1-schema10] (versionCode 41) — U1–U8 UI 视觉层级优化
+
+- **Miuix `0.9.5-rc04` 升级与规范对齐**：统一 `12dp` 页面外边距与 `8dp` 顶栏按钮间距，顶栏开启 `progressiveBlur = true` 原生渐进模糊，底栏使用 `GlassNavigationBar`。
+- **设置与主题体系**：设置页迁移为右上角齿轮入口并采用 `miuix-preference`（`ArrowPreference` / `SwitchPreference` / `GlassDropdownPreference`）；接入 6 种浅/深色及动态取色（Monet）模式。
+- **交互与表单重排**：删除/停用改为 Snackbar 撤销；重排记账页、账单详情页与账单日历（支持左右滑切月与农历预加载）。
+
+## [0.10.0-schema10] (versionCode 40) — P9.1 / P9.2 / P9.4（Schema 10）
+
+- **Schema 10 显式迁移**：新增 `classification_rule` 与 `category_account_preference`，保留 Schema ≤ 9 备份旧版 AAD 与升级兼容。
+- **本地记忆学习库（P9.1）**：自动记账确认与编辑时增量学习商户/关键词分类、备注与小类常用资产账户，支持手动锁定（`MANUAL`）与分页面增删改查。
+- **轻量化交易渠道标签（P9.2）**：自动记账入账按识别来源与跨平台合并自动绑定标准渠道标签（微信、支付宝、美团、淘宝、抖音、拼多多），表单内提供轻量化多选标签。
+- **优惠金额采集（P9.4）**：多平台解析器提取立减/优惠金额写入 `discount_minor`，记账/编辑页「更多信息」支持手动补充优惠金额。
+
+## [0.9.0-schema9] (versionCode 39) — P8 & P9.3 数据主权与搜索
+
+- **本地加密备份与安全恢复（P8.1）**：Schema 9 新增 `backup_metadata`、`transaction_tag` 与定位字段；支持 ZIP / 分块 AES-256-GCM 备份、Android Keystore 托管自动备份 7 份轮转、隔离校验与事务原子切换恢复。
+- **XLSX 导出与统一表格导入（P8.2）**：零依赖纯 Kotlin 编解码多 Sheet `.xlsx` 导出，支持 Count 标准模板、微信与支付宝账单统一预检导入与双向强去重。
+- **收支账单地点（P8.3a）**：支持单次系统定位、历史 10 个地点快选、手动填写与清除。
+- **离线矢量图标与分栏分类器（P8.3b）**：内置 1,542 枚透明单色矢量图标（`ph:*` 与剥离白底的 `brand:*`），落地左右分栏两级分类选择器与全量图标选择器，修复首页预算计划自然日进度竖线。
+- **全局搜索与组合筛选（P9.3）**：支持关键词（含金额、商户、分类、商品、地点、标签）、时间范围、交易类型、账户、分类、金额区间及标签组合筛选。
+
+## [0.8.0-schema8] (versionCode 38) — P6 / P7 本地自动记账与实时通知
+
+- **六平台无障碍识别（P6）**：Schema 8 新增 `recognition_task` 与 `recognition_identity`，支持微信、支付宝、美团、淘宝、抖音、拼多多受限白名单页面采集与本地解析，不申请 `INTERNET` 与通知监听权限。
+- **实时通知与悬浮窗（P7）**：支持小米超级岛 / Android 16 Live Update 实时通知、悬浮窗底部快捷入账、45 秒跨平台证据合并与 20 秒短窗防重。
+
+## [0.1.0–0.7.0] (Schema 1–7) — 账务内核与基础体验
+
+- **P1–P5**：Room Schema 1–7 显式迁移、人民币整数分 `Exact` 防溢出运算、期初前补录方案 A、历史纠错方案 B、软删除回收站与按来源容量恢复预检、一对多/多对多退款/返利/报销/AA 关联分配、总预算与分类预算、月度统计与分类占比环形图、首页概览与「不计入收支 / 不计入预算」独立开关。
