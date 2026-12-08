@@ -3,6 +3,7 @@ package dev.count.ledger.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,30 +15,43 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import dev.count.ledger.core.Money
 import dev.count.ledger.data.CalendarDaySortOrder
 import dev.count.ledger.data.CalendarDisplayMode
@@ -68,11 +82,39 @@ import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private val calendarEntryDateFormatter = DateTimeFormatter.ofPattern("MM-dd E", Locale.SIMPLIFIED_CHINESE)
 private val weekdayLabels = listOf("日", "一", "二", "三", "四", "五", "六")
+private val calendarProbeFourWeekMonth: YearMonth = YearMonth.of(2026, 2)
+private val calendarProbeFiveWeekMonth: YearMonth = YearMonth.of(2026, 3)
+
+internal fun calendarWeekCount(month: YearMonth): Int {
+    val firstDayOfMonth = month.atDay(1)
+    // Sunday = 0, Monday = 1 ... Saturday = 6
+    val leadingBlanks = firstDayOfMonth.dayOfWeek.value % 7
+    val totalCells = leadingBlanks + month.lengthOfMonth()
+    return (totalCells + 6) / 7
+}
+
+internal fun interpolateCalendarPageHeightPx(
+    currentPage: Int,
+    currentPageOffsetFraction: Float,
+    totalPages: Int,
+    heightForPage: (Int) -> Int,
+): Int {
+    if (totalPages <= 0) return 0
+    val maxPage = totalPages - 1
+    val exactPage = (currentPage + currentPageOffsetFraction).coerceIn(0f, maxPage.toFloat())
+    val leftPage = floor(exactPage).toInt().coerceIn(0, maxPage)
+    val rightPage = ceil(exactPage).toInt().coerceIn(0, maxPage)
+    val fraction = (exactPage - leftPage).coerceIn(0f, 1f)
+    val leftHeight = heightForPage(leftPage)
+    val rightHeight = heightForPage(rightPage)
+    return (leftHeight + (rightHeight - leftHeight) * fraction).roundToInt()
+}
 
 @Composable
 internal fun HomeCalendarEntryCard(
@@ -240,54 +282,128 @@ internal fun CalendarScreen(
                         initialPage = monthToPage(month),
                         pageCount = { totalCalendarPages },
                     )
+                    val isPagerDragged by pagerState.interactionSource.collectIsDraggedAsState()
                     val currentMonthState by rememberUpdatedState(month)
+                    var lastSyncedPage by remember { mutableIntStateOf(monthToPage(month)) }
+                    var activeNavId by remember { mutableIntStateOf(0) }
+                    var isAnimatingProgrammatically by remember { mutableStateOf(false) }
                     LaunchedEffect(month) {
                         val targetPage = monthToPage(month)
-                        if (pagerState.currentPage != targetPage && !pagerState.isScrollInProgress) {
-                            pagerState.animateScrollToPage(targetPage)
+                        val fromPagerSync = targetPage == lastSyncedPage && pagerState.currentPage == targetPage
+                        if (!isPagerDragged && !fromPagerSync &&
+                            (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f)
+                        ) {
+                            lastSyncedPage = targetPage
+                            val navId = ++activeNavId
+                            isAnimatingProgrammatically = true
+                            try {
+                                pagerState.animateScrollToPage(
+                                    page = targetPage,
+                                    animationSpec = PagerNavigationSpringSpec,
+                                )
+                            } finally {
+                                if (activeNavId == navId) {
+                                    isAnimatingProgrammatically = false
+                                }
+                            }
                         }
                     }
                     LaunchedEffect(pagerState) {
-                        snapshotFlow { pagerState.currentPage }.collect { page ->
+                        snapshotFlow {
+                            pagerState.currentPage to isAnimatingProgrammatically
+                        }.collect { (page, programmatic) ->
+                            if (programmatic) return@collect
                             val pageMonth = pageToMonth(page)
                             if (pageMonth != currentMonthState) {
+                                lastSyncedPage = page
                                 onMonthChange(pageMonth)
                             }
                         }
                     }
-                    val liveMonth = pageToMonth(pagerState.currentPage)
-                    MonthSwitcherBar(month = liveMonth, onMonth = onMonthChange)
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondViewportPageCount = 1,
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.fillMaxWidth().testTag("日历月份分页"),
-                    ) { page ->
-                        val pageMonth = pageToMonth(page)
-                        val cachedSnapshot = snapshotsByMonth[pageMonth]
-                        val pageSnapshot = cachedSnapshot ?: CalendarMonthSnapshot(month = pageMonth)
-                        val isPageLoaded = cachedSnapshot != null
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CalendarMonthlySummaryStrip(
-                                snapshot = pageSnapshot,
-                                incomeColor = incomeColor,
-                                expenseColor = expenseColor,
-                            )
-                            HorizontalDivider()
-                            CalendarMonthGrid(
-                                month = pageMonth,
-                                selectedDate = selectedDate,
-                                today = today,
-                                daySummaries = pageSnapshot.daySummaries,
-                                isLoaded = isPageLoaded,
-                                displayMode = displayMode,
-                                incomeColor = incomeColor,
-                                expenseColor = expenseColor,
-                                onSelectDate = onSelectDate,
-                            )
+                    MonthSwitcherBar(month = month, onMonth = onMonthChange)
+                    SubcomposeLayout(modifier = Modifier.fillMaxWidth()) { constraints ->
+                        val probeConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+                        fun measureProbeHeight(slotId: String, probeMonth: YearMonth): Int =
+                            subcompose(slotId) {
+                                CalendarMonthPageContent(
+                                    month = probeMonth,
+                                    selectedDate = LocalDate.MIN,
+                                    today = LocalDate.MIN,
+                                    snapshot = CalendarMonthSnapshot(month = probeMonth),
+                                    isLoaded = true,
+                                    displayMode = displayMode,
+                                    incomeColor = incomeColor,
+                                    expenseColor = expenseColor,
+                                    onSelectDate = {},
+                                    forProbe = true,
+                                )
+                            }.first().measure(probeConstraints).height
+
+                        val probe4HeightPx = measureProbeHeight("probe-4-weeks", calendarProbeFourWeekMonth)
+                        val probe5HeightPx = measureProbeHeight("probe-5-weeks", calendarProbeFiveWeekMonth)
+                        val rowStepPx = (probe5HeightPx - probe4HeightPx).coerceAtLeast(0)
+
+                        val pagerPlaceables = subcompose("pager") {
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondViewportPageCount = 1,
+                                verticalAlignment = Alignment.Top,
+                                flingBehavior = PagerDefaults.flingBehavior(
+                                    state = pagerState,
+                                    snapAnimationSpec = PagerNavigationSpringSpec,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clipToBounds()
+                                    .layout { measurable, pagerConstraints ->
+                                        val targetHeightPx = interpolateCalendarPageHeightPx(
+                                            currentPage = pagerState.currentPage,
+                                            currentPageOffsetFraction = pagerState.currentPageOffsetFraction,
+                                            totalPages = totalCalendarPages,
+                                        ) { page ->
+                                            val weeks = calendarWeekCount(pageToMonth(page))
+                                            probe4HeightPx + (weeks - 4) * rowStepPx
+                                        }.coerceIn(pagerConstraints.minHeight, pagerConstraints.maxHeight)
+                                        val placeable = measurable.measure(
+                                            pagerConstraints.copy(
+                                                minHeight = targetHeightPx,
+                                                maxHeight = targetHeightPx,
+                                            ),
+                                        )
+                                        layout(placeable.width, targetHeightPx) {
+                                            placeable.placeRelative(0, 0)
+                                        }
+                                    }
+                                    .testTag("日历月份分页"),
+                            ) { page ->
+                                val pageMonth = pageToMonth(page)
+                                val cachedSnapshot = snapshotsByMonth[pageMonth]
+                                val pageSnapshot = cachedSnapshot ?: CalendarMonthSnapshot(month = pageMonth)
+                                val isPageLoaded = cachedSnapshot != null
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .wrapContentHeight(align = Alignment.Top, unbounded = true),
+                                ) {
+                                    CalendarMonthPageContent(
+                                        month = pageMonth,
+                                        selectedDate = selectedDate,
+                                        today = today,
+                                        snapshot = pageSnapshot,
+                                        isLoaded = isPageLoaded,
+                                        displayMode = displayMode,
+                                        incomeColor = incomeColor,
+                                        expenseColor = expenseColor,
+                                        onSelectDate = onSelectDate,
+                                    )
+                                }
+                            }
+                        }.map { it.measure(constraints) }
+
+                        val width = pagerPlaceables.maxOfOrNull { it.width } ?: constraints.minWidth
+                        val height = pagerPlaceables.maxOfOrNull { it.height } ?: probe4HeightPx
+                        layout(width, height) {
+                            pagerPlaceables.forEach { it.placeRelative(0, 0) }
                         }
                     }
                 }
@@ -443,17 +559,59 @@ internal fun CalendarScreen(
 }
 
 @Composable
+private fun CalendarMonthPageContent(
+    month: YearMonth,
+    selectedDate: LocalDate,
+    today: LocalDate,
+    snapshot: CalendarMonthSnapshot,
+    isLoaded: Boolean,
+    displayMode: CalendarDisplayMode,
+    incomeColor: Color,
+    expenseColor: Color,
+    onSelectDate: (LocalDate) -> Unit,
+    forProbe: Boolean = false,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (forProbe) Modifier.clearAndSetSemantics {} else Modifier),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        CalendarMonthlySummaryStrip(
+            snapshot = snapshot,
+            incomeColor = incomeColor,
+            expenseColor = expenseColor,
+            forProbe = forProbe,
+        )
+        HorizontalDivider()
+        CalendarMonthGrid(
+            month = month,
+            selectedDate = selectedDate,
+            today = today,
+            daySummaries = snapshot.daySummaries,
+            isLoaded = isLoaded,
+            displayMode = displayMode,
+            incomeColor = incomeColor,
+            expenseColor = expenseColor,
+            onSelectDate = onSelectDate,
+            forProbe = forProbe,
+        )
+    }
+}
+
+@Composable
 private fun CalendarMonthlySummaryStrip(
     snapshot: CalendarMonthSnapshot,
     incomeColor: Color,
     expenseColor: Color,
+    forProbe: Boolean = false,
 ) {
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val surplus = snapshot.surplusMinor
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("日历月度汇总"),
+            .then(if (forProbe) Modifier else Modifier.testTag("日历月度汇总")),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -522,13 +680,13 @@ private fun CalendarMonthGrid(
     incomeColor: Color,
     expenseColor: Color,
     onSelectDate: (LocalDate) -> Unit,
+    forProbe: Boolean = false,
 ) {
     val firstDayOfMonth = month.atDay(1)
     // Sunday = 0, Monday = 1 ... Saturday = 6
     val leadingBlanks = firstDayOfMonth.dayOfWeek.value % 7
     val daysInMonth = month.lengthOfMonth()
-    val totalCells = leadingBlanks + daysInMonth
-    val weekCount = (totalCells + 6) / 7
+    val weekCount = calendarWeekCount(month)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -566,6 +724,7 @@ private fun CalendarMonthGrid(
                             expenseColor = expenseColor,
                             onClick = { onSelectDate(date) },
                             modifier = Modifier.weight(1f),
+                            forProbe = forProbe,
                         )
                     }
                 }
@@ -580,12 +739,13 @@ private fun CalendarDayCell(
     isSelected: Boolean,
     isToday: Boolean,
     summary: DailyLedgerSummary?,
-    isLoaded: Boolean = true,
+    isLoaded: Boolean,
     displayMode: CalendarDisplayMode,
     incomeColor: Color,
     expenseColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    forProbe: Boolean = false,
 ) {
     val shape = RoundedCornerShape(10.dp)
     val primary = MiuixTheme.colorScheme.primary
@@ -607,13 +767,20 @@ private fun CalendarDayCell(
             .clip(shape)
             .background(containerColor)
             .then(borderModifier)
-            .clickable(onClick = onClick)
-            .semantics {
-                role = Role.Button
-                selected = isSelected
-            }
-            .padding(horizontal = 2.dp, vertical = 5.dp)
-            .testTag("日历格子-$date"),
+            .then(
+                if (forProbe) {
+                    Modifier
+                } else {
+                    Modifier
+                        .clickable(onClick = onClick)
+                        .semantics {
+                            role = Role.Button
+                            selected = isSelected
+                        }
+                        .testTag("日历格子-$date")
+                },
+            )
+            .padding(horizontal = 2.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

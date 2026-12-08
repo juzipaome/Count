@@ -3,6 +3,8 @@ package dev.count.ledger.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.group
@@ -18,6 +20,7 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 internal data class BadgeIconPath(
     val data: String,
     val evenOdd: Boolean = false,
+    val strokeWidth: Float? = null,
 )
 
 internal data class BadgeIconSpec(
@@ -244,12 +247,24 @@ internal object BadgeIcons {
         val addPaths: androidx.compose.ui.graphics.vector.ImageVector.Builder.() -> Unit = {
             spec.paths.forEach { pathSpec ->
                 val nodes = PathParser().parsePathString(pathSpec.data).toNodes()
-                builder.addPath(
-                    pathData = nodes,
-                    pathFillType = if (pathSpec.evenOdd) PathFillType.EvenOdd else PathFillType.NonZero,
-                    fill = SolidColor(Color.Black),
-                    fillAlpha = 1f,
-                )
+                if (pathSpec.strokeWidth != null) {
+                    builder.addPath(
+                        pathData = nodes,
+                        fill = null,
+                        stroke = SolidColor(Color.Black),
+                        strokeAlpha = 1f,
+                        strokeLineWidth = pathSpec.strokeWidth,
+                        strokeLineCap = StrokeCap.Round,
+                        strokeLineJoin = StrokeJoin.Round,
+                    )
+                } else {
+                    builder.addPath(
+                        pathData = nodes,
+                        pathFillType = if (pathSpec.evenOdd) PathFillType.EvenOdd else PathFillType.NonZero,
+                        fill = SolidColor(Color.Black),
+                        fillAlpha = 1f,
+                    )
+                }
             }
         }
         if (spec.tx != 0f || spec.ty != 0f) {
@@ -282,8 +297,17 @@ internal object BadgeIcons {
                 val darkArgb = parseArgbOrNull(cols[8])
                 val paths = cols[9].split('|').mapNotNull { token ->
                     if (token.isBlank()) return@mapNotNull null
-                    if (token.startsWith("E:")) BadgeIconPath(token.substring(2), evenOdd = true)
-                    else BadgeIconPath(token, evenOdd = false)
+                    when {
+                        token.startsWith("E:") -> BadgeIconPath(token.substring(2), evenOdd = true)
+                        token.startsWith("S:") -> {
+                            val rest = token.substring(2)
+                            val colonIdx = rest.indexOf(':')
+                            require(colonIdx > 0) { "Malformed stroke path token in $key" }
+                            val strokeWidth = rest.substring(0, colonIdx).toFloat()
+                            BadgeIconPath(rest.substring(colonIdx + 1), strokeWidth = strokeWidth)
+                        }
+                        else -> BadgeIconPath(token, evenOdd = false)
+                    }
                 }
                 loaded.add(BadgeIconSpec(key, label, group, keywords, viewport, tx, ty, lightArgb, darkArgb, paths))
             }

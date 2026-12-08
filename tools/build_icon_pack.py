@@ -27,9 +27,9 @@ PHOSPHOR_VERSION = "2.1.1"
 PHOSPHOR_TARBALL_URL = f"https://registry.npmjs.org/@phosphor-icons/core/-/core-{PHOSPHOR_VERSION}.tgz"
 PHOSPHOR_SHA256 = "313332be6190b724da24107addd781799b48bf76b13963f24501112ffe1baadd"
 
-SIMPLE_ICONS_VERSION = "14.15.0"
+SIMPLE_ICONS_VERSION = "16.40.0"
 SIMPLE_ICONS_TARBALL_URL = f"https://registry.npmjs.org/simple-icons/-/simple-icons-{SIMPLE_ICONS_VERSION}.tgz"
-SIMPLE_ICONS_SHA256 = "3a9f15fa9c30e181ec567b24d58bf84077d2578fc3fb2980f1edf558b68b9d41"
+SIMPLE_ICONS_SHA256 = "c7293ec016844f821821714be22baf8e081a70f90fb39dab03913dd7850ee2b6"
 
 REMIX_VERSION = "4.6.0"
 REMIX_TARBALL_URL = f"https://registry.npmjs.org/remixicon/-/remixicon-{REMIX_VERSION}.tgz"
@@ -38,6 +38,10 @@ REMIX_SHA256 = "dfbfcaadee403404d541d96d5e041f99197dce462e563a48c110e0877d9c3a53
 ICONGO_COMMIT = "ce3e27ba4cd5619c8b4491a2c95b7a6f9886e9e2"
 ICONGO_TARBALL_URL = f"https://codeload.github.com/icongo/bank-logos/tar.gz/{ICONGO_COMMIT}"
 ICONGO_SHA256 = "5ccdd41952f0b744742b0417f4e19ca66fbe121b811c4e04da95cdfbd2504bae"
+
+LAWNICONS_COMMIT = "cab0268330f5d6dfb8b91906cdf71a36cbd37da5"
+LAWNICONS_TARBALL_URL = f"https://codeload.github.com/LawnchairLauncher/lawnicons/tar.gz/{LAWNICONS_COMMIT}"
+LAWNICONS_SHA256 = "1a3053c9e6fbf9e946d14ba967b3b2af746b3c15373f4c6bdbab0b3a373aa2e4"
 
 USER_AGENT = "CountIconPackBuilder/1.0"
 
@@ -267,14 +271,72 @@ def _clean_field(text: str) -> str:
     return re.sub(r"\s+", " ", text).replace("\t", " ").replace("|", " ").strip()
 
 
+def _primitive_to_path(tag: str, attrib: dict[str, str]) -> str:
+    if tag == "path":
+        return _clean_field(attrib.get("d") or "")
+    if tag == "circle":
+        cx = float(attrib.get("cx") or 0)
+        cy = float(attrib.get("cy") or 0)
+        r = float(attrib.get("r") or 0)
+        if r <= 0:
+            return ""
+        return (
+            f"M {_format_num(cx - r)} {_format_num(cy)} "
+            f"a {_format_num(r)} {_format_num(r)} 0 1 0 {_format_num(2 * r)} 0 "
+            f"a {_format_num(r)} {_format_num(r)} 0 1 0 {_format_num(-2 * r)} 0 Z"
+        )
+    if tag == "ellipse":
+        cx = float(attrib.get("cx") or 0)
+        cy = float(attrib.get("cy") or 0)
+        rx = float(attrib.get("rx") or 0)
+        ry = float(attrib.get("ry") or 0)
+        if rx <= 0 or ry <= 0:
+            return ""
+        return (
+            f"M {_format_num(cx - rx)} {_format_num(cy)} "
+            f"a {_format_num(rx)} {_format_num(ry)} 0 1 0 {_format_num(2 * rx)} 0 "
+            f"a {_format_num(rx)} {_format_num(ry)} 0 1 0 {_format_num(-2 * rx)} 0 Z"
+        )
+    if tag == "rect":
+        x = float(attrib.get("x") or 0)
+        y = float(attrib.get("y") or 0)
+        w = float(attrib.get("width") or 0)
+        h = float(attrib.get("height") or 0)
+        rx = min(float(attrib.get("rx") or attrib.get("ry") or 0), w / 2)
+        ry = min(float(attrib.get("ry") or attrib.get("rx") or 0), h / 2)
+        if w <= 0 or h <= 0:
+            return ""
+        if rx <= 0 and ry <= 0:
+            return f"M {_format_num(x)} {_format_num(y)} h {_format_num(w)} v {_format_num(h)} h {_format_num(-w)} Z"
+        return (
+            f"M {_format_num(x + rx)} {_format_num(y)} "
+            f"H {_format_num(x + w - rx)} "
+            f"A {_format_num(rx)} {_format_num(ry)} 0 0 1 {_format_num(x + w)} {_format_num(y + ry)} "
+            f"V {_format_num(y + h - ry)} "
+            f"A {_format_num(rx)} {_format_num(ry)} 0 0 1 {_format_num(x + w - rx)} {_format_num(y + h)} "
+            f"H {_format_num(x + rx)} "
+            f"A {_format_num(rx)} {_format_num(ry)} 0 0 1 {_format_num(x)} {_format_num(y + h - ry)} "
+            f"V {_format_num(y + ry)} "
+            f"A {_format_num(rx)} {_format_num(ry)} 0 0 1 {_format_num(x + rx)} {_format_num(y)} Z"
+        )
+    return ""
+
+
 def _extract_svg_paths(
     svg_bytes: bytes,
     *,
     drop_white: bool = True,
+    stroke_mode: bool = False,
 ) -> tuple[float, float, float, list[str]]:
-    """Extract (viewport, tx, ty, ['E:<d>' | '<d>', ...]) from a pure-<path> monochrome SVG."""
+    """Extract (viewport, tx, ty, ['E:<d>' | 'S:<w>:<d>' | '<d>', ...]) from a monochrome SVG."""
     root = ET.fromstring(svg_bytes)
-    vb = (root.attrib.get("viewBox") or "0 0 24 24").split()
+    raw_vb = root.attrib.get("viewBox")
+    if raw_vb:
+        vb = raw_vb.split()
+    elif root.attrib.get("width") and root.attrib.get("height"):
+        vb = ["0", "0", root.attrib["width"].removesuffix("px"), root.attrib["height"].removesuffix("px")]
+    else:
+        vb = ["0", "0", "24", "24"]
     if len(vb) != 4:
         raise ValueError(f"Unsupported viewBox: {root.attrib.get('viewBox')!r}")
     vw = float(vb[2])
@@ -282,12 +344,13 @@ def _extract_svg_paths(
     if abs(vw - vh) > 0.01:
         raise ValueError(f"Non-square viewBox unsupported: {vb}")
 
-    extracted: list[tuple[bool, str, tuple[float, float]]] = []
+    extracted: list[tuple[bool, float | None, str, tuple[float, float]]] = []
 
-    def walk(el: ET.Element, fill_rule: str, fill_color: str, tx: float, ty: float) -> None:
+    def walk(el: ET.Element, fill_rule: str, fill_color: str, stroke_width: str, tx: float, ty: float) -> None:
         tag = el.tag.split("}")[-1]
         cur_fr = (el.attrib.get("fill-rule") or fill_rule).lower()
         cur_fill = (el.attrib.get("fill") or fill_color).strip()
+        cur_sw = (el.attrib.get("stroke-width") or stroke_width).strip()
         tf = el.attrib.get("transform") or ""
         ntx, nty = tx, ty
         if tf:
@@ -296,26 +359,48 @@ def _extract_svg_paths(
                 raise ValueError(f"Unsupported SVG transform: {tf!r}")
             ntx += float(mt.group(1))
             nty += float(mt.group(2))
-        if tag == "path":
-            d = _clean_field(el.attrib.get("d") or "")
+        if tag in ("path", "circle", "ellipse", "rect"):
+            d = _primitive_to_path(tag, el.attrib)
             if d:
-                is_white = drop_white and cur_fill.lower() in ("#fff", "#ffffff", "white")
-                is_none_only = cur_fill.lower() == "none" and not (el.attrib.get("stroke") or "")
-                if not is_white and not is_none_only:
-                    extracted.append((cur_fr == "evenodd", d, (ntx, nty)))
+                if stroke_mode:
+                    sw_val = float(cur_sw) if cur_sw else 12.0
+                    extracted.append((False, sw_val, d, (ntx, nty)))
+                else:
+                    is_white = drop_white and cur_fill.lower() in ("#fff", "#ffffff", "white")
+                    is_none_only = cur_fill.lower() == "none" and not (el.attrib.get("stroke") or "")
+                    if not is_white and not is_none_only:
+                        extracted.append((cur_fr == "evenodd", None, d, (ntx, nty)))
         for ch in el:
-            walk(ch, cur_fr, cur_fill, ntx, nty)
+            walk(ch, cur_fr, cur_fill, cur_sw, ntx, nty)
 
-    walk(root, "", "", 0.0, 0.0)
+    walk(root, "", "", "", 0.0, 0.0)
     if not extracted:
         raise ValueError("SVG contained 0 usable paths")
 
-    offsets = {pos for _, _, pos in extracted}
+    offsets = {pos for _, _, _, pos in extracted}
     if len(offsets) != 1:
         raise ValueError(f"Mixed child translate offsets in single icon: {offsets}")
     tx, ty = next(iter(offsets))
-    path_tokens = [f"{'E:' if eo else ''}{d}" for eo, d, _ in extracted]
+    path_tokens = list(dict.fromkeys(
+        f"S:{_format_num(sw)}:{d}" if sw is not None else (f"E:{d}" if eo else d)
+        for eo, sw, d, _ in extracted
+    ))
     return vw, tx, ty, path_tokens
+
+
+def _extract_bank_svg_paths(filename: str, svg_bytes: bytes) -> tuple[float, float, float, list[str]]:
+    """Extract monochrome paths for a bank logo, preserving inner white cutouts or dropping solid backdrops."""
+    if filename == "bosc-rect.svg":
+        # Path 0 is the outer white tile; Path 1 is the blue frame; Path 2 is the inner white "上" cutout.
+        raw_vw, tx, ty, all_paths = _extract_svg_paths(svg_bytes, drop_white=False)
+        if len(all_paths) == 3:
+            return raw_vw, tx, ty, [f"E:{all_paths[1]} {all_paths[2]}"]
+    if filename == "nbcb-rect.svg":
+        # Path 0 is the solid orange backdrop circle; Paths 1-2 are the twin petals (Path 3 is overlap highlight).
+        raw_vw, tx, ty, paths = _extract_svg_paths(svg_bytes, drop_white=True)
+        if len(paths) >= 3:
+            return raw_vw, tx, ty, paths[1:3]
+    return _extract_svg_paths(svg_bytes, drop_white=True)
 
 
 def _normalize_hex_argb(rgb_hex: str) -> str:
@@ -369,9 +454,15 @@ def build_pack() -> tuple[int, int]:
     tf_ri = tarfile.open(fileobj=io.BytesIO(ri_tar_bytes), mode="r:gz")
     ri_license = tf_ri.extractfile("package/License").read().decode("utf-8").strip()
 
+    print(f"Downloading Lawnicons@{LAWNICONS_COMMIT[:12]} (Apache-2.0)...")
+    lawn_tar_bytes = _fetch_verified_archive(LAWNICONS_TARBALL_URL, LAWNICONS_SHA256)
+    tf_lawn = tarfile.open(fileobj=io.BytesIO(lawn_tar_bytes), mode="r:gz")
+    lawn_prefix = f"lawnicons-{LAWNICONS_COMMIT}"
+    lawn_license = tf_lawn.extractfile(f"{lawn_prefix}/LICENSE").read().decode("utf-8").strip()
+
     rows: list[str] = []
 
-    # 1. Chinese Bank & Payment Brand icons (`brand:*`).
+    # 1. Chinese & Common Bank Brand icons (`brand:*`).
     bank_specs = [
         ("brand:icbc", "工商银行", "icbc-rect.svg", "#D9222A", "#FF6B6B", "icbc 工商 工行 储蓄卡 银行卡"),
         ("brand:ccb", "建设银行", "ccb-rect.svg", "#1565C0", "#5CA4FF", "ccb 建设 建行 储蓄卡 银行卡"),
@@ -383,15 +474,36 @@ def build_pack() -> tuple[int, int]:
         ("brand:cib", "兴业银行", "cib-rect.svg", "#174489", "#5CA4FF", "cib 兴业 储蓄卡 银行卡"),
         ("brand:ceb", "光大银行", "cebbank-rect.svg", "#6A1B9A", "#C084FC", "ceb 光大 储蓄卡 银行卡"),
         ("brand:pab", "平安银行", "pingan-rect.svg", "#E85D04", "#FF8C42", "pab 平安 储蓄卡 银行卡"),
-        ("brand:spdb", "浦发银行", "spdb-rect.svg", "#1D398F", "#6FA8FF", "spdb 浦发 浦东发展 银行卡"),
-        ("brand:citic", "中信银行", "citicbank-rect.svg", "#C5222A", "#FF6B6B", "citic 中信 银行卡"),
-        ("brand:cmbc", "民生银行", "cmbc-rect.svg", "#00897B", "#38D9A9", "cmbc 民生 银行卡"),
-        ("brand:gdb", "广发银行", "cgbchina-rect.svg", "#C62828", "#FF6B6B", "gdb cgb 广发 银行卡"),
-        ("brand:hxb", "华夏银行", "hxb-rect.svg", "#D9222A", "#FF6B6B", "hxb 华夏 银行卡"),
+        ("brand:spdb", "浦发银行", "spdb-rect.svg", "#1D398F", "#6FA8FF", "spdb 浦发 浦东发展 储蓄卡 银行卡"),
+        ("brand:citic", "中信银行", "citicbank-rect.svg", "#C5222A", "#FF6B6B", "citic 中信 储蓄卡 银行卡"),
+        ("brand:cmbc", "民生银行", "cmbc-rect.svg", "#00897B", "#38D9A9", "cmbc 民生 储蓄卡 银行卡"),
+        ("brand:gdb", "广发银行", "cgbchina-rect.svg", "#C62828", "#FF6B6B", "gdb cgb 广发 储蓄卡 银行卡"),
+        ("brand:hxb", "华夏银行", "hxb-rect.svg", "#D9222A", "#FF6B6B", "hxb 华夏 储蓄卡 银行卡"),
+        ("brand:czb", "浙商银行", "czbank-rect.svg", "#B91C1C", "#F87171", "czb 浙商 储蓄卡 银行卡"),
+        ("brand:cbhb", "渤海银行", "cbhb-rect.svg", "#1D4ED8", "#60A5FA", "cbhb 渤海 储蓄卡 银行卡"),
+        ("brand:hfb", "恒丰银行", "hfbank-rect.svg", "#B45309", "#FBBF24", "hfb 恒丰 储蓄卡 银行卡"),
+        ("brand:bob", "北京银行", "bankofbeijing-rect.svg", "#C8102E", "#FF6B7B", "bob 北京 北京银行 储蓄卡 银行卡"),
+        ("brand:bos", "上海银行", "bosc-rect.svg", "#1D4ED8", "#60A5FA", "bos 上海 上海银行 储蓄卡 银行卡"),
+        ("brand:jsb", "江苏银行", "jsbchina-rect.svg", "#0284C7", "#38BDF8", "jsb 江苏 江苏银行 储蓄卡 银行卡"),
+        ("brand:nbcb", "宁波银行", "nbcb-rect.svg", "#D97706", "#FBBF24", "nbcb 宁波 宁波银行 储蓄卡 银行卡"),
+        ("brand:njcb", "南京银行", "njcb-rect.svg", "#C8102E", "#FF6B7B", "njcb 南京 南京银行 储蓄卡 银行卡"),
+        ("brand:hzb", "杭州银行", "hzbank-rect.svg", "#0284C7", "#38BDF8", "hzb 杭州 杭州银行 储蓄卡 银行卡"),
+        ("brand:bocd", "成都银行", "bocd-rect.svg", "#B45309", "#FBBF24", "bocd 成都 成都银行 储蓄卡 银行卡"),
+        ("brand:gzcb", "广州银行", "gzcb-rect.svg", "#C8102E", "#FF6B7B", "gzcb 广州 广州银行 储蓄卡 银行卡"),
+        ("brand:cscb", "长沙银行", "cscb-rect.svg", "#DC2626", "#F87171", "cscb 长沙 长沙银行 储蓄卡 银行卡"),
+        ("brand:hsbank", "徽商银行", "hsbank-rect.svg", "#C8102E", "#FF6B7B", "hsbank 徽商 徽商银行 储蓄卡 银行卡"),
+        ("brand:bjrcb", "北京农商银行", "bjrcb-rect.svg", "#C8102E", "#FF6B7B", "bjrcb 北京农商 农商行 储蓄卡 银行卡"),
+        ("brand:srcb", "上海农商银行", "srcb-rect.svg", "#1D4ED8", "#60A5FA", "srcb 上海农商 农商行 储蓄卡 银行卡"),
+        ("brand:cqrcb", "重庆农商银行", "cqrcb-rect.svg", "#15803D", "#4ADE80", "cqrcb 重庆农商 农商行 储蓄卡 银行卡"),
+        ("brand:hsbc", "汇丰银行", "hsbc-rect.svg", "#DB0011", "#FF6B6B", "hsbc 汇丰 储蓄卡 银行卡"),
+        ("brand:sc", "渣打银行", "sc-rect.svg", "#0473EA", "#60A5FA", "sc 渣打 储蓄卡 银行卡"),
+        ("brand:hangseng", "恒生银行", "hangseng-rect.svg", "#006341", "#34D399", "hangseng 恒生 储蓄卡 银行卡"),
+        ("brand:citibank", "花旗银行", "citibank-rect.svg", "#003B70", "#60A5FA", "citibank 花旗 储蓄卡 银行卡"),
+        ("brand:dbs", "星展银行", "dbs-rect.svg", "#DC2626", "#F87171", "dbs 星展 储蓄卡 银行卡"),
     ]
     for key, label, filename, light_hex, dark_hex, kws in bank_specs:
         svg_bytes = tf_bank.extractfile(f"{bank_prefix}/logos/{filename}").read()
-        vw, tx, ty, paths = _extract_svg_paths(svg_bytes, drop_white=True)
+        vw, tx, ty, paths = _extract_bank_svg_paths(filename, svg_bytes)
         rows.append("\t".join([
             key, label, "银行与支付", _clean_field(kws),
             _format_num(vw), _format_num(tx), _format_num(ty),
@@ -400,17 +512,37 @@ def build_pack() -> tuple[int, int]:
         ]))
 
     external_payment_brands = [
-        ("brand:wechat", "微信钱包", tf_si, "package/icons/wechat.svg", "#07C160", "#39D98A", "wechat weixin wechatpay 微信 微信钱包 微信支付"),
-        ("brand:alipay", "支付宝", tf_si, "package/icons/alipay.svg", "#1677FF", "#5CA4FF", "alipay zhifubao 支付宝"),
-        ("brand:meituan", "美团钱包", tf_si, "package/icons/meituan.svg", "#D98200", "#FFC940", "meituan 美团 美团钱包"),
-        ("brand:douyin", "抖音", tf_si, "package/icons/tiktok.svg", "#18181B", "#E4E4E7", "douyin tiktok 抖音 抖音钱包"),
-        ("brand:qq", "QQ钱包", tf_ri, "package/icons/Logos/qq-fill.svg", "#12B7F5", "#4CC9F0", "qq tencent qq钱包"),
-        ("brand:taobao", "淘宝", tf_ri, "package/icons/Logos/taobao-fill.svg", "#FF5000", "#FF8547", "taobao tmall 淘宝 天猫 淘金币"),
-        ("brand:xiaohongshu", "小红书", tf_si, "package/icons/xiaohongshu.svg", "#FF2442", "#FF6B7B", "xiaohongshu redbook 小红书"),
+        ("brand:wechat", "微信钱包", tf_si, "package/icons/wechat.svg", "#07C160", "#39D98A", "wechat weixin wechatpay 微信 微信钱包 微信支付", False),
+        ("brand:alipay", "支付宝", tf_si, "package/icons/alipay.svg", "#1677FF", "#5CA4FF", "alipay zhifubao 支付宝", False),
+        ("brand:meituan", "美团", tf_si, "package/icons/meituan.svg", "#D98200", "#FFC940", "meituan 美团 美团钱包", False),
+        ("brand:douyin", "抖音", tf_si, "package/icons/tiktok.svg", "#18181B", "#E4E4E7", "douyin tiktok 抖音 抖音钱包", False),
+        ("brand:qq", "QQ钱包", tf_ri, "package/icons/Logos/qq-fill.svg", "#12B7F5", "#4CC9F0", "qq tencent qq钱包", False),
+        ("brand:taobao", "淘宝", tf_ri, "package/icons/Logos/taobao-fill.svg", "#FF5000", "#FF8547", "taobao tmall 淘宝 天猫 淘金币", False),
+        ("brand:xiaohongshu", "小红书", tf_si, "package/icons/xiaohongshu.svg", "#FF2442", "#FF6B7B", "xiaohongshu redbook 小红书", False),
+        ("brand:duoduo", "拼多多", tf_lawn, f"{lawn_prefix}/svgs/pinduoduo.svg", "#E02E24", "#FF6B66", "duoduo pdd pinduoduo 多多钱包 拼多多", True),
+        ("brand:jd", "京东", tf_lawn, f"{lawn_prefix}/svgs/jd.svg", "#E1251B", "#FF6B66", "jd jingdong 京东 京东金融 京东钱包", True),
+        ("brand:unionpay", "云闪付", tf_lawn, f"{lawn_prefix}/svgs/unionpay.svg", "#007B84", "#38BDF8", "unionpay ys 云闪付 银联", True),
+        ("brand:kuaishou", "快手", tf_si, "package/icons/kuaishou.svg", "#FF4906", "#FF7847", "kuaishou kwai 快手 快手小店", False),
+        ("brand:bilibili", "哔哩哔哩", tf_si, "package/icons/bilibili.svg", "#FB7299", "#FF85A7", "bilibili b站 哔哩哔哩", False),
+        ("brand:dianping", "大众点评", tf_si, "package/icons/dazhongdianping.svg", "#FF6633", "#FF8C66", "dianping dazhongdianping 大众点评", False),
+        ("brand:didi", "滴滴出行", tf_lawn, f"{lawn_prefix}/svgs/didi.svg", "#FF7A00", "#FF9E44", "didi 滴滴 滴滴出行 滴滴钱包", True),
+        ("brand:ctrip", "携程", tf_lawn, f"{lawn_prefix}/svgs/ctrip.svg", "#0066CC", "#5CA4FF", "ctrip trip 携程 携程旅行", True),
+        ("brand:xiaomi", "小米钱包", tf_si, "package/icons/xiaomi.svg", "#FF6900", "#FF8C33", "xiaomi mi 小米 小米钱包 天星金融", False),
+        ("brand:huawei", "华为钱包", tf_si, "package/icons/huawei.svg", "#CF0A2C", "#FF5C77", "huawei 华为 华为钱包", False),
+        ("brand:applepay", "Apple Pay", tf_si, "package/icons/applepay.svg", "#18181B", "#E4E4E7", "applepay apple Apple Pay 苹果支付", False),
+        ("brand:apple", "Apple 账户", tf_si, "package/icons/apple.svg", "#18181B", "#E4E4E7", "apple ios appstore 苹果 Apple 账户", False),
+        ("brand:steam", "Steam", tf_si, "package/icons/steam.svg", "#1B2838", "#66C0F4", "steam valve 游戏 蒸汽平台", False),
+        ("brand:playstation", "PlayStation", tf_si, "package/icons/playstation.svg", "#003791", "#4D88FF", "playstation psn ps5 索尼 游戏", False),
+        ("brand:netease", "网易云音乐", tf_si, "package/icons/neteasecloudmusic.svg", "#D43C33", "#FF6B66", "netease 网易云 网易云音乐", False),
+        ("brand:baidu", "度小满", tf_si, "package/icons/baidu.svg", "#2932E1", "#6675FF", "baidu duxiaoman 百度 度小满 百度钱包", False),
+        ("brand:weibo", "微博钱包", tf_si, "package/icons/sinaweibo.svg", "#E6162D", "#FF5C6C", "weibo 微博 微博钱包", False),
+        ("brand:paypal", "PayPal", tf_si, "package/icons/paypal.svg", "#003087", "#4D88FF", "paypal 贝宝 外币 钱包", False),
+        ("brand:visa", "Visa", tf_si, "package/icons/visa.svg", "#1A1F71", "#6F86FF", "visa 维萨 银行卡", False),
+        ("brand:mastercard", "Mastercard", tf_si, "package/icons/mastercard.svg", "#EB001B", "#FF6B6B", "mastercard 万事达 银行卡", False),
     ]
-    for key, label, arc_tf, member_path, light_hex, dark_hex, kws in external_payment_brands:
+    for key, label, arc_tf, member_path, light_hex, dark_hex, kws, stroke_mode in external_payment_brands:
         svg_bytes = arc_tf.extractfile(member_path).read()
-        vw, tx, ty, paths = _extract_svg_paths(svg_bytes, drop_white=True)
+        vw, tx, ty, paths = _extract_svg_paths(svg_bytes, drop_white=True, stroke_mode=stroke_mode)
         rows.append("\t".join([
             key, label, "银行与支付", _clean_field(kws),
             _format_num(vw), _format_num(tx), _format_num(ty),
@@ -423,11 +555,14 @@ def build_pack() -> tuple[int, int]:
         ("brand:lingqiantong", "零钱通", "coins", "#07C160", "#39D98A", "lingqiantong wechat 零钱通 微信"),
         ("brand:yuebao", "余额宝", "piggy-bank", "#F97316", "#FB923C", "yuebao alipay 余额宝 支付宝"),
         ("brand:xiaohebao", "支付宝小荷包", "flower-lotus", "#1677FF", "#5CA4FF", "xiaohebao alipay 小荷包 支付宝小荷包"),
-        ("brand:duoduo", "多多钱包", "shopping-bag-open", "#E02E24", "#FF6B66", "duoduo pdd pinduoduo 多多钱包 拼多多"),
         ("brand:ecny", "数字人民币", "currency-cny", "#D93025", "#FF6B64", "ecny rmb cny 数字人民币"),
-        ("brand:unionpay", "云闪付", "credit-card", "#007B84", "#38BDF8", "unionpay ys 云闪付 银联"),
         ("brand:bestpay", "翼支付", "lightning", "#EA580C", "#FB923C", "bestpay 翼支付 电信"),
         ("brand:yulibao", "余利宝", "chart-line-up", "#0284C7", "#38BDF8", "yulibao 余利宝 支付宝"),
+        ("brand:xianyu", "闲鱼", "tag", "#CA8A04", "#FACC15", "xianyu taobao 闲鱼 二手"),
+        ("brand:eleme", "饿了么", "moped", "#0085FF", "#4DA6FF", "eleme ele 饿了么 外卖"),
+        ("brand:campus", "校园卡", "identification-card", "#0D9488", "#2DD4BF", "campus 校园卡 饭卡 一卡通"),
+        ("brand:transit", "公交地铁卡", "train", "#2563EB", "#60A5FA", "transit 公交卡 地铁卡 交通卡"),
+        ("brand:etc", "ETC", "car", "#0369A1", "#38BDF8", "etc 高速 车主 汽车"),
     ]
     for key, label, slug, light_hex, dark_hex, kws in phosphor_payment_brands:
         vw, tx, ty, paths = phosphor_svgs[slug]
@@ -486,7 +621,8 @@ def build_pack() -> tuple[int, int]:
 
     RESOURCES_DIR.mkdir(parents=True, exist_ok=True)
     header = "# key\tlabel\tgroup\tkeywords\tviewport\ttx\tty\tlightHex\tdarkHex\tpaths"
-    TSV_PATH.write_text("\n".join([header] + rows) + "\n", encoding="utf-8")
+    with TSV_PATH.open("w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join([header] + rows) + "\n")
 
     licenses_text = "\n".join([
         "Count Bundled Icon Pack Third-Party Licenses & Notices",
@@ -496,24 +632,22 @@ def build_pack() -> tuple[int, int]:
         "the following pinned, SHA-256 verified upstream open-source archives.",
         "",
         "----------------------------------------------------------------------",
-        "1. Phosphor Icons (ph:* — 1,512 Fill icons + 8 Phosphor-based brand:* wallets)",
+        f"1. Phosphor Icons (ph:* — {len(ordered_slugs):,} Fill icons + {len(phosphor_payment_brands)} Phosphor-based brand:* entries)",
         f"   Package: @phosphor-icons/core@{PHOSPHOR_VERSION}",
         f"   Archive: {PHOSPHOR_TARBALL_URL}",
         f"   SHA-256: {PHOSPHOR_SHA256}",
         "   Modifications: Converted Fill SVGs into normalized Compose PathData rows;",
-        "   8 wallet/platform entries (brand:lingqiantong, yuebao, xiaohebao, duoduo,",
-        "   ecny, unionpay, bestpay, yulibao) reuse Phosphor glyphs with theme-adaptive",
-        "   brand tinting.",
+        "   wallet/platform entries (" + ", ".join(item[0] for item in phosphor_payment_brands) + ")",
+        "   reuse Phosphor glyphs with theme-adaptive brand tinting.",
         "",
         phosphor_license,
         "",
         "----------------------------------------------------------------------",
-        "2. IconGo Bank Logos (15 Chinese bank brand:* emblems)",
+        f"2. IconGo Bank Logos ({len(bank_specs)} bank brand:* emblems)",
         f"   Repository: https://github.com/icongo/bank-logos (commit {ICONGO_COMMIT})",
         f"   Archive: {ICONGO_TARBALL_URL}",
         f"   SHA-256: {ICONGO_SHA256}",
-        "   Entries: brand:icbc, ccb, abc, boc, cmb, bocom, psbc, cib, ceb, pab,",
-        "   spdb, citic, cmbc, gdb, hxb.",
+        "   Entries: " + ", ".join(item[0] for item in bank_specs) + ".",
         "   Modifications: Stripped the solid #FFFFFF rounded-rectangle backing path from",
         "   each *-rect.svg and rendered the monochrome vector path dynamically with",
         "   light/dark theme adaptive brand tinting so dark mode never shows white boxes.",
@@ -523,11 +657,14 @@ def build_pack() -> tuple[int, int]:
         icongo_license,
         "",
         "----------------------------------------------------------------------",
-        "3. Simple Icons (5 payment/platform brand:* icons)",
+        "3. Simple Icons (20 payment/platform/card brand:* icons)",
         f"   Package: simple-icons@{SIMPLE_ICONS_VERSION}",
         f"   Archive: {SIMPLE_ICONS_TARBALL_URL}",
         f"   SHA-256: {SIMPLE_ICONS_SHA256}",
-        "   Entries: brand:wechat, brand:alipay, brand:meituan, brand:douyin, brand:xiaohongshu.",
+        "   Entries: brand:wechat, brand:alipay, brand:meituan, brand:douyin, brand:xiaohongshu,",
+        "   brand:kuaishou, brand:bilibili, brand:dianping, brand:xiaomi, brand:huawei,",
+        "   brand:applepay, brand:apple, brand:steam, brand:playstation, brand:netease,",
+        "   brand:baidu, brand:weibo, brand:paypal, brand:visa, brand:mastercard.",
         "   Modifications: Extracted <path> data and applied theme-adaptive brand tinting.",
         "   Trademark notice: Brand trademarks remain property of their respective owners.",
         "",
@@ -544,8 +681,22 @@ def build_pack() -> tuple[int, int]:
         "",
         ri_license,
         "",
-    ])
-    LICENSE_PATH.write_text(licenses_text, encoding="utf-8")
+        "----------------------------------------------------------------------",
+        "5. Lawnicons (5 payment/platform brand:* icons)",
+        f"   Repository: https://github.com/LawnchairLauncher/lawnicons (commit {LAWNICONS_COMMIT})",
+        f"   Archive: {LAWNICONS_TARBALL_URL}",
+        f"   SHA-256: {LAWNICONS_SHA256}",
+        "   Entries: brand:duoduo (pinduoduo.svg), brand:jd (jd.svg), brand:unionpay (unionpay.svg),",
+        "   brand:didi (didi.svg), brand:ctrip (ctrip.svg).",
+        "   Modifications: Normalized SVG primitives to stroke PathData rows with",
+        "   theme-adaptive brand tinting.",
+        "   Trademark notice: Brand trademarks remain property of their respective owners.",
+        "",
+        lawn_license,
+        "",
+    ]).replace("\r\n", "\n").replace("\r", "\n")
+    with LICENSE_PATH.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(licenses_text)
 
     print(
         f"Wrote {TSV_PATH} ({TSV_PATH.stat().st_size:,} bytes): "

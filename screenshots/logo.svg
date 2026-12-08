@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="8" x2="92" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3482FF"/>
+      <stop offset="1" stop-color="#245EDB"/>
+    </linearGradient>
+    <linearGradient id="rearGlass" x1="45" y1="25" x2="76" y2="67" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D8EAFF" stop-opacity="0.84"/>
+      <stop offset="1" stop-color="#A1C9FF" stop-opacity="0.44"/>
+    </linearGradient>
+    <linearGradient id="frontCard" x1="33" y1="30" x2="70" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.6" stop-color="#F1F7FF"/>
+      <stop offset="1" stop-color="#D2E4FF"/>
+    </linearGradient>
+  </defs>
+  <path d="M24,0 H84 A24,24 0 0 1 108,24 V84 A24,24 0 0 1 84,108 H24 A24,24 0 0 1 0,84 V24 A24,24 0 0 1 24,0 Z" fill="url(#bg)"/>
+  <path d="M45.5,25.5 H67.5 A9.5,9.5 0 0 1 77,35 V57 A9.5,9.5 0 0 1 67.5,66.5 H45.5 A9.5,9.5 0 0 1 36,57 V35 A9.5,9.5 0 0 1 45.5,25.5 Z" fill="url(#rearGlass)"/>
+  <path d="M40,31 H64 A10,10 0 0 1 74,41 V68 A10,10 0 0 1 64,78 H40 A10,10 0 0 1 30,68 V41 A10,10 0 0 1 40,31 Z" fill="url(#frontCard)"/>
+  <path d="M42.5,39.5 L52,49.5 L61.5,39.5 L65,42.8 L55.7,52.5 H64.5 V57 H54.5 V60.5 H64.5 V65 H54.5 V71.5 H49.5 V65 H39.5 V60.5 H49.5 V57 H39.5 V52.5 H48.3 L39,42.8 Z" fill="#204FC8"/>
+</svg>

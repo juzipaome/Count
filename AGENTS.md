@@ -34,7 +34,7 @@
   - `backup/`：ZIP/AES-256-GCM 备份加解密、KeyStore 托管、SAF 轮转、Schema 校验与原子切换恢复（`BackupManager.kt`、`SafBackupStorage.kt`、`BackupSchemaVerifier.kt`、`DatabaseSwapper.kt` 等）。
   - `spreadsheet/`：零依赖纯 Kotlin `.xlsx`/CSV 导出与 Count/微信/支付宝统一表格导入规划与提交。
   - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt` 等）。
-- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–10）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,542 枚内置离线图标与 `ICON_LICENSES.txt`）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
+- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–10）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
 
 ---
 
@@ -72,8 +72,8 @@ rg -n '^\s*import\s+androidx\.compose\.material(3)?\.' app/src/main
    - **动作菜单**统一使用 `GlassIconButton` + `glassPopupAnchor` + `GlassIconDropdownMenu`（借助 `TopLayer` 提升至全屏）；**表单选择**（账户类型、左右分栏两级分类选择器、图标网格、年月日 `NumberPicker` 滚轮、`LinkedExpensePicker`）统一使用 `GlassBottomSheet`；**确认提示**使用 `GlassDialog` / `GlassDialogButton`；**方向分段**使用 `GlassTabRow`；**搜索栏**统一复用 `CountSearchBar`（`SearchBar` / `InputField`）。不得为图省事用底部面板替代锚定动作菜单，也不得用普通 `TabRow` 替代双项 `GlassTabRow`。
 3. **布局密度与信息层级**
    - 当前密度基线：页面左右边距 `12dp`（`PagePadding`）、卡片正文水平内边距 `16dp`（`CardInset`）、卡片组间距 `16dp`（`SectionSpacing`）、`BasicComponent` 保持原生 `56dp` 最小行高不强行截断、编辑字段间距 `12dp`、前置图标底座 `36dp`（图形/眼睛 `20dp`）、顶栏多动作间距 `8dp`。
-   - 账户页按类型使用连续分组卡片（组标题与小计同行、小加号新增、纯眼睛仅控制账户余额可见性、小箭头折叠、预设模板收口在账户类型选择内部）。开启金额隐藏时立即移除具体账户/分账户逐笔/预检明文数值与无障碍语义（总金额与确认汇总显示星号），并禁用余额调整保存。
-   - 首页保留唯一预算+月度概览卡，其余支出/收入/转账/返还/预算/统计与导入预检金额正常显示；面向用户的关联列表与提示统一展示可读摘要，不向用户暴露内部 `#ID`。
+   - 账户页按类型使用连续分组卡片（组标题与小计同行、小加号新增、纯眼睛仅控制账户余额可见性、小箭头折叠、预设模板收口在账户类型选择内部，内置 73 组预设含 20 组平台账户）。开启金额隐藏时立即移除具体账户/分账户逐笔/预检明文数值与无障碍语义（总金额与确认汇总显示星号），并禁用余额调整保存。
+   - 首页保留唯一预算+月度概览卡（支持在设置中控制首页预算显示开关，无激活预算时自动隐藏），其余支出/收入/转账/返还/预算/统计与导入预检金额正常显示；面向用户的关联列表与提示统一展示可读摘要，不向用户暴露内部 `#ID`。
 
 ---
 
