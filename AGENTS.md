@@ -1,5 +1,7 @@
 # Count 工程协作与开发规范
 
+若本地存在 `docs/LOCAL_AGENTS.md`，开始开发前请一并阅读其中的本机配置和验证说明。
+
 > 本文档为 Count 公开仓库的统一开发规范，涵盖架构边界、构建校验、财务与数据库安全、Miuix `0.9.5-rc04` UI 规范及动画协作规范。开始任何改动前请先通读核心铁律与对应模块约束。
 
 ---
@@ -19,22 +21,22 @@
    - 退款与商品返利按实际抵扣；报销/AA 开放期间仅展示临时净额（报销全额覆盖时自动结束，删改回退至 `OPEN`；AA 始终手动结束），全部结束且无异常后确定正式预算并归原消费期间（未确定不等于预算 `0`）。
    - 账户余额按 `live` 流水与 `occurred_at >= opening_at` 逐笔累计；期初前补录采用方案 A（确认前移期初及新余额后与业务同事务保存），历史纠错超额采用方案 B（允许原地修改、真实到账不截断并统一标记异常）。
    - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
-   - 严禁申请 `INTERNET` 与 `NotificationListenerService`；自动记账保持六平台受限无障碍白名单采集与本地解析；Release 下「本地识别诊断（临时）」开关必须保持默认关闭、仅在内存保留最近 15 条已脱敏记录、关闭或重启即清空，不写磁盘、不进备份、不联网。
+   - 严禁申请 `INTERNET` 与 `NotificationListenerService`；自动记账保持七平台受限无障碍白名单采集与本地解析；Release 下「本地识别诊断（临时）」开关必须保持默认关闭、仅在内存保留最近 15 条已脱敏记录、关闭或重启即清空，不写磁盘、不进备份、不联网。
 
 ---
 
 ## 1. 工程基线与目录地图
 
-- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug` 版本后缀（`Count Dev`）实现同机双版本共存。当前基线 `0.10.6-schema10` / `versionCode 46` / Room Schema `10`。
+- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug` 版本后缀（`Count Dev`）实现同机双版本共存。当前基线 `0.10.7-schema11` / `versionCode 47` / Room Schema `11`。
 - **工具链**：`minSdk 30`、`targetSdk 36`、`compileSdk 37.2`、JVM 21、Kotlin `2.4.21`、Compose BOM `2026.09.00`、AGP `9.4.1`、Gradle `9.7.1`。
 - **源码结构**（[app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)）：
   - `core/`：整数分金额与防溢出运算（`Money.kt`、`ExactBalance.kt`、`BillLocationSource.kt`）。
   - `data/`：Room 实体/DAO/数据库、业务仓库（`FoundationRepository.kt`、`LedgerRepository.kt`、`BudgetRepository.kt`、`StatisticsRepository.kt`、`MemoryRuleRepository.kt`、`RecognitionRepository.kt`、`RecognitionIdentityHelpers.kt`）、搜索/标签与农历（`TransactionSearch.kt`、`ChannelTagResolver.kt`、`BuiltInCategoryLexicon.kt`、`ChineseLunarCalendar.kt`、`DailyLedgerSummary.kt`）。
-  - `automation/`：六平台受限无障碍采集与解析、账号匹配、小米超级岛 / Android 16 实时通知、悬浮窗与内存态临时诊断（`AutomationDebugLog.kt`）。
+  - `automation/`：七平台受限无障碍采集与解析、账号匹配、小米超级岛 / Android 16 实时通知、悬浮窗与内存态临时诊断（`AutomationDebugLog.kt`）。
   - `backup/`：ZIP/AES-256-GCM 备份加解密、KeyStore 托管、SAF 轮转、Schema 校验与原子切换恢复（`BackupManager.kt`、`SafBackupStorage.kt`、`BackupSchemaVerifier.kt`、`DatabaseSwapper.kt` 等）。
   - `spreadsheet/`：零依赖纯 Kotlin `.xlsx`/CSV 导出与 Count/微信/支付宝统一表格导入规划与提交。
   - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt` 等）。
-- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–10）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
+- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–11）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
 
 ---
 
@@ -49,7 +51,7 @@
 # Release 构建（开启 R8 混淆与资源压缩；未配置 keystore.properties 或环境变量时自动回退 debug 签名）
 .\gradlew.bat :app:assembleRelease
 
-# Room Schema 1–10 / SQL / 空预置库一致性校验
+# Room Schema 1–11 / SQL / 空预置库一致性校验
 python tools/create_seed.py --check
 ```
 

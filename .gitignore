@@ -10,3 +10,12 @@ keystore.properties
 .idea/
 *.apk
 **/__pycache__/
+
+# Local development and validation files
+/app/src/test/
+/app/src/androidTest/
+/docs/
+/local-tools/
+/.tools/
+/.venv/
+/private/

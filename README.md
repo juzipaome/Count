@@ -6,8 +6,8 @@
 
 **离线优先 · 本地自动记账 · Miuix Glass 原生体验的个人记账 Android 应用**
 
-[![Version](https://img.shields.io/badge/Version-0.10.6--schema10-245EDB?style=flat-square)](CHANGELOG.md)
-[![Room Schema](https://img.shields.io/badge/Room%20Schema-10-3482FF?style=flat-square)](app/schemas/)
+[![Version](https://img.shields.io/badge/Version-0.10.7--schema11-245EDB?style=flat-square)](CHANGELOG.md)
+[![Room Schema](https://img.shields.io/badge/Room%20Schema-11-3482FF?style=flat-square)](app/schemas/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
 [![Miuix](https://img.shields.io/badge/Miuix-0.9.5--rc04-0F9D58?style=flat-square)](https://github.com/compose-miuix-ui/miuix)
 [![Android](https://img.shields.io/badge/Android-11%2B%20(API%2030%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
@@ -20,7 +20,7 @@
 
 ---
 
-离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.6-schema10` / `versionCode 46` / Room Schema 10）。
+离线优先的个人记账 Android 应用（正式包名 `dev.count.ledger` / 显示名 `Count 记账`，Debug 包名 `dev.count.ledger.debug` / `Count Dev` 可同机共存；人民币单币种，当前基线 `0.10.7-schema11` / `versionCode 47` / Room Schema 11）。
 
 ## 界面预览
 
@@ -38,7 +38,7 @@
 - **资产账户与 73 组预设**：支持资产账户新增、编辑、排序、**73 组**常用账户预设（含 **20 组**互联网平台账户）、自定义图标（内置 **1,586 枚**离线矢量图标，含 **74 枚** `brand:*` 品牌与银行图标）、期初日期/金额、启停、分组折叠、金额隐藏与逐笔 Exact 余额追踪。
 - **两级分类与快捷选择**：支持收入/支出两级分类管理与分栏选择、常用/固定分类四列快捷入口及分类使用次数记忆。
 - **记一笔与双向关联分配**：支持支出、收入、转账、返还（退款、商品返利、报销到账、AA 回款）及余额调整；支持一笔支出并发标记待报销/待 AA，以及返还与原消费的一对多/多对多关联分配、部分结算、收支地点与交易渠道标签。
-- **本地自动记账与记忆学习**：支持微信、支付宝、美团、淘宝、抖音、拼多多六平台受限无障碍本地识别，支持商户/关键词分类与账户本地记忆学习、优惠金额采集、悬浮窗快捷入账与小米超级岛 / Android 16 实时通知联动。
+- **本地自动记账与记忆学习**：支持微信、支付宝、美团、淘宝、抖音、拼多多、京东七平台受限无障碍本地识别，支持商户/关键词分类与账户本地记忆学习、优惠金额采集、悬浮窗快捷入账与小米超级岛 / Android 16 实时通知联动。
 - **预算计划、日历与统计分析**：支持总额/分类预算与月度/自定义周期进度（支持首页未激活预算自动隐藏与开关显示）、账单日历与全局搜索筛选；统计页提供按月/按年收支指标、分类支出占比环形图与明细及 12 个月消费趋势。
 - **数据主权与备份导出**：支持本地 ZIP/AES-256-GCM 加密备份与原子恢复（含打开应用每日自动备份 7 份轮转）、多 Sheet XLSX 导出与 Count/微信/支付宝表格导入，以及回收站软删除与安全恢复。
 
@@ -48,7 +48,7 @@
 | --- | --- |
 | **语言与架构** | Kotlin `2.4.21` · ViewModel + StateFlow · Repository + Room 事务 |
 | **UI 与导航** | Jetpack Compose（BOM `2026.09.00`）· Miuix `0.9.5-rc04`（OS4 Glass + Preference + Symbol Icons + `miuix-nav` 类型化路由与展开动效） |
-| **数据存储** | Room（Schema 1–10 及逐版本显式 SQL 迁移）· 整数分精确金额（`ExactBalance` / `Money`） |
+| **数据存储** | Room（Schema 1–11 及逐版本显式 SQL 迁移）· 整数分精确金额（`ExactBalance` / `Money`） |
 | **构建配置** | `minSdk 30` · `targetSdk 36` · `compileSdk 37.2` · AGP `9.4.1` · Gradle `9.7.1` · JVM `21` |
 
 ## 目录结构
@@ -56,11 +56,11 @@
 - [app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)：
   - `core/`：精确金额与运算（`Money`、`ExactBalance`）及地点来源
   - `data/`：Room 实体/DAO/数据库、业务仓库、记忆学习与全局搜索
-  - `automation/`：六平台无障碍本地解析、超级岛通知与悬浮窗快捷入账
+  - `automation/`：七平台无障碍本地解析、超级岛通知与悬浮窗快捷入账
   - `backup/`：ZIP/AES-256-GCM 备份加密、SAF 轮转与原子恢复
   - `spreadsheet/`：纯 Kotlin `.xlsx`/CSV 导出与统一表格导入
   - `ui/`：Compose 页面、`miuix-nav` 路由与 Miuix Glass 组件封装
-- [app/schemas/](app/schemas/) 与 [app/src/main/assets/db/](app/src/main/assets/db/)：Room Schema 1–10、逐版本 SQL 迁移及空预置库
+- [app/schemas/](app/schemas/) 与 [app/src/main/assets/db/](app/src/main/assets/db/)：Room Schema 1–11、逐版本 SQL 迁移及空预置库
 - [app/src/main/resources/icons/](app/src/main/resources/icons/)：**1,586 枚**内置离线矢量图标包与上游授权清单
 - [screenshots/](screenshots/)：应用图标矢量稿与 README 界面预览截图
 - [tools/](tools/)：`create_seed.py`（SQL/预置库校验与生成）及 `build_icon_pack.py`（图标包构建脚本）
