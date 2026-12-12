@@ -16,6 +16,7 @@ sealed interface CountRoute : NavKey {
 
     @Serializable data object Settings : CountRoute
     @Serializable data object About : CountRoute
+    @Serializable data object Licenses : CountRoute
     @Serializable data object Trash : CountRoute
 
     @Serializable data object AutomationSettings : CountRoute

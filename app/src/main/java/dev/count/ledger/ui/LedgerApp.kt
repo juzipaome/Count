@@ -3,6 +3,7 @@ package dev.count.ledger.ui
 import dev.count.ledger.BuildConfig
 
 import android.content.Intent
+import androidx.core.content.edit
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -326,7 +328,13 @@ private fun LedgerContent(
         val statisticsReport by model.statisticsReport.collectAsStateWithLifecycle()
         val statisticsSixMonthTrend by model.statisticsSixMonthTrend.collectAsStateWithLifecycle()
         val homeScrollState = rememberScrollState()
+        val accountsListState = rememberLazyListState()
         val statisticsScrollState = rememberScrollState()
+        val rootScrollBehaviors = listOf(
+            MiuixScrollBehavior(),
+            MiuixScrollBehavior(),
+            MiuixScrollBehavior(),
+        )
         var accessibilitySystemEnabled by remember {
             mutableStateOf(dev.count.ledger.automation.WeChatAccessibilityService.isServiceEnabledInSystem(appContext))
         }
@@ -580,6 +588,7 @@ private fun LedgerContent(
                         val navigationPadding = PaddingValues(bottom = rootPadding.calculateBottomPadding())
                         val fling = PagerDefaults.flingBehavior(rootPager, snapAnimationSpec = PagerNavigationSpringSpec)
                         HorizontalPager(state = rootPager, key = { rootPages[it] },
+                            beyondViewportPageCount = 1,
                             modifier = Modifier.fillMaxSize().recordCountBackdrop(navigationBackdrop).background(backgroundColor)
                                 .consumeWindowInsets(navigationPadding).clipToBounds().testTag("主页面分页")
                                 .then(if (homeSelection.active) Modifier else Modifier.pagerGestureOverride(rootPager, fling)),
@@ -588,7 +597,7 @@ private fun LedgerContent(
                             flingBehavior = fling,
                             verticalAlignment = Alignment.Top,
                         ) { page ->
-                            val scrollBehavior = MiuixScrollBehavior()
+                            val scrollBehavior = rootScrollBehaviors[page]
                             val pageBackdrop = rememberCountBackdrop()
                             val isHomeBatch = page == 0 && homeSelection.active
                             Scaffold(
@@ -786,8 +795,17 @@ private fun LedgerContent(
                                             }
                                         }
                                         1 -> {
-                                            var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
-                                            LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
+                                            val accountGroupPrefs = remember(appContext) {
+                                                appContext.getSharedPreferences("count_ui_prefs", android.content.Context.MODE_PRIVATE)
+                                            }
+                                            var collapsed by remember(accountGroupPrefs) {
+                                                mutableStateOf(
+                                                    accountGroupPrefs.getStringSet("collapsed_account_groups", emptySet())
+                                                        ?.toSet()
+                                                        ?: emptySet(),
+                                                )
+                                            }
+                                            LazyColumn(state = accountsListState, modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
                                                 .nestedScroll(scrollBehavior.nestedScrollConnection), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
                                                 item {
                                                     val totals = state.totals
@@ -842,7 +860,11 @@ private fun LedgerContent(
                                                                         contentDescription = if (type in collapsed) "展开分组" else "收起分组",
                                                                         tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                                                 },
-                                                                onClick = { collapsed = if (type in collapsed) collapsed - type else collapsed + type },
+                                                                onClick = {
+                                                                    val next = if (type in collapsed) collapsed - type else collapsed + type
+                                                                    collapsed = next
+                                                                    accountGroupPrefs.edit { putStringSet("collapsed_account_groups", next) }
+                                                                },
                                                                 modifier = Modifier.testTag("账户分组-$type"),
                                                             )
                                                             AnimatedVisibility(visible = type !in collapsed,
@@ -1288,6 +1310,14 @@ private fun LedgerContent(
 
                 entry<CountRoute.About>(swipeDismiss = swipeBackDirection) {
                     AboutScreen(
+                        onBack = { popBack() },
+                        onOpenLicenses = { navigateTo(CountRoute.Licenses) },
+                        onShowMessage = showMessage,
+                    )
+                }
+
+                entry<CountRoute.Licenses>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
+                    LicensesScreen(
                         onBack = { popBack() },
                         onShowMessage = showMessage,
                     )
