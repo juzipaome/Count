@@ -156,6 +156,14 @@ private val platformSwitchSpecs = listOf(
         switchTag = "开关-拼多多自动记账",
         contentDescription = "开启拼多多自动记账",
     ),
+    PlatformSwitchSpec(
+        platform = AutomationPlatform.JD,
+        title = "京东",
+        summary = "识别京东支付成功页与账单详情",
+        rowTag = "京东自动记账开关状态",
+        switchTag = "开关-京东自动记账",
+        contentDescription = "开启京东自动记账",
+    ),
 )
 
 internal fun formatSelectedPlatformsValue(selectedPlatforms: Set<AutomationPlatform>): String {

@@ -70,7 +70,8 @@ object MultiPlatformPaymentParser {
     )
 
     private val recommendationSectionMarkers = listOf(
-        "猜你喜欢", "为你推荐", "更多推荐", "大家都在买", "你可能还喜欢",
+        "猜你喜欢", "为你推荐", "为您推荐", "更多推荐", "大家都在买", "你可能还喜欢",
+        "下单抽抽乐", "恭喜你，抽中",
         "好物推荐", "爆款推荐", "继续逛逛", "看看其他", "逛逛更多",
         "精选推荐", "热卖推荐", "附近好店", "推荐商品", "买了又买",
         "领神券", "领红包", "下单返现", "再逛逛", "更多好物", "继续看直播",
@@ -118,6 +119,10 @@ object MultiPlatformPaymentParser {
         "拼单成功", "待发货", "待分享", "已发货", "运输中", "已签收", "交易成功",
         "已完成", "已支付", "已付款", "支付成功", "付款成功",
     )
+    private val jdPaidStatusMarkers = listOf(
+        "已支付", "待发货", "正在出库", "已发货", "运输中", "已签收", "交易成功",
+        "已完成", "支付成功", "付款成功", "等待收货",
+    )
 
     private val inProgressLiveOrderMarkers = listOf(
         "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成", "商家已接单",
@@ -140,12 +145,15 @@ object MultiPlatformPaymentParser {
     private val pinduoduoImmediateAnchors = listOf(
         "支付成功", "付款成功", "拼单成功", "下单成功", "交易成功", "购买成功", "支付完成",
     )
+    private val jdImmediateAnchors = listOf(
+        "支付成功", "付款成功", "交易成功", "下单成功", "支付完成",
+    )
 
     private val orderTotalLabels = listOf(
         "实付合计", "合计实付", "实付总额", "实际支付", "实际付款",
         "实付款", "实付金额", "支付金额", "付款金额", "共付", "合计", "总计", "共计",
     )
-    private val commerceActualPaidLabels = orderTotalLabels + "实付"
+    private val commerceActualPaidLabels = orderTotalLabels + listOf("实付", "京东支付")
     private val walletBillActualPaidLabels = commerceActualPaidLabels + "交易金额"
     private val alipayActualPaidLabels = listOf(
         "实付款", "实付金额", "实际付款", "实际支付", "付款金额", "支付金额", "转账金额", "实付",
@@ -154,6 +162,7 @@ object MultiPlatformPaymentParser {
     private val promoAmountNoiseKeywords = listOf(
         "支付红包", "领红包", "送红包", "消费券", "立减金", "优惠券",
         "抵扣", "返现", "免单", "最高", "有机会", "抽奖",
+        "开通", "送您", "现金余额", "补贴金", "京豆", "奖励",
     )
     private val commerceExtraDiscountKeywords = listOf(
         "支付优惠", "配送费", "打包费", "运费", "餐盒费", "月售", "起送",
@@ -167,7 +176,7 @@ object MultiPlatformPaymentParser {
     private val multiPlatformTradeIdLabels = listOf(
         "支付宝交易号", "交易单号", "支付单号", "支付流水号", "支付机构流水号", "外部单号", "付款单号", "转账单号", "收款单号",
         "退款单号", "退款交易号", "退款流水号",
-        "商户订单号", "商家订单号", "商户单号", "订单编号", "订单号", "交易号", "流水号",
+        "商户订单号", "商家订单号", "商户单号", "总订单编号", "订单编号", "订单号", "交易号", "流水号",
     )
     private val multiPlatformTimeLabels = listOf(
         "支付时间", "付款时间", "转账时间", "交易时间", "收款时间", "创建时间", "下单时间", "成交时间", "完成时间",
@@ -175,7 +184,7 @@ object MultiPlatformPaymentParser {
     private val multiPlatformMetadataPrefixes = listOf(
         "支付宝交易号", "交易单号", "支付单号", "支付流水号", "支付机构流水号", "外部单号", "付款单号", "转账单号", "收款单号",
         "退款单号", "退款交易号", "退款流水号",
-        "商户订单号", "商家订单号", "商户单号", "订单编号", "订单号", "交易号", "流水号",
+        "商户订单号", "商家订单号", "商户单号", "总订单编号", "订单编号", "订单号", "交易号", "流水号",
         "支付时间", "付款时间", "转账时间", "交易时间", "收款时间", "创建时间", "下单时间", "成交时间", "完成时间",
         "下单平台", "消费场景",
         "退款时间", "到账时间", "受理时间",
@@ -244,7 +253,7 @@ object MultiPlatformPaymentParser {
         "支付宝交易号", "交易号", "交易单号", "支付单号", "支付流水号", "支付机构流水号", "外部单号", "订单号", "订单编号", "商户订单号", "商家订单号",
         "退款单号", "退款交易号", "退款流水号",
         "余额", "余额宝", "零钱", "零钱通", "花呗", "借呗", "美团月付", "抖音月付", "抖音零钱", "多多钱包余额", "多多零钱",
-        "美团余额", "微信支付", "银行卡", "储蓄卡", "信用卡",
+        "美团余额", "微信支付", "京东支付", "京东钱包", "京东小金库", "白条", "银行卡", "储蓄卡", "信用卡",
         "账单服务", "对此订单有疑问", "申请电子回单", "申请电子交易凭证", "商品说明", "商品订单", "商品名称", "购买商品", "订单商品", "商品详情", "商品信息",
         "在此商户的交易", "对账单有疑问联系客服", "点击展开", "点击收起", "交易对方", "账单分类", "往来记录",
         "收单机构", "清算机构", "账单管理", "查看购物详情", "计入收支", "开关", "AA收款", "标签", "请选择", "为您推荐", "支付奖励",
@@ -253,7 +262,7 @@ object MultiPlatformPaymentParser {
 
     private val standaloneChannelTokens = listOf(
         "支付宝余额", "余额宝", "花呗", "美团月付", "美团余额", "抖音月付", "抖音零钱",
-        "多多钱包余额", "多多钱包", "多多零钱",
+        "多多钱包余额", "多多钱包", "多多零钱", "京东钱包", "京东小金库",
         "零钱通", "零钱", "微信支付", "支付宝", "余额",
     )
 
@@ -342,6 +351,7 @@ object MultiPlatformPaymentParser {
             AutomationPlatform.TAOBAO,
             AutomationPlatform.DOUYIN,
             AutomationPlatform.PINDUODUO,
+            AutomationPlatform.JD,
             -> parseCommerce(
                 platform = platform,
                 lines = healedLines,
@@ -949,10 +959,11 @@ object MultiPlatformPaymentParser {
             }
             val merchant = extractMerchant(
                 lines = sanitizedLines,
-                labels = commerceMerchantLabels + alipayMerchantLabels,
+                labels = commerceMerchantLabels + alipayPrimaryMerchantLabels,
                 isHistoryDetail = true,
                 txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
                 completionPool = alipayExpenseCompletionMarkers,
+                fallbackLabels = listOf("收款方全称", "商品说明"),
                 extraDiscountKeywords = commerceExtraDiscountKeywords,
             )
             return buildAcceptedDraft(
@@ -983,6 +994,7 @@ object MultiPlatformPaymentParser {
             AutomationPlatform.TAOBAO -> taobaoPaidStatusMarkers
             AutomationPlatform.DOUYIN -> douyinPaidStatusMarkers
             AutomationPlatform.PINDUODUO -> pinduoduoPaidStatusMarkers
+            AutomationPlatform.JD -> jdPaidStatusMarkers
             else -> emptyList()
         }
         val immediateAnchors = when (platform) {
@@ -990,6 +1002,7 @@ object MultiPlatformPaymentParser {
             AutomationPlatform.TAOBAO -> taobaoImmediateAnchors
             AutomationPlatform.DOUYIN -> douyinImmediateAnchors
             AutomationPlatform.PINDUODUO -> pinduoduoImmediateAnchors
+            AutomationPlatform.JD -> jdImmediateAnchors
             else -> emptyList()
         }
 
@@ -1082,11 +1095,17 @@ object MultiPlatformPaymentParser {
         if (platform == AutomationPlatform.PINDUODUO) {
             return WeChatParseOutcome.Ignored("pinduoduo_voucher_only")
         }
-        if (!hasValidCompletionAnchor(sanitizedLines, immediateAnchors)) {
+        val immediateLines = if (platform == AutomationPlatform.JD) {
+            val orderBtnIdx = sanitizedLines.indexOfFirst { it == "查看订单" || it == "查看我的订单" }
+            if (orderBtnIdx > 0) sanitizedLines.take(orderBtnIdx) else sanitizedLines
+        } else {
+            sanitizedLines
+        }
+        if (!hasValidCompletionAnchor(immediateLines, immediateAnchors)) {
             return WeChatParseOutcome.Ignored("missing_completion_anchor")
         }
         val (extractedMinor, extractedStatus) = WeChatPaymentParser.extractAmount(
-            lines = sanitizedLines,
+            lines = immediateLines,
             allowNegativeExpense = false,
             allowPositiveIncome = false,
             customActualPaidLabels = commerceActualPaidLabels,
@@ -1104,7 +1123,7 @@ object MultiPlatformPaymentParser {
             extractedStatus
         }
         val merchant = extractMerchant(
-            lines = sanitizedLines,
+            lines = immediateLines,
             labels = commerceMerchantLabels,
             isHistoryDetail = false,
             txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
@@ -1113,7 +1132,7 @@ object MultiPlatformPaymentParser {
         )
         return buildAcceptedDraft(
             platform = platform,
-            lines = sanitizedLines,
+            lines = immediateLines,
             rawNormalizedLines = rawNormalizedLines,
             capturedAtEpochMs = snapshot.capturedAtEpochMs,
             pageType = WeChatPaymentParser.PAGE_PAYMENT_SUCCESS,
@@ -1218,7 +1237,17 @@ object MultiPlatformPaymentParser {
         )
         val rawPaymentHint = extractPlatformPaymentMethodHint(lines)
         val paymentHint = paymentChannelHintOverride ?: rawPaymentHint
-        val cardTail4 = WeChatPaymentParser.extractEphemeralCardTail4(rawNormalizedLines, rawPaymentHint)
+        val isTransfer = txType == AutomationDraftPayload.TX_TYPE_TRANSFER
+        val cardTail4 = if (isTransfer) {
+            WeChatPaymentParser.extractEphemeralCardTail4ForHint(rawNormalizedLines, paymentHint)
+        } else {
+            WeChatPaymentParser.extractEphemeralCardTail4(rawNormalizedLines, rawPaymentHint)
+        }
+        val toCardTail4 = if (isTransfer) {
+            WeChatPaymentParser.extractEphemeralCardTail4ForHint(rawNormalizedLines, transferToAccountHint)
+        } else {
+            null
+        }
         val note = noteOverride ?: extractNote(lines)
         val itemNames = extractItemNames(lines = lines, merchant = merchant, txType = txType)
         val discountMinor = if (txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
@@ -1257,6 +1286,7 @@ object MultiPlatformPaymentParser {
                 itemNames = itemNames,
                 discountMinor = discountMinor,
                 transferToAccountHint = transferToAccountHint,
+                ephemeralTransferToCardTail4 = toCardTail4,
                 timeHasSeconds = occurredTime.hasSeconds,
                 matchedTimeLabel = occurredTime.matchedLabel,
             ),

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import dev.count.ledger.LedgerApplication
 import dev.count.ledger.automation.AutomationOverlayController
+import dev.count.ledger.automation.AutomationPlatform
 import dev.count.ledger.automation.parseStrictJsonObject
 import dev.count.ledger.data.BackupMetadata
 import dev.count.ledger.data.FoundationRepository
@@ -2128,7 +2129,7 @@ class BackupManager(
         private val OUTFLOW_SINGLE_TYPES = setOf("EXPENSE", "LOAN_LEND", "LOAN_REPAY")
         private val RECEIPT_TX_TYPES = setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")
         private val VALID_LINK_STATES = setOf("ACTIVE", "SUSPENDED", "CONFLICT")
-        private val VALID_RULE_PLATFORMS = setOf("WECHAT", "ALIPAY", "MEITUAN", "TAOBAO", "DOUYIN", "PINDUODUO")
+        private val VALID_RULE_PLATFORMS = AutomationPlatform.entries.mapTo(HashSet()) { it.id }
 
         private val AUTO_BACKUP_FILE_REGEX = Regex("""^count-auto-\d{8}-\d{6}(?:\s*\(\d+\))?\.zip$""")
         private val FILE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)

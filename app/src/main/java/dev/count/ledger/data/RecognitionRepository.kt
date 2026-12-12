@@ -153,8 +153,18 @@ class RecognitionRepository(
         val normalizedEvidence = parsed.evidenceLines.joinToString("\n")
         val now = System.currentTimeMillis()
         val isRefundParsedEarly = parsed.transactionType == TX_REFUND
+        val isHistoryDetailParsed = parsed.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL
+        val isWeChatRemittanceTime = platform == AutomationPlatform.WECHAT &&
+            parsed.sceneTag == "转账" &&
+            parsed.matchedTimeLabel == "转账时间"
+        val hasStrictPaymentTimeForDedup = if (isHistoryDetailParsed && !isRefundParsedEarly) {
+            RecognitionIdentityHelpers.isStrictHistoryPaymentTimeLabel(parsed.matchedTimeLabel) || isWeChatRemittanceTime
+        } else {
+            !RecognitionIdentityHelpers.isHistoryOrderTimeLabel(parsed.matchedTimeLabel)
+        }
         val exactTimeAmountKey = if (parsed.timeEvidenced &&
             parsed.amountMinor != null &&
+            hasStrictPaymentTimeForDedup &&
             (isRefundParsedEarly || parsed.timeHasSeconds)
         ) {
             "${parsed.transactionType}:${parsed.occurredAtEpochMs / 1000L}:${parsed.amountMinor}"
@@ -997,7 +1007,7 @@ class RecognitionRepository(
             val matchedToAccount = if (parsed.transactionType == TX_TRANSFER && !parsed.transferToAccountHint.isNullOrBlank()) {
                 WeChatAccountMatcher.matchAccount(
                     paymentChannelHint = parsed.transferToAccountHint,
-                    ephemeralCardTail4 = null,
+                    ephemeralCardTail4 = parsed.ephemeralTransferToCardTail4,
                     accounts = activeAccounts,
                     platform = platform,
                 )?.takeIf { it.id != initialAccountId }
@@ -1849,12 +1859,15 @@ class RecognitionRepository(
             parsed.transactionType != TX_EXPENSE ||
             parsed.amountMinor == null ||
             !parsed.timeEvidenced ||
-            !RecognitionIdentityHelpers.isStrictHistoryPaymentTimeLabel(parsed.matchedTimeLabel)
+            !RecognitionIdentityHelpers.isHistoryBackfillTimeLabel(parsed.matchedTimeLabel)
         ) {
             return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = null)
         }
         val occurredT = parsed.occurredAtEpochMs
-        val incomingMerchantNorm = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsed.merchant)
+        val isOrderOrCreationLabel = RecognitionIdentityHelpers.isHistoryOrderTimeLabel(parsed.matchedTimeLabel)
+        val innerLagMs = if (isOrderOrCreationLabel) HISTORY_ORDER_TIME_BACKFILL_LAG_MS else HISTORY_BACKFILL_LAG_MS
+        val outerLagMs = if (isOrderOrCreationLabel) HISTORY_ORDER_TIME_ADVISORY_LAG_MS else HISTORY_ADVISORY_LAG_MS
+        val minuteOuterLagMs = if (isOrderOrCreationLabel) HISTORY_ORDER_MINUTE_ADVISORY_LAG_MS else HISTORY_MINUTE_ADVISORY_LAG_MS
         val expectedOriginalAmount = if (parsed.discountMinor > 0L) {
             runCatching { Math.addExact(parsed.amountMinor, parsed.discountMinor) }.getOrNull()
         } else {
@@ -1862,7 +1875,7 @@ class RecognitionRepository(
         }
         if (parsed.timeHasSeconds) {
             val windowFrom = occurredT - HISTORY_ADVISORY_LEAD_MS
-            val windowTo = minOf(occurredT + HISTORY_ADVISORY_LAG_MS, ctx.snapshot.capturedAtEpochMs)
+            val windowTo = minOf(occurredT + outerLagMs, ctx.snapshot.capturedAtEpochMs)
             if (windowFrom > windowTo) {
                 return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = null)
             }
@@ -1871,10 +1884,12 @@ class RecognitionRepository(
                 fromCaptureAt = windowFrom,
                 toCaptureAt = windowTo,
             )
-            val innerExactMatches = ArrayList<RecognitionTask>()
-            val outerExactMatches = ArrayList<RecognitionTask>()
+            val innerMerchantMatched = ArrayList<RecognitionTask>()
+            val outerMerchantMatched = ArrayList<RecognitionTask>()
+            val innerMerchantless = ArrayList<RecognitionTask>()
+            val outerMerchantless = ArrayList<RecognitionTask>()
             val originalPriceMatches = ArrayList<RecognitionTask>()
-            val otherSameAmountMatches = ArrayList<RecognitionTask>()
+            val conflictingMerchantMatches = ArrayList<RecognitionTask>()
             for (candidate in windowCandidates) {
                 if (candidate.id == unresolvedRefundPrimaryOwnerId || candidate.captureAt > ctx.snapshot.capturedAtEpochMs) {
                     continue
@@ -1897,35 +1912,47 @@ class RecognitionRepository(
                 }
                 val existingAmount = candidatePayload.observedAmountMinor ?: continue
                 val existingDiscount = candidatePayload.discountMinor.coerceAtLeast(0L)
-                val existingMerchantNorm = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(
-                    candidatePayload.observedMerchant ?: candidatePayload.merchant,
+                val merchantMatch = RecognitionIdentityHelpers.classifyHistoryBackfillMerchant(
+                    existingObserved = candidatePayload.observedMerchant,
+                    incoming = parsed.merchant,
                 )
-                val sameMerchant = incomingMerchantNorm != null &&
-                    existingMerchantNorm != null &&
-                    incomingMerchantNorm == existingMerchantNorm
-                val isInnerWindow = candidate.captureAt in (occurredT - HISTORY_BACKFILL_LEAD_MS)..(occurredT + HISTORY_BACKFILL_LAG_MS)
+                val isInnerWindow = candidate.captureAt in (occurredT - HISTORY_BACKFILL_LEAD_MS)..(occurredT + innerLagMs)
                 val isEqualAmount = existingAmount == parsed.amountMinor
                 val isOriginalPriceMatch = !isEqualAmount &&
                     expectedOriginalAmount != null &&
                     existingAmount == expectedOriginalAmount &&
                     existingDiscount == 0L
                 when {
-                    isEqualAmount && sameMerchant && isInnerWindow -> innerExactMatches.add(candidate)
-                    isEqualAmount && sameMerchant -> outerExactMatches.add(candidate)
-                    isEqualAmount -> otherSameAmountMatches.add(candidate)
-                    isOriginalPriceMatch && sameMerchant -> originalPriceMatches.add(candidate)
+                    isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.MATCH && isInnerWindow ->
+                        innerMerchantMatched.add(candidate)
+                    isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.MATCH ->
+                        outerMerchantMatched.add(candidate)
+                    isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.UNSPECIFIED && isInnerWindow ->
+                        innerMerchantless.add(candidate)
+                    isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.UNSPECIFIED ->
+                        outerMerchantless.add(candidate)
+                    isEqualAmount ->
+                        conflictingMerchantMatches.add(candidate)
+                    isOriginalPriceMatch && merchantMatch != RecognitionIdentityHelpers.HistoryMerchantMatch.CONFLICT ->
+                        originalPriceMatches.add(candidate)
                 }
             }
-            if (incomingMerchantNorm != null &&
-                innerExactMatches.size == 1 &&
-                outerExactMatches.isEmpty() &&
+            val uniqueMatchedTarget = if (!isOrderOrCreationLabel &&
+                innerMerchantMatched.size == 1 &&
+                outerMerchantMatched.isEmpty() &&
+                innerMerchantless.isEmpty() &&
+                outerMerchantless.isEmpty() &&
                 originalPriceMatches.isEmpty()
             ) {
-                val target = innerExactMatches.single()
+                innerMerchantMatched.single()
+            } else {
+                null
+            }
+            if (uniqueMatchedTarget != null) {
                 return when (
                     val mergeOutcome = mergeMatchedTaskInTransaction(
                         ctx = ctx,
-                        targetTask = target,
+                        targetTask = uniqueMatchedTarget,
                         matchSource = SavedMatchSource.HISTORY_BACKFILL,
                         preferMoreSpecificMerchant = true,
                         exactTimeAmountKeyForSupplemental = ctx.exactTimeAmountKey.takeUnless { exactTimeAmountKeyCollided },
@@ -1938,22 +1965,27 @@ class RecognitionRepository(
                     )
                 }
             }
-            val totalSameMerchantEqual = innerExactMatches.size + outerExactMatches.size
+            val totalSameMerchantEqual = innerMerchantMatched.size + outerMerchantMatched.size
+            val totalCompatibleEqual = totalSameMerchantEqual + innerMerchantless.size + outerMerchantless.size
             val advisory = when {
-                totalSameMerchantEqual >= 2 || (innerExactMatches.isNotEmpty() && originalPriceMatches.isNotEmpty()) ->
+                totalSameMerchantEqual >= 2 || (innerMerchantMatched.isNotEmpty() && originalPriceMatches.isNotEmpty()) ->
                     "支付时间附近存在多笔同商户同金额支付记录，无法唯一归属，已保留草稿请核对是否重复"
+                totalCompatibleEqual >= 2 || (innerMerchantless.isNotEmpty() && originalPriceMatches.isNotEmpty()) ->
+                    "支付时间附近存在多笔同金额支付记录，无法唯一归属，已保留草稿请核对是否重复"
                 originalPriceMatches.isNotEmpty() ->
                     "支付时间附近检测到同商户未扣减优惠的原价支付记录，已保留草稿请核对是否重复"
-                outerExactMatches.isNotEmpty() ->
+                innerMerchantMatched.isNotEmpty() || outerMerchantMatched.isNotEmpty() ->
                     "支付时间附近存在同商户同金额支付记录，已保留草稿请核对是否重复"
-                otherSameAmountMatches.isNotEmpty() ->
+                innerMerchantless.isNotEmpty() || outerMerchantless.isNotEmpty() ->
+                    "支付时间附近存在同金额支付记录，已保留草稿请核对是否重复"
+                conflictingMerchantMatches.isNotEmpty() ->
                     "支付时间附近存在同金额支付记录，因商户名称不完全一致，已保留草稿请核对是否重复"
                 else -> null
             }
             return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = advisory)
         } else {
             val windowFrom = occurredT - HISTORY_ADVISORY_LEAD_MS
-            val windowTo = minOf(occurredT + HISTORY_MINUTE_ADVISORY_LAG_MS, ctx.snapshot.capturedAtEpochMs)
+            val windowTo = minOf(occurredT + minuteOuterLagMs, ctx.snapshot.capturedAtEpochMs)
             if (windowFrom <= windowTo) {
                 val minuteCandidates = dao.paymentSuccessTasksInCaptureWindow(
                     sourcePackages = ctx.platform.packages.toList(),
@@ -2334,9 +2366,19 @@ class RecognitionRepository(
             val shouldUpdateObservedTime = parsed.timeEvidenced &&
                 (payloadAfterPromoted.observedOccurredAt == null ||
                     (payloadAfterPromoted.observedTimeHasSeconds == false && parsed.timeHasSeconds))
+            val shouldUpdateObservedMerchant = samePlatform &&
+                confidenceOk &&
+                RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(payloadAfterPromoted.observedMerchant) == null &&
+                RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsed.merchant) != null
+            val enrichedObservedMerchant = if (shouldUpdateObservedMerchant) {
+                parsed.merchant?.trim()?.takeIf { it.isNotEmpty() } ?: payloadAfterPromoted.observedMerchant
+            } else {
+                payloadAfterPromoted.observedMerchant
+            }
             val updatedMetadataPayload = payloadAfterPromoted.copy(
                 platformTradeIds = mergedPlatformIds,
                 merchantOrderNos = mergedMerchantNos,
+                observedMerchant = enrichedObservedMerchant,
                 observedOccurredAt = if (shouldUpdateObservedTime) parsed.occurredAtEpochMs else payloadAfterPromoted.observedOccurredAt,
                 observedTimeHasSeconds = if (shouldUpdateObservedTime) parsed.timeHasSeconds else payloadAfterPromoted.observedTimeHasSeconds,
                 timeEvidenced = if (shouldUpdateObservedTime) {
@@ -3444,7 +3486,7 @@ class RecognitionRepository(
                 ?: AutomationPlatform.fromPackage(existing.sourcePackage)
             WeChatAccountMatcher.matchAccount(
                 paymentChannelHint = parsed.transferToAccountHint,
-                ephemeralCardTail4 = null,
+                ephemeralCardTail4 = parsed.ephemeralTransferToCardTail4,
                 accounts = activeAccounts,
                 platform = matchPlatform,
             )?.id
@@ -3746,10 +3788,9 @@ class RecognitionRepository(
             toOccurredAt = t + LEDGER_NEAR_TIME_ADVISORY_WINDOW_MS,
         ).map { it.checked() }
         if (candidates.isEmpty()) return null
-        val incomingMerchantNorm = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsed.merchant)
         val matched = candidates.firstOrNull { tx ->
-            val txMerchantNorm = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(tx.merchant)
-            !(incomingMerchantNorm != null && txMerchantNorm != null && incomingMerchantNorm != txMerchantNorm)
+            RecognitionIdentityHelpers.classifyHistoryBackfillMerchant(tx.merchant, parsed.merchant) !=
+                RecognitionIdentityHelpers.HistoryMerchantMatch.CONFLICT
         } ?: return null
         val merchantLabel = matched.merchant?.trim()?.takeIf { it.isNotEmpty() } ?: "同类账单"
         return "账本1分钟内已有同金额记录（$merchantLabel · ¥${Money.format(matched.settlementMinor)}），已保留草稿请核对是否重复"
@@ -3791,9 +3832,12 @@ class RecognitionRepository(
         const val SAME_AMOUNT_ADVISORY_WINDOW_MS = 600_000L
         const val HISTORY_BACKFILL_LEAD_MS = 3_000L
         const val HISTORY_BACKFILL_LAG_MS = 15_000L
+        const val HISTORY_ORDER_TIME_BACKFILL_LAG_MS = 60_000L
         const val HISTORY_ADVISORY_LEAD_MS = 5_000L
         const val HISTORY_ADVISORY_LAG_MS = 60_000L
+        const val HISTORY_ORDER_TIME_ADVISORY_LAG_MS = 180_000L
         const val HISTORY_MINUTE_ADVISORY_LAG_MS = 75_000L
+        const val HISTORY_ORDER_MINUTE_ADVISORY_LAG_MS = 195_000L
         const val LEDGER_NEAR_TIME_ADVISORY_WINDOW_MS = 60_000L
         private val VALID_TIME_PRECISIONS = setOf("EXACT", "MINUTE", "DAY")
 

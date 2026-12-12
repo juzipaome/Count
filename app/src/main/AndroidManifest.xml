@@ -16,6 +16,7 @@
         <package android:name="com.taobao.taobao" />
         <package android:name="com.ss.android.ugc.aweme" />
         <package android:name="com.xunmeng.pinduoduo" />
+        <package android:name="com.jingdong.app.mall" />
     </queries>
     <!-- Miuix Glass uses solid surfaces when the API 33 shader path is unavailable. -->
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />

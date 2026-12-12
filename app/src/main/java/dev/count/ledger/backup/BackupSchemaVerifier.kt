@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import dev.count.ledger.data.LedgerDatabase
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -14,7 +15,7 @@ internal fun verifyCanonicalSchemaAgainstSeedAsset(
 ) {
     val seedTemp = File(appContext.cacheDir, "seed-ref-${UUID.randomUUID()}.db")
     try {
-        appContext.assets.open("db/p10.db").use { input ->
+        appContext.assets.open("db/p${LedgerDatabase.CURRENT_SCHEMA_VERSION}.db").use { input ->
             seedTemp.outputStream().use { out -> input.copyTo(out) }
         }
         SQLiteDatabase.openDatabase(
@@ -56,7 +57,7 @@ internal fun verifyCanonicalSchemaAgainstSeedAsset(
             check(actual.keys == expected.keys) {
                 val missing = expected.keys - actual.keys
                 val extra = actual.keys - expected.keys
-                "数据库结构与 Schema 10 规范不一致（缺少=$missing，多余=$extra）"
+                "数据库结构与 Schema ${LedgerDatabase.CURRENT_SCHEMA_VERSION} 规范不一致（缺少=$missing，多余=$extra）"
             }
 
             for ((key, expEntry) in expected) {

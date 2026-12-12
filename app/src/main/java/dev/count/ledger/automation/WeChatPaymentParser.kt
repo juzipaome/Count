@@ -62,6 +62,7 @@ data class WeChatParsedDraft(
     val itemNames: List<String> = emptyList(),
     val discountMinor: Long = 0L,
     val transferToAccountHint: String? = null,
+    val ephemeralTransferToCardTail4: String? = null,
     val timeHasSeconds: Boolean = false,
     val matchedTimeLabel: String? = null,
 )
@@ -125,6 +126,7 @@ object WeChatPaymentParser {
     private val failedOrCancelledMarkers = listOf(
         "支付失败", "付款失败", "交易失败", "扣款失败", "已取消", "取消支付",
         "订单已关闭", "交易已关闭", "超时未支付", "支付已取消",
+        "提现失败", "充值失败", "转入失败", "转出失败", "提现已取消", "充值已取消", "银行退票",
         "已过期",
     )
     private val pendingOrCheckoutMarkers = listOf(
@@ -163,10 +165,11 @@ object WeChatPaymentParser {
     )
     internal val strictPlatformTradeIdLabels = listOf(
         "支付宝交易号", "交易单号", "交易订单号", "支付单号", "支付流水号", "支付机构流水号",
-        "付款单号", "转账单号", "收款单号", "红包单号", "交易号", "流水号",
+        "付款单号", "转账单号", "收款单号", "红包单号", "提现单号", "充值单号", "转入单号", "转出单号",
+        "交易号", "流水号",
     )
     internal val refundFallbackAliasLabels = listOf(
-        "商户单号", "商户订单号", "商家订单号", "订单编号", "订单号",
+        "商户单号", "商户订单号", "商家订单号", "总订单编号", "订单编号", "订单号",
     )
     internal val strictRefundTimeLabels = listOf(
         "退款时间", "退款到账时间", "退款完成时间", "退款受理时间", "到账时间", "退款完成", "受理时间",
@@ -175,9 +178,23 @@ object WeChatPaymentParser {
         "原订单", "原交易", "订单完成", "交易完成", "支付完成", "付款完成",
         "支付时间", "付款时间", "交易时间", "创建时间", "下单时间", "转账时间", "收款时间", "领取时间", "成交时间",
     )
+    private val wechatTransferMarkers = listOf(
+        "零钱提现", "提现至", "提现银行", "提现单号", "提现金额",
+        "零钱充值", "充值金额", "充值单号",
+        "零钱通转入", "转入零钱通", "零钱通转出", "从零钱通转出",
+    )
+    private val transferAmountLabels = listOf(
+        "提现金额", "充值金额", "转入金额", "转出金额", "实际支付", "付款金额", "实付",
+    )
+    private val transferTimeLabels = listOf(
+        "申请时间", "到账时间", "提交时间", "提现时间", "充值时间", "转入时间", "转出时间",
+    )
+    private val withdrawalSubmissionTimeLabels = listOf("申请时间", "受理时间", "提交时间")
+    private val transferChannelLabels = listOf(
+        "提现银行", "提现至", "收款银行", "收款账户", "转出至", "到账银行", "充值银行", "付款银行", "到账账户",
+    )
     private val internalAccountMoveMarkers = listOf(
-        "零钱提现", "提现至", "提现金额", "零钱充值", "充值成功",
-        "零钱通转入", "零钱通转出", "银行卡转入", "银行卡转出",
+        "银行卡转入", "银行卡转出",
         "赠送亲属卡", "亲属卡额度", "还款成功",
     )
     private val historyListOrChatMarkers = listOf(
@@ -229,7 +246,7 @@ object WeChatPaymentParser {
     )
     private val discountPromoExclusionMarkers = listOf(
         "领", "抽", "送", "最高", "有机会", "抽奖", "可省", "预计返",
-        "即将过期", "邀请好友", "开通", "广告", "免单", "立减金即将",
+        "即将过期", "邀请好友", "开通", "广告", "免单", "立减金即将", "补贴金", "现金余额",
     )
     private val discountFeeExclusionMarkers = listOf(
         "配送费", "运费", "打包费", "餐盒费", "服务费", "手续费", "运费险",
@@ -253,11 +270,14 @@ object WeChatPaymentParser {
     private val noteLabels = listOf("付款备注", "转账说明", "收款备注")
     private val walletFreeTextLabels = noteLabels + listOf("备注", "支付说明", "商品说明", "交易备注")
     private val metadataLinePrefixes = listOf(
-        "交易单号", "付款单号", "转账单号", "收款单号", "红包单号", "商户单号", "商户订单号", "商家订单号", "支付单号", "订单号",
+        "交易单号", "付款单号", "转账单号", "收款单号", "红包单号", "提现单号", "充值单号", "转入单号", "转出单号",
+        "商户单号", "商户订单号", "商家订单号", "支付单号", "订单号",
         "退款单号", "退款交易号", "退款流水号",
         "支付时间", "转账时间", "交易时间", "付款时间", "收款时间", "领取时间", "下单时间",
+        "申请时间", "提交时间", "提现时间", "充值时间", "转入时间", "转出时间",
         "退款时间", "到账时间", "受理时间",
         "付款方式", "支付方式", "收款方式", "扣款方式", "支付渠道", "收款账户",
+        "提现银行", "充值银行", "提现金额", "充值金额", "转入金额", "转出金额", "转出至", "转入至",
         "退款方式", "退款至", "退回至", "退回方式", "退款去向", "退回账户", "退款账户",
         "退款进度", "退款商品", "扣款账单", "关联记录",
         "收单机构", "当前状态", "商户全称", "付款商家",
@@ -354,6 +374,18 @@ object WeChatPaymentParser {
                 return WeChatParseOutcome.Ignored("history_detail_disabled")
             }
             return parseHistoryRefundDetail(healedLines, rawNormalizedLines, snapshot.capturedAtEpochMs)
+        }
+        if (wechatTransferMarkers.any { joinedText.contains(it) } ||
+            (joinedText.contains("充值成功") && (joinedText.contains("零钱") || joinedText.contains("零钱通")))
+        ) {
+            parseWeChatInternalTransfer(
+                lines = healedLines,
+                rawLinesWithoutMasking = rawNormalizedLines,
+                joinedText = joinedText,
+                capturedAtEpochMs = snapshot.capturedAtEpochMs,
+                allowHistoryDetail = allowHistoryDetail,
+            )?.let { return it }
+            return WeChatParseOutcome.Ignored("internal_account_transfer")
         }
         if (internalAccountMoveMarkers.any { joinedText.contains(it) }) {
             return WeChatParseOutcome.Ignored("internal_account_transfer")
@@ -1268,6 +1300,213 @@ object WeChatPaymentParser {
             if (minor > 0L) minor else null
         }.getOrNull()
 
+    private fun parseWeChatInternalTransfer(
+        lines: List<String>,
+        rawLinesWithoutMasking: List<String>,
+        joinedText: String,
+        capturedAtEpochMs: Long,
+        allowHistoryDetail: Boolean,
+    ): WeChatParseOutcome? {
+        val isWithdrawal = joinedText.contains("零钱提现") ||
+            joinedText.contains("提现至") ||
+            joinedText.contains("提现银行") ||
+            joinedText.contains("提现单号") ||
+            joinedText.contains("提现金额")
+        val isTopUp = !isWithdrawal && (
+            joinedText.contains("零钱充值") ||
+                joinedText.contains("充值金额") ||
+                joinedText.contains("充值单号") ||
+                (joinedText.contains("充值成功") && (joinedText.contains("零钱") || joinedText.contains("零钱通")))
+            )
+        val isLqtMove = !isWithdrawal && !isTopUp && (
+            joinedText.contains("零钱通转入") ||
+                joinedText.contains("转入零钱通") ||
+                joinedText.contains("零钱通转出") ||
+                joinedText.contains("从零钱通转出")
+            )
+        if (!isWithdrawal && !isTopUp && !isLqtMove) return null
+
+        val isHistoryDetail = historyDetailMarkers.any { joinedText.contains(it) } ||
+            joinedText.contains("提现单号") ||
+            joinedText.contains("充值单号") ||
+            joinedText.contains("转入单号") ||
+            joinedText.contains("转出单号") ||
+            joinedText.contains("申请时间") ||
+            joinedText.contains("到账时间") ||
+            joinedText.contains("当前状态")
+        val hasWithdrawalSubmission = joinedText.contains("提现申请已提交") ||
+            joinedText.contains("提现已受理") || joinedText.contains("已提交提现")
+        val arrivalTime = if (isHistoryDetail) {
+            extractTransferFieldTime(lines, capturedAtEpochMs, "到账时间")
+        } else {
+            null
+        }
+        if (isHistoryDetail) {
+            if (!allowHistoryDetail) {
+                return WeChatParseOutcome.Ignored("history_detail_disabled")
+            }
+            val hasTerminalFailureMarker = joinedText.contains("失败") ||
+                joinedText.contains("已退回") ||
+                joinedText.contains("已撤销") ||
+                joinedText.contains("已取消")
+            val hasAcceptedOrCompletedMarker = hasWithdrawalSubmission ||
+                joinedText.contains("提现成功") ||
+                joinedText.contains("充值成功") ||
+                joinedText.contains("转入成功") ||
+                joinedText.contains("转出成功") ||
+                joinedText.contains("已到账") ||
+                joinedText.contains("已存入") ||
+                joinedText.contains("已完成") ||
+                arrivalTime != null
+            if (hasTerminalFailureMarker || !hasAcceptedOrCompletedMarker) {
+                return WeChatParseOutcome.Ignored("pending_or_checkout")
+            }
+        } else {
+            val hasAcceptedOrCompletedImmediateAnchor = hasWithdrawalSubmission ||
+                joinedText.contains("提现成功") ||
+                joinedText.contains("充值成功") ||
+                joinedText.contains("转入成功") ||
+                joinedText.contains("转出成功") ||
+                joinedText.contains("已到账") ||
+                joinedText.contains("已存入")
+            if (!hasAcceptedOrCompletedImmediateAnchor) {
+                return WeChatParseOutcome.Ignored("pending_or_checkout")
+            }
+        }
+
+        val (amountMinor, amountStatus) = extractAmount(
+            lines = lines,
+            allowNegativeExpense = false,
+            allowPositiveIncome = false,
+            customActualPaidLabels = transferAmountLabels,
+        )
+        if (amountStatus == AmountExtractionStatus.MISSING) {
+            return WeChatParseOutcome.Ignored("awaiting_bill_amount")
+        }
+
+        fun extractInlineOrNextValue(labels: List<String>): String? {
+            for (label in labels) {
+                for (i in lines.indices) {
+                    val line = lines[i]
+                    val matched = line == label || line.startsWith("$label:") ||
+                        line.startsWith("$label：") || line.startsWith("$label ")
+                    if (matched) {
+                        val inline = line.removePrefix(label).trimStart(':', '：', ' ')
+                        if (inline.isNotBlank() && !isNonAmountMetadataLine(inline) && inline !in paymentMethodIgnoredNextValues) {
+                            return cleanPaymentMethodHint(maskSensitiveCards(inline))
+                        }
+                        val next = lines.getOrNull(i + 1)
+                        if (!next.isNullOrBlank() && !isNonAmountMetadataLine(next) && next !in paymentMethodIgnoredNextValues) {
+                            return cleanPaymentMethodHint(maskSensitiveCards(next))
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        fun extractWithdrawalTitleBank(): String? {
+            val titleLine = lines.firstOrNull { it.contains("提现-到") } ?: return null
+            val after = titleLine.substringAfter("提现-到").substringBefore(',').substringBefore('，').trim()
+            return after.takeIf { it.isNotEmpty() }?.let { cleanPaymentMethodHint(maskSensitiveCards(it)) }
+        }
+
+        val sourceHint: String?
+        val toHint: String?
+        val sceneTag: String
+        val noteText: String
+        when {
+            isWithdrawal -> {
+                sourceHint = if (joinedText.contains("零钱通") && !joinedText.contains("零钱提现")) "零钱通" else "零钱"
+                toHint = extractInlineOrNextValue(listOf("提现银行", "提现至", "收款银行", "收款账户", "转出至", "到账银行"))
+                    ?: extractWithdrawalTitleBank()
+                sceneTag = "提现"
+                noteText = if (toHint != null) "${sourceHint}提现至$toHint" else "${sourceHint}提现"
+            }
+            isTopUp -> {
+                sourceHint = extractPaymentMethodHint(lines)
+                    ?: extractInlineOrNextValue(listOf("充值银行", "付款银行"))
+                toHint = if (joinedText.contains("零钱通")) "零钱通" else "零钱"
+                sceneTag = "充值"
+                noteText = "零钱充值"
+            }
+            else -> {
+                val isTransferOut = joinedText.contains("零钱通转出") || joinedText.contains("从零钱通转出")
+                val hasStandaloneWalletBalance = lines.any { line ->
+                    val stripped = line.replace("零钱通", "")
+                    stripped == "零钱" ||
+                        stripped.contains("到零钱") ||
+                        stripped.contains("至零钱") ||
+                        stripped.contains("从零钱") ||
+                        stripped.contains("零钱转入")
+                }
+                if (isTransferOut) {
+                    sourceHint = "零钱通"
+                    toHint = extractInlineOrNextValue(listOf("转出至", "到账账户", "提现银行", "到账银行", "收款账户"))
+                        ?: if (hasStandaloneWalletBalance) "零钱" else null
+                    sceneTag = "零钱通"
+                    noteText = "零钱通转出"
+                } else {
+                    sourceHint = extractPaymentMethodHint(lines)
+                        ?: if (hasStandaloneWalletBalance) "零钱" else null
+                    toHint = "零钱通"
+                    sceneTag = "零钱通"
+                    noteText = "转入零钱通"
+                }
+            }
+        }
+
+        val tradeId = extractTradeId(lines, labels = strictPlatformTradeIdLabels)
+        val platformTradeIds = extractAllTradeIds(lines, labels = strictPlatformTradeIdLabels)
+        val merchantOrderNos = extractAllTradeIds(lines, labels = refundFallbackAliasLabels)
+        val occurredTime = if (isWithdrawal && (hasWithdrawalSubmission || joinedText.contains("到账时间"))) {
+            withdrawalSubmissionTimeLabels.firstNotNullOfOrNull { label ->
+                extractTransferFieldTime(lines, capturedAtEpochMs, label)
+            } ?: arrivalTime
+                ?: extractTransferFieldTime(lines, capturedAtEpochMs, "提现时间")
+                ?: ExtractedOccurredAt(capturedAtEpochMs, evidenced = false, hasSeconds = false)
+        } else {
+            extractOccurredAtDetailed(lines, capturedAtEpochMs, labels = timeLabels + transferTimeLabels)
+        }
+        val sourceCardTail4 = extractEphemeralCardTail4ForHint(rawLinesWithoutMasking, sourceHint)
+        val toCardTail4 = extractEphemeralCardTail4ForHint(rawLinesWithoutMasking, toHint)
+        val evidence = buildEvidenceLines(lines)
+        val pageType = if (isHistoryDetail) PAGE_HISTORY_DETAIL else PAGE_PAYMENT_SUCCESS
+        val summary = buildRawSummary(
+            merchant = noteText,
+            amountMinor = amountMinor,
+            amountStatus = amountStatus,
+            evidence = evidence,
+            pageType = pageType,
+            transactionType = AutomationDraftPayload.TX_TYPE_TRANSFER,
+        )
+        return WeChatParseOutcome.Accepted(
+            WeChatParsedDraft(
+                amountMinor = amountMinor,
+                amountStatus = amountStatus,
+                merchant = noteText,
+                occurredAtEpochMs = occurredTime.epochMs,
+                timeEvidenced = occurredTime.evidenced,
+                tradeId = tradeId,
+                rawSummary = summary,
+                evidenceLines = evidence,
+                paymentChannelHint = sourceHint,
+                ephemeralCardTail4 = sourceCardTail4,
+                transferToAccountHint = toHint,
+                ephemeralTransferToCardTail4 = toCardTail4,
+                pageType = pageType,
+                transactionType = AutomationDraftPayload.TX_TYPE_TRANSFER,
+                note = noteText,
+                sceneTag = sceneTag,
+                noteAutoGenerated = true,
+                platformTradeIds = platformTradeIds,
+                merchantOrderNos = merchantOrderNos,
+                timeHasSeconds = occurredTime.hasSeconds,
+                matchedTimeLabel = occurredTime.matchedLabel,
+            ),
+        )
+    }
+
     private fun parseHistoryRefundDetail(
         lines: List<String>,
         rawLinesWithoutMasking: List<String>,
@@ -1520,6 +1759,24 @@ object WeChatPaymentParser {
         return found.toList()
     }
 
+    private fun extractTransferFieldTime(lines: List<String>, capturedAtEpochMs: Long, label: String): ExtractedOccurredAt? =
+        lines.indices.firstNotNullOfOrNull { index ->
+            val line = lines[index]
+            if (!lineMatchesTimeLabelStrict(line, label)) return@firstNotNullOfOrNull null
+            val value = line.trim().removePrefix(label).trimStart(':', '：', ' ')
+                .ifBlank { lines.getOrNull(index + 1).orEmpty() }.trim()
+            if (!fullDateTimeSecRegex.matches(value) && !cnDateTimeRegex.matches(value) && !shortDateTimeRegex.matches(value)) {
+                return@firstNotNullOfOrNull null
+            }
+            extractOccurredAtDetailed(
+                lines = listOf(label, value),
+                capturedAtEpochMs = capturedAtEpochMs,
+                labels = listOf(label),
+                requireMatchedLabel = true,
+                refundTimeOnly = false,
+            ).takeIf { it.evidenced && it.epochMs <= capturedAtEpochMs }
+        }
+
     private fun lineMatchesTimeLabelStrict(line: String, label: String): Boolean {
         val trimmed = line.trim()
         if (trimmed == label) return true
@@ -1711,6 +1968,9 @@ object WeChatPaymentParser {
             !remainder.startsWith("设置") && !remainder.startsWith("管理")
         }
 
+    internal fun cleanPaymentMethodHint(raw: String): String =
+        raw.trim().trimEnd('>', '›', '»', '＞', ' ').trim().take(40)
+
     internal fun extractPaymentMethodHint(lines: List<String>): String? {
         for (i in lines.indices) {
             val line = lines[i]
@@ -1718,11 +1978,11 @@ object WeChatPaymentParser {
             if (label != null) {
                 val inline = line.removePrefix(label).trimStart(':', '：', ' ')
                 if (inline.isNotBlank() && !isNonAmountMetadataLine(inline) && inline !in paymentMethodIgnoredNextValues) {
-                    return maskSensitiveCards(inline).take(40)
+                    return cleanPaymentMethodHint(maskSensitiveCards(inline))
                 }
                 val next = lines.getOrNull(i + 1)
                 if (!next.isNullOrBlank() && !isNonAmountMetadataLine(next) && next !in paymentMethodIgnoredNextValues) {
-                    return maskSensitiveCards(next).take(40)
+                    return cleanPaymentMethodHint(maskSensitiveCards(next))
                 }
             }
         }
@@ -1734,7 +1994,39 @@ object WeChatPaymentParser {
         }
         lines.firstOrNull { line ->
             line == "零钱通" || line == "零钱" || standaloneMaskedCardRegex.matches(line)
-        }?.let { return it.take(40) }
+        }?.let { return cleanPaymentMethodHint(it) }
+        return null
+    }
+
+    internal fun extractEphemeralCardTail4ForHint(
+        rawLinesWithoutMasking: List<String>,
+        maskedHint: String?,
+    ): String? {
+        val cleanHint = maskedHint?.let(::cleanPaymentMethodHint)?.takeIf { it.isNotEmpty() } ?: return null
+        val channelLabels = paymentMethodLabels + transferChannelLabels
+        for (line in rawLinesWithoutMasking) {
+            if (cleanPaymentMethodHint(maskSensitiveCards(line)) == cleanHint) {
+                cardTailExtractRegex.find(line)?.groupValues?.getOrNull(1)?.let { return it }
+            }
+            val afterColon = line.substringAfter('：', "").ifEmpty { line.substringAfter(':', "") }.trim()
+            if (afterColon.isNotEmpty() && cleanPaymentMethodHint(maskSensitiveCards(afterColon)) == cleanHint) {
+                cardTailExtractRegex.find(afterColon)?.groupValues?.getOrNull(1)?.let { return it }
+            }
+            for (label in channelLabels) {
+                if (line.startsWith(label)) {
+                    val inline = line.removePrefix(label).trimStart(':', '：', ' ')
+                    if (inline.isNotEmpty() && cleanPaymentMethodHint(maskSensitiveCards(inline)) == cleanHint) {
+                        cardTailExtractRegex.find(inline)?.groupValues?.getOrNull(1)?.let { return it }
+                    }
+                }
+            }
+            if (line.contains("提现-到")) {
+                val titleBank = line.substringAfter("提现-到").substringBefore(',').substringBefore('，').trim()
+                if (titleBank.isNotEmpty() && cleanPaymentMethodHint(maskSensitiveCards(titleBank)) == cleanHint) {
+                    cardTailExtractRegex.find(titleBank)?.groupValues?.getOrNull(1)?.let { return it }
+                }
+            }
+        }
         return null
     }
 
@@ -1759,8 +2051,9 @@ object WeChatPaymentParser {
             }
         }
         if (maskedHint != null) {
+            val cleanHint = cleanPaymentMethodHint(maskedHint)
             for (line in rawLinesWithoutMasking) {
-                if (maskSensitiveCards(line).take(40) == maskedHint) {
+                if (cleanPaymentMethodHint(maskSensitiveCards(line)) == cleanHint) {
                     cardTailExtractRegex.find(line)?.groupValues?.getOrNull(1)?.let { return it }
                 }
             }

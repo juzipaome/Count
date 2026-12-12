@@ -62,6 +62,15 @@ enum class AutomationPlatform(
         packages = setOf("com.xunmeng.pinduoduo"),
         settingsKey = "auto_record_pinduoduo_enabled",
         isWallet = false,
+    ),
+    JD(
+        id = "JD",
+        displayName = "京东",
+        shortName = "京东",
+        primaryPackage = "com.jingdong.app.mall",
+        packages = setOf("com.jingdong.app.mall"),
+        settingsKey = "auto_record_jd_enabled",
+        isWallet = false,
     );
 
     fun defaultOperationKeyPrefix(): String = "auto-${id.lowercase()}-"

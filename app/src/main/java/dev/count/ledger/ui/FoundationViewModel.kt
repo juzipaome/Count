@@ -831,6 +831,18 @@ class FoundationViewModel(
                 "交易时间：2026-11-22 14:30:00",
                 "交易单号：PDD$now",
             )
+            AutomationPlatform.JD -> "com.jd.lib.cashier.CashierPaySuccessActivity" to listOf(
+                "账单详情",
+                "京东平台商户(调试样例)",
+                "-11.72",
+                "交易成功",
+                "支付方式",
+                "工商银行储蓄卡 (6384)",
+                "创建时间",
+                "2026-12-09 10:35:36",
+                "总订单编号",
+                "JD$now",
+            )
         }
         val result = repository.recognition.ingestSnapshot(
             WeChatCaptureSnapshot(

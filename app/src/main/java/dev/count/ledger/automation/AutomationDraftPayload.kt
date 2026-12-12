@@ -583,8 +583,10 @@ data class AutomationDraftPayload(
         fun isReceiptType(type: String?): Boolean = type in RECEIPT_TYPES
 
         private val genericPlatformMerchants = setOf(
-            "美团", "美团外卖", "淘宝", "淘宝网", "天猫", "抖音", "抖音支付", "抖音商城",
-            "拼多多", "多多支付", "拼多多平台商户", "拼多多商城", "支付宝", "微信支付",
+            "美团", "美团外卖", "美团支付", "淘宝", "淘宝网", "天猫", "抖音", "抖音支付", "抖音商城",
+            "拼多多", "多多支付", "拼多多平台商户", "拼多多商城",
+            "京东", "京东支付", "京东平台商户", "京东商城",
+            "支付宝", "微信支付",
         )
 
         internal fun isGenericPlatformMerchant(name: String?): Boolean =

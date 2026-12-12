@@ -189,6 +189,34 @@ object AutomationWindowPolicy {
         "WebView", "Hybrid", "Lego", "Uno",
     )
 
+    private val jdDirectExact = setOf(
+        "com.jingdong.app.mall.pay.PaySuccessActivity",
+        "com.jd.lib.cashier.CashierPaySuccessActivity",
+        "com.jd.lib.bill.BillDetailActivity",
+    )
+    private val jdArmedContainerPrefixes = listOf(
+        "com.jd.lib.cashier.",
+        "com.jingdong.common.cashier.",
+        "com.jingdong.app.mall.pay.",
+        "com.jd.lib.bill.",
+        "com.alipay.android.msp.",
+    )
+    private val jdArmSimpleHints = listOf(
+        "OrderConfirm", "ConfirmOrder", "Checkout", "Settle", "Settlement",
+    )
+    private val jdBlockedExact = setOf(
+        "com.jingdong.app.mall.MainFrameActivity",
+        "com.jingdong.app.mall.main.MainActivity",
+        "com.jingdong.app.mall.SplashActivity",
+    )
+    private val jdBlockedSimpleHints = listOf(
+        "MainFrame", "HomeActivity", "Splash", "Welcome", "Search", "Cart",
+        "GoodsDetail", "ProductDetail", "OrderList", "Live", "Video", "Setting",
+    )
+    private val jdArmedContainerHints = listOf(
+        "Cashier", "WebActivity", "CommonWebActivity", "WebView", "Hybrid", "Manto", "ContainerActivity", "OrderDetail", "IndexActivity",
+    )
+
     private val wechatEarlyAbortMarkers = setOf(
         "零钱明细", "筛选交易", "查找交易", "收支统计", "收支明细", "账单统计",
     )
@@ -228,6 +256,8 @@ object AutomationWindowPolicy {
         "com.bytedance.",
         "com.volcengine.",
         "com.xunmeng.",
+        "com.jingdong.",
+        "com.jd.",
     )
     private val dialogLikeClassHints = listOf(
         "Dialog", "Popup", "BottomSheet", "HalfScreen", "Toast", "Menu",
@@ -243,6 +273,7 @@ object AutomationWindowPolicy {
             AutomationPlatform.TAOBAO -> evaluateTaobao(name, simple)
             AutomationPlatform.DOUYIN -> evaluateDouyin(name, simple)
             AutomationPlatform.PINDUODUO -> evaluatePinduoduo(name, simple)
+            AutomationPlatform.JD -> evaluateJd(name, simple)
         }
     }
 
@@ -380,6 +411,23 @@ object AutomationWindowPolicy {
         return ActivityAccessDecision.BLOCK
     }
 
+    private fun evaluateJd(name: String, simple: String): ActivityAccessDecision {
+        if (name in jdBlockedExact) return ActivityAccessDecision.BLOCK
+        if (name in jdDirectExact) return ActivityAccessDecision.ALLOW_DIRECT
+        if (jdBlockedSimpleHints.any { simple.contains(it, ignoreCase = true) }) {
+            return ActivityAccessDecision.BLOCK
+        }
+        if (jdArmSimpleHints.any { simple.contains(it, ignoreCase = true) }) {
+            return ActivityAccessDecision.ARM_CHECKOUT_ONLY
+        }
+        if (jdArmedContainerHints.any { name.contains(it, ignoreCase = true) } ||
+            jdArmedContainerPrefixes.any { name.startsWith(it) }
+        ) {
+            return ActivityAccessDecision.ALLOW_IF_CHECKOUT_ARMED
+        }
+        return ActivityAccessDecision.BLOCK
+    }
+
     fun isWalletPaymentActivity(platform: AutomationPlatform, className: String?): Boolean {
         val name = className?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         return when (platform) {
@@ -429,6 +477,7 @@ object AutomationWindowPolicy {
         AutomationPlatform.MEITUAN -> meituanEarlyAbortMarkers
         AutomationPlatform.TAOBAO,
         AutomationPlatform.DOUYIN,
+        AutomationPlatform.JD,
         -> commerceEarlyAbortMarkers
         AutomationPlatform.PINDUODUO -> pinduoduoEarlyAbortMarkers
     }
@@ -468,6 +517,7 @@ object AutomationWindowPolicy {
             AutomationPlatform.TAOBAO,
             AutomationPlatform.DOUYIN,
             AutomationPlatform.PINDUODUO,
+            AutomationPlatform.JD,
             -> {
                 val abortMarkers = earlyAbortMarkersFor(platform)
                 if (lines.any { it in abortMarkers }) return true

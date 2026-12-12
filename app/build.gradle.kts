@@ -47,8 +47,8 @@ android {
         applicationId = "dev.count.ledger"
         minSdk = 30
         targetSdk = 36
-        versionCode = 46
-        versionName = "0.10.6-schema10"
+        versionCode = 47
+        versionName = "0.10.7-schema11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")

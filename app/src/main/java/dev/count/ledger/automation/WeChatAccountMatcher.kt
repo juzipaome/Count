@@ -15,6 +15,7 @@ object WeChatAccountMatcher {
     private val exactAlipayNames = setOf("支付宝余额", "支付宝账户余额")
     private val secondaryAlipayNames = setOf("支付宝", "支付宝钱包")
     private val pinduoduoWalletNames = setOf("多多钱包", "多多钱包余额", "拼多多钱包", "拼多多余额", "多多零钱")
+    private val jdWalletNames = setOf("京东钱包", "京东钱包余额", "京东零钱", "京东小金库", "小金库")
     private val genericThirdPartyWalletNames = setOf("微信", "微信支付", "微信钱包", "支付宝", "支付宝支付")
     private val creditChannelMarkers = listOf(
         "花呗", "借呗", "白条", "美团月付", "抖音月付", "月付", "先用后付", "分付", "信用购",
@@ -83,7 +84,8 @@ object WeChatAccountMatcher {
         accounts: List<Account>,
         platform: AutomationPlatform? = null,
     ): Account? {
-        val hintRaw = paymentChannelHint?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val hintRaw = paymentChannelHint?.trim()?.trimEnd('>', '›', '»', '＞', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
         val activeAccounts = accounts.filter { !it.archived && it.nature == "ASSET" }
         if (activeAccounts.isEmpty()) return null
 
@@ -179,6 +181,22 @@ object WeChatAccountMatcher {
             return eligible.filter {
                 val n = normalizeChannelName(it.name)
                 n.contains("多多钱包") || n.contains("拼多多")
+            }.singleOrNull()
+        }
+
+        // 2b-2. 京东钱包 / 京东小金库 (excludes 白条 / 信用卡).
+        if (hintNorm in jdWalletNames ||
+            (platform == AutomationPlatform.JD && hintNorm in setOf("钱包余额", "账户余额", "余额"))
+        ) {
+            val eligible = validCandidates.filter { account ->
+                val n = normalizeChannelName(account.name)
+                !n.contains("白条") && !n.contains("信用卡") && !n.contains("贷记卡")
+            }
+            val exact = eligible.filter { normalizeChannelName(it.name) in jdWalletNames }
+            if (exact.isNotEmpty()) return exact.singleOrNull()
+            return eligible.filter {
+                val n = normalizeChannelName(it.name)
+                n.contains("京东钱包") || n.contains("京东小金库") || n.contains("小金库")
             }.singleOrNull()
         }
 
@@ -359,6 +377,9 @@ object WeChatAccountMatcher {
         LINGQIANTONG,
         WECHAT_BALANCE,
         DUODUO_WALLET,
+        MEITUAN_BALANCE,
+        DOUYIN_BALANCE,
+        JD_WALLET,
         XIAOHEBAO,
         CREDIT_LINE,
         BANK_CARD,
@@ -380,7 +401,7 @@ object WeChatAccountMatcher {
     )
 
     private val genericWrapperWalletNames = setOf(
-        "微信", "微信支付", "支付宝", "支付宝支付", "抖音支付", "美团支付", "多多支付",
+        "微信", "微信支付", "支付宝", "支付宝支付", "抖音支付", "美团支付", "多多支付", "京东支付",
     )
 
     private fun extractCreditLineId(hint: String, platform: AutomationPlatform?): String? = when {
@@ -405,7 +426,7 @@ object WeChatAccountMatcher {
         explicitTail4: String?,
         platform: AutomationPlatform?,
     ): ChannelSignature {
-        val hintRaw = hint?.trim()?.takeIf { it.isNotEmpty() }
+        val hintRaw = hint?.trim()?.trimEnd('>', '›', '»', '＞', ' ')?.trim()?.takeIf { it.isNotEmpty() }
             ?: return ChannelSignature(ChannelSourceKind.UNKNOWN)
         if (isCombinedPaymentHint(hintRaw)) return ChannelSignature(ChannelSourceKind.UNKNOWN)
 
@@ -438,6 +459,21 @@ object WeChatAccountMatcher {
             (platform == AutomationPlatform.PINDUODUO && hintNorm in setOf("钱包余额", "账户余额", "余额"))
         ) {
             return ChannelSignature(ChannelSourceKind.DUODUO_WALLET)
+        }
+        if (hintNorm in setOf("美团余额", "美团钱包", "美团钱包余额") ||
+            (platform == AutomationPlatform.MEITUAN && hintNorm in setOf("余额", "账户余额", "钱包余额"))
+        ) {
+            return ChannelSignature(ChannelSourceKind.MEITUAN_BALANCE)
+        }
+        if (hintNorm in setOf("抖音零钱", "抖音钱包", "抖音余额") ||
+            (platform == AutomationPlatform.DOUYIN && hintNorm in setOf("余额", "账户余额", "钱包余额", "零钱"))
+        ) {
+            return ChannelSignature(ChannelSourceKind.DOUYIN_BALANCE)
+        }
+        if (hintNorm in jdWalletNames ||
+            (platform == AutomationPlatform.JD && hintNorm in setOf("钱包余额", "账户余额", "余额"))
+        ) {
+            return ChannelSignature(ChannelSourceKind.JD_WALLET)
         }
         if (hintCore.contains("小荷包") || hintNorm.contains("小荷包")) {
             val inner = extractInnerParenText(hintRaw)?.let(::normalizeChannelName)

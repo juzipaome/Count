@@ -6,4 +6,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/wechat_accessibility_service_description"
     android:notificationTimeout="50"
-    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.sankuai.meituan,com.sankuai.meituan.takeoutnew,com.taobao.taobao,com.ss.android.ugc.aweme,com.xunmeng.pinduoduo" />
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.sankuai.meituan,com.sankuai.meituan.takeoutnew,com.taobao.taobao,com.ss.android.ugc.aweme,com.xunmeng.pinduoduo,com.jingdong.app.mall" />

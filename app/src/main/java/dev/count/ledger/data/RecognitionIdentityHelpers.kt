@@ -12,6 +12,7 @@ internal object RecognitionIdentityHelpers {
         AutomationPlatform.TAOBAO to setOf("淘宝", "天猫", "淘天", "饿了么", "飞猪", "阿里", "菜鸟"),
         AutomationPlatform.DOUYIN to setOf("抖音", "字节跳动", "今日头条"),
         AutomationPlatform.PINDUODUO to setOf("拼多多", "多多", "寻梦"),
+        AutomationPlatform.JD to setOf("京东", "JD", "京喜"),
     )
     private val parentheticalSuffixRegex = Regex("""[（(][^()（）]*[)）]""")
     private val merchantPunctuationRegex = Regex("""[\s\-—_·.,。:：/\\()（）\[\]【】'"]+""")
@@ -59,6 +60,12 @@ internal object RecognitionIdentityHelpers {
         }
         return null
     }
+    enum class HistoryMerchantMatch {
+        MATCH,
+        UNSPECIFIED,
+        CONFLICT,
+    }
+
     internal val strictHistoryPaymentTimeLabels = setOf(
         "支付时间",
         "付款时间",
@@ -66,9 +73,19 @@ internal object RecognitionIdentityHelpers {
         "成交时间",
         "完成时间",
     )
+    private val historyBillOrderTimeLabels = setOf(
+        "下单时间",
+        "创建时间",
+    )
 
     fun isStrictHistoryPaymentTimeLabel(label: String?): Boolean =
         label?.trim() in strictHistoryPaymentTimeLabels
+
+    fun isHistoryOrderTimeLabel(label: String?): Boolean =
+        label?.trim() in historyBillOrderTimeLabels
+
+    fun isHistoryBackfillTimeLabel(label: String?): Boolean =
+        isStrictHistoryPaymentTimeLabel(label) || isHistoryOrderTimeLabel(label)
 
     fun normalizeHistoryMatchMerchant(name: String?): String? {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -80,6 +97,32 @@ internal object RecognitionIdentityHelpers {
             return null
         }
         return collapsed.lowercase()
+    }
+
+    private fun stripCorporateSuffix(norm: String): String {
+        val suffix = corporateNameSuffixes.firstOrNull { norm.endsWith(it) } ?: return norm
+        return norm.removeSuffix(suffix).trim()
+    }
+
+    private fun areBranchOrCorporateCompatible(normA: String, normB: String): Boolean {
+        if (normA == normB) return true
+        val (shorter, longer) = if (normA.length <= normB.length) normA to normB else normB to normA
+        if (shorter.length >= 2 &&
+            corporateNameSuffixes.any { longer.endsWith(it) } &&
+            longer.startsWith(shorter)
+        ) {
+            return true
+        }
+        val corpA = stripCorporateSuffix(normA)
+        val corpB = stripCorporateSuffix(normB)
+        if (corpA.length >= 2 && corpA == corpB) return true
+        val baseA = parentheticalSuffixRegex.replace(corpA, "").trim()
+        val baseB = parentheticalSuffixRegex.replace(corpB, "").trim()
+        val hasParenA = baseA != corpA
+        val hasParenB = baseB != corpB
+        // Allow one side having a branch/region parenthetical (e.g. "小象超市(测试店)" vs "小象超市"),
+        // while keeping two distinct explicit branches (e.g. "瑞幸咖啡(A店)" vs "瑞幸咖啡(B店)") strictly separate.
+        return (hasParenA xor hasParenB) && baseA.length >= 2 && baseA == baseB
     }
 
     fun areExactSecondMerchantsCompatible(a: String?, b: String?): Boolean {
@@ -94,10 +137,18 @@ internal object RecognitionIdentityHelpers {
         }
         if (peerA?.first == "QR_PAY" && peerA.second != null && peerA.second == normB) return true
         if (peerB?.first == "QR_PAY" && peerB.second != null && peerB.second == normA) return true
-        val (shorter, longer) = if (normA.length <= normB.length) normA to normB else normB to normA
-        return shorter.length >= 2 &&
-            corporateNameSuffixes.any { longer.endsWith(it) } &&
-            longer.startsWith(shorter)
+        return areBranchOrCorporateCompatible(normA, normB)
+    }
+
+    fun classifyHistoryBackfillMerchant(existingObserved: String?, incoming: String?): HistoryMerchantMatch {
+        val normExisting = normalizeHistoryMatchMerchant(existingObserved)
+        val normIncoming = normalizeHistoryMatchMerchant(incoming)
+        if (normExisting == null || normIncoming == null) return HistoryMerchantMatch.UNSPECIFIED
+        return if (areExactSecondMerchantsCompatible(normExisting, normIncoming)) {
+            HistoryMerchantMatch.MATCH
+        } else {
+            HistoryMerchantMatch.CONFLICT
+        }
     }
 
     fun isUnboundPaymentSuccessCandidate(
