@@ -464,21 +464,17 @@ private fun LedgerContent(
                 modifier = Modifier.semantics { testTagsAsResourceId = true },
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = {
-                    val snackbarBottomPadding = when {
-                        state.loading -> 0.dp
-                        currentRoute is CountRoute.Home -> 80.dp
-                        currentRoute is CountRoute.ExpenseNew ||
-                            currentRoute is CountRoute.AdjustmentNew ||
-                            currentRoute is CountRoute.AutomationDraft ||
-                            currentRoute is CountRoute.TransactionReceiptNew ||
-                            currentRoute is CountRoute.TransactionSettlementNew ||
-                            currentRoute is CountRoute.TransactionEdit -> 84.dp
-                        else -> 0.dp
+                    // The recording Scaffold places messages above its measured action area.
+                    val recording = currentRoute is CountRoute.ExpenseNew ||
+                        currentRoute is CountRoute.AdjustmentNew ||
+                        currentRoute is CountRoute.AutomationDraft ||
+                        currentRoute is CountRoute.TransactionReceiptNew ||
+                        currentRoute is CountRoute.TransactionSettlementNew ||
+                        currentRoute is CountRoute.TransactionEdit
+                    if (!recording || state.loading) {
+                        val bottom = if (!state.loading && currentRoute is CountRoute.Home) 80.dp else 0.dp
+                        SnackbarHost(state = snackbar, modifier = Modifier.imePadding().padding(bottom = bottom))
                     }
-                    SnackbarHost(
-                        state = snackbar,
-                        modifier = Modifier.imePadding().padding(bottom = snackbarBottomPadding),
-                    )
                 },
             ) {
             if (state.loading) {

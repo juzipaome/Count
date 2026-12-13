@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -170,21 +173,21 @@ internal fun ExpenseEditor(
             }
             ?: UUID.randomUUID().toString()
     }
-    val amountState = rememberSaveable(originalId, draftId) {
-        mutableStateOf(
+    val amountState = rememberSaveable(originalId, draftId, saver = TextFieldState.Saver) {
+        TextFieldState(
             original?.let { transaction ->
                 if (transaction.type == "ADJUSTMENT" && state.hidden) ""
                 else Money.format(if (transaction.type == "ADJUSTMENT") requireNotNull(initialAdjustmentTarget) else transaction.settlementMinor)
             } ?: initialDraftPayload?.amountMinor?.let(Money::format) ?: "",
         )
     }
-    var amount by amountState
+    val amount = amountState.text.toString()
     LaunchedEffect(state.hidden, originalId, initialAdjustmentTarget, type) {
         if (type == "ADJUSTMENT") {
             if (state.hidden) {
-                amount = ""
+                amountState.setTextAndPlaceCursorAtEnd("")
             } else if (original?.type == "ADJUSTMENT" && initialAdjustmentTarget != null && amount.isEmpty()) {
-                amount = Money.format(initialAdjustmentTarget)
+                amountState.setTextAndPlaceCursorAtEnd(Money.format(initialAdjustmentTarget))
             }
         }
     }
@@ -366,11 +369,9 @@ internal fun ExpenseEditor(
                 !original.merchant.isNullOrBlank() ||
                     original.billLocation().label() != null ||
                     editing?.items?.isNotEmpty() == true ||
-                    !original.note.isNullOrBlank() ||
                     editing?.tags?.isNotEmpty() == true ||
                     original.excludeFromStats ||
                     original.excludeFromBudget ||
-                    editing?.settlementCases?.isNotEmpty() == true ||
                     original.discountMinor > 0L
                 )),
         )
@@ -497,9 +498,7 @@ internal fun ExpenseEditor(
             occurredAt = automationDraft?.captureAt ?: System.currentTimeMillis(),
             utcOffsetMin = ZoneId.systemDefault().rules.getOffset(Instant.now()).totalSeconds / 60,
         )
-        val parsedAmount = confirmedAmountMinor ?: runCatching {
-            amount.trim().takeIf { it.isNotEmpty() }?.let(Money::parse)?.takeIf { it > 0L }
-        }.getOrNull()
+        val parsedAmount = confirmedAmountMinor ?: draftAmountMinor(amount, base.amountMinor)
         val selectedCat = childId.toLongOrNull() ?: rootId.toLongOrNull()
         val selectedAcc = accountId.toLongOrNull()
         val trimmedMerchant = merchant.trim().ifEmpty { null }
@@ -686,7 +685,7 @@ internal fun ExpenseEditor(
                 val products = if (type == "EXPENSE") productNames.mapIndexedNotNull { index, name ->
                     name.takeIf { it.isNotBlank() }?.let { ExpenseItem(it, productCategories[index].toLongOrNull()) }
                 } else emptyList()
-                val minor = Money.parse(amount)
+                val minor = Money.parse(amountState.text.toString())
                 if (!isAdjustment) require(minor > 0) { "金额必须大于0" }
                 val delta = if (isAdjustment) Math.subtractExact(minor, requireNotNull(previewBalance) { "调整前余额未知，请确认更早的期初" }) else minor
                 if (isAdjustment) require(delta != 0L) { "调整后余额与该时点余额相同，无需调整" }
@@ -1003,9 +1002,17 @@ internal fun ExpenseEditor(
             enabled = !busy && (!isAdjustment || (!state.hidden && previewBalance != null && adjustmentDelta != null && adjustmentDelta != 0L)),
             error = error,
             save = ::submitExpense,
+            amount = amountState.takeUnless { isAdjustment },
+            amountLabel = when (type) {
+                "TRANSFER" -> "转账金额"
+                "INCOME" -> "收入金额"
+                else -> "实付金额"
+            },
+            header = {
+                typeTabs()
+                draftBanner(null)
+            },
         ) {
-            typeTabs()
-            draftBanner(null)
             if (isAdjustment) {
                 if (state.hidden) {
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -1025,7 +1032,7 @@ internal fun ExpenseEditor(
                         openingAmount = ""
                         toOpeningAmount = ""
                     }
-                    FormText(amount, { amount = it }, "调整后余额", KeyboardType.Decimal)
+                    FormText(amount, amountState::setTextAndPlaceCursorAtEnd, "调整后余额", KeyboardType.Decimal)
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
@@ -1051,12 +1058,6 @@ internal fun ExpenseEditor(
                         },
                     )
                 }
-            } else {
-                FormText(amount, { amount = it }, when (type) {
-                    "TRANSFER" -> "转账金额"
-                    "INCOME" -> "收入金额"
-                    else -> "实付金额"
-                }, KeyboardType.Decimal, prominent = true)
             }
             if (!(isAdjustment && state.hidden)) {
                 if (!isTransfer && !isAdjustment) {
@@ -1081,37 +1082,53 @@ internal fun ExpenseEditor(
                         }
                     }
                 }
-                Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (!isAdjustment) ChoiceField(if (isTransfer) "转出账户" else "收支账户", accountId,
-                        state.accounts.filter { !it.archived || it.id.toString() == accountId }
-                            .map { it.id.toString() to it.name },
-                        inCard = false, compact = true) {
-                        accountId = it
-                        accountUserTouched = true
-                        accountIsMemorySuggested = false
-                        toAccountId = ""
-                        openingDate = LocalDate.now().minusDays(1).toString()
-                        openingAmount = ""
-                        toOpeningAmount = ""
+                val selectAccount: (String) -> Unit = {
+                    accountId = it
+                    accountUserTouched = true
+                    accountIsMemorySuggested = false
+                    toAccountId = ""
+                    openingDate = LocalDate.now().minusDays(1).toString()
+                    openingAmount = ""
+                    toOpeningAmount = ""
+                }
+                val selectTime: (String) -> Unit = {
+                    if (it != time && it != editorInitialTime) {
+                        autoPlace = null
+                        triedAutoLocation = true
                     }
-                    if (isTransfer) {
-                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                        ChoiceField("转入账户", toAccountId, state.accounts.filter {
-                            (!it.archived || it.id.toString() == toAccountId) && it.id != account?.id &&
-                                account != null
-                        }.map { it.id.toString() to it.name }, inCard = false, compact = true) {
-                            toAccountId = it
-                            toOpeningDate = LocalDate.now().minusDays(1).toString()
-                            toOpeningAmount = ""
-                        }
+                    time = it
+                }
+                val accounts = state.accounts.filter { !it.archived || it.id.toString() == accountId }
+                    .map { it.id.toString() to it.name }
+                val width = LocalWindowInfo.current.containerSize.width
+                val pairChoices = supportsBillLocation && with(LocalDensity.current) {
+                    width.toDp() >= 350.dp * fontScale.coerceAtLeast(1f)
+                }
+                if (pairChoices) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+                        ChoiceField("收支账户", accountId, accounts, modifier = Modifier.weight(1f), selected = selectAccount)
+                        DateTimePickerField(time, "交易时间", includeTime = true, modifier = Modifier.weight(1f),
+                            shortDate = true, onValueChange = selectTime)
                     }
-                    if (!isAdjustment) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                    DateTimePickerField(time, "交易时间", includeTime = true, compact = true) {
-                        if (it != time && it != editorInitialTime) {
-                            autoPlace = null
-                            triedAutoLocation = true
+                } else {
+                    Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (!isAdjustment) {
+                            ChoiceField(if (isTransfer) "转出账户" else "收支账户", accountId, accounts,
+                                inCard = false, compact = true, selected = selectAccount)
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         }
-                        time = it
+                        if (isTransfer) {
+                            ChoiceField("转入账户", toAccountId, state.accounts.filter {
+                                (!it.archived || it.id.toString() == toAccountId) && it.id != account?.id &&
+                                    account != null
+                            }.map { it.id.toString() to it.name }, inCard = false, compact = true) {
+                                toAccountId = it
+                                toOpeningDate = LocalDate.now().minusDays(1).toString()
+                                toOpeningAmount = ""
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        }
+                        DateTimePickerField(time, "交易时间", includeTime = true, compact = true, onValueChange = selectTime)
                     }
                 }
                 if (beforeOpening) {
@@ -1166,6 +1183,12 @@ internal fun ExpenseEditor(
                         )
                     }
                 }
+                if (type == "EXPENSE") {
+                    SettlementOptions(
+                        reimbursementCase, markReimbursement, { markReimbursement = it }, reimbursementExpected,
+                        aaCase, markAa, { markAa = it }, aaExpected, busy,
+                    )
+                }
                 val discountSummary = if (type == "EXPENSE") {
                     runCatching { parseOptionalDiscountMinor(discount) }.getOrNull()
                         ?.takeIf { it > 0L }
@@ -1173,11 +1196,26 @@ internal fun ExpenseEditor(
                 } else {
                     null
                 }
-                MoreRecordingInfo(moreInfoExpanded, { moreInfoExpanded = it }, summary = discountSummary) {
+                if (isAdjustment) {
+                    FormText(note, { note = it }, "原因（可选）")
+                } else MoreRecordingInfo(
+                    note = note,
+                    onNoteChange = { note = it; noteAutoGenerated = false },
+                    expanded = moreInfoExpanded,
+                    onChange = { moreInfoExpanded = it },
+                    summary = discountSummary,
+                    useSheet = original == null && !isAutomationDraft,
+                ) {
                     if (type == "EXPENSE") {
+                        if (markReimbursement && reimbursementCase == null) {
+                            FormText(reimbursementExpected, { reimbursementExpected = it }, "预计报销金额（可选）", KeyboardType.Decimal)
+                        }
+                        if (markAa && aaCase == null) {
+                            FormText(aaExpected, { aaExpected = it }, "预计 AA 金额（可选）", KeyboardType.Decimal)
+                        }
                         FormText(discount, { discount = it }, "优惠金额（可选）", KeyboardType.Decimal)
                     }
-                    if (supportsBillLocation) {
+                    if (supportsBillLocation && (isAutomationDraft || !original?.merchant.isNullOrBlank())) {
                         SmallTitle("商户与地点")
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
@@ -1186,8 +1224,10 @@ internal fun ExpenseEditor(
                             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                             BillLocationField(visiblePlace, busy, model, inCard = false) { userPlace = it }
                         }
+                    } else if (supportsBillLocation) {
+                        BillLocationField(visiblePlace, busy, model) { userPlace = it }
                     }
-                    if (type == "EXPENSE") {
+                    if (type == "EXPENSE" && (isAutomationDraft || editing?.items?.isNotEmpty() == true)) {
                         SmallTitle("商品")
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             productNames.forEachIndexed { index, name ->
@@ -1268,25 +1308,19 @@ internal fun ExpenseEditor(
                             )
                         }
                     }
-                    SmallTitle("备注与标签")
+                    SmallTitle("标签")
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                        Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
-                            FormText(note, { note = it; noteAutoGenerated = false }, if (isAdjustment) "原因（可选）" else "备注（可选）")
-                        }
-                        if (!isAdjustment) {
-                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                            LightweightTagSelector(
-                                selectedTags = selectedTags,
-                                existingTags = state.tags,
-                                enabled = !busy,
-                                onToggle = { tag ->
-                                    selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
-                                },
-                            )
-                        }
+                        LightweightTagSelector(
+                            selectedTags = selectedTags,
+                            existingTags = state.tags,
+                            enabled = !busy,
+                            onToggle = { tag ->
+                                selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
+                            },
+                        )
                     }
                     if (type == "EXPENSE" || type == "INCOME") {
-                        SmallTitle("统计与结算")
+                        SmallTitle(if (type == "EXPENSE") "统计与预算" else "统计")
                         Card(modifier = Modifier.fillMaxWidth().testTag("账单统计开关"), insideMargin = PaddingValues(0.dp)) {
                             LedgerSwitchRow(
                                 label = "不计入收支",
@@ -1304,16 +1338,6 @@ internal fun ExpenseEditor(
                                     busy = busy,
                                     onToggle = { excludeFromBudget = it },
                                 )
-                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                Box(Modifier.testTag("支出结算事项")) {
-                                    Column {
-                                        SettlementOption("待报销", "待报销", reimbursementCase, markReimbursement, busy,
-                                            "预计报销金额（可选）", reimbursementExpected, { reimbursementExpected = it }, { markReimbursement = it })
-                                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                        SettlementOption("待 AA", "待AA", aaCase, markAa, busy,
-                                            "预计 AA 金额（可选）", aaExpected, { aaExpected = it }, { markAa = it })
-                                    }
-                                }
                             }
                         }
                     }

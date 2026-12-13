@@ -591,7 +591,6 @@ internal fun FormText(
     change: (String) -> Unit,
     label: String,
     keyboard: KeyboardType = KeyboardType.Text,
-    prominent: Boolean = false,
 ) {
     TextField(
         value,
@@ -600,7 +599,7 @@ internal fun FormText(
         singleLine = true,
         modifier = Modifier.fillMaxWidth().testTag(label),
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        textStyle = if (prominent) MiuixTheme.textStyles.title1 else MiuixTheme.textStyles.main,
+        textStyle = MiuixTheme.textStyles.main,
     )
 }
 

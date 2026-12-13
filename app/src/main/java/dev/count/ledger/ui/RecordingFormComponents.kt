@@ -22,7 +22,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,15 +39,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,13 +72,16 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.NumberPicker
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.GridView
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -91,15 +98,45 @@ internal fun RecordingForm(
     enabled: Boolean,
     error: String?,
     save: () -> Unit,
+    amount: TextFieldState?,
+    amountLabel: String,
+    header: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var actionHeight by remember { mutableIntStateOf(0) }
     val actionHeightDp = with(LocalDensity.current) { actionHeight.toDp() }
     val imeVisible = WindowInsets.isImeVisible
+    // Reserve room for the two category rows, account and date above the fixed amount panel.
+    val window = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val formHeight = with(density) {
+        window.height.toDp() - WindowInsets.navigationBars.getBottom(this).toDp()
+    } - countTopPadding()
+    val useKeypad = amount != null && with(density) {
+        val scale = fontScale.coerceAtLeast(1f)
+        window.width.toDp() >= 350.dp * scale && formHeight >= 690.dp + 180.dp * (scale - 1f) && scale <= 1.3f
+    }
+    val compact = useKeypad && formHeight < 750.dp
+    val showKeypad = useKeypad && !imeVisible
+    var showOperators by rememberSaveable(amount) { mutableStateOf(false) }
+    val amountText = amount?.text?.toString()
+    val calculation = remember(amountText) { amountText?.let(::previewCalculation) }
+    val actionLabel = if (calculation == null) saveLabel else "="
+    val actionEnabled = enabled && (calculation == null || calculation.result != null)
+    val focusManager = LocalFocusManager.current
+    val onAction: () -> Unit = {
+        if (calculation == null) {
+            save()
+        } else if (calculation.result != null && amount != null && amount.text.toString() == amountText) {
+            amount.setTextAndPlaceCursorAtEnd(calculation.result)
+            focusManager.clearFocus()
+        }
+    }
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = MiuixTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+        snackbarHost = { LocalCountSnackbarHost.current?.let { SnackbarHost(state = it) } },
         floatingActionButtonPosition = FabPosition.Center,
         floatingActionButton = {
             Column(
@@ -109,29 +146,49 @@ internal fun RecordingForm(
                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
             ) {
                 error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-                Button(
-                    onClick = save,
-                    enabled = enabled,
-                    colors = ButtonDefaults.buttonColorsPrimary(),
-                    modifier = Modifier.fillMaxWidth().testTag(saveLabel),
-                ) { Text(saveLabel) }
+                if (showKeypad) {
+                    RecordingAmountField(amount, amountLabel, enabled, calculation, showOperators) {
+                        showOperators = !showOperators
+                    }
+                    RecordingKeypad(amount, enabled, actionLabel, actionEnabled, onAction, compact, showOperators)
+                } else {
+                    Button(
+                        onClick = onAction,
+                        enabled = actionEnabled,
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier.fillMaxWidth().testTag(actionLabel),
+                    ) { Text(if (calculation == null) saveLabel else calculation.hint) }
+                }
             }
         },
     ) { padding ->
         Column(
             Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
-                .padding(bottom = if (imeVisible) actionHeightDp + CountUiDefaults.PagePadding else 0.dp)
+                .padding(bottom = when {
+                    showKeypad -> actionHeightDp + CountUiDefaults.PagePadding + padding.calculateBottomPadding() +
+                        CountUiDefaults.ListSpacing
+                    imeVisible -> actionHeightDp + CountUiDefaults.PagePadding
+                    else -> 0.dp
+                })
                 .verticalScroll(rememberScrollState()).testTag("记账表单滚动")
                 .padding(
                     start = CountUiDefaults.PagePadding,
                     end = CountUiDefaults.PagePadding,
-                    top = countTopPadding() + CountUiDefaults.SectionSpacing,
-                    bottom = padding.calculateBottomPadding() +
-                        (if (imeVisible) 0.dp else actionHeightDp + CountUiDefaults.PagePadding),
+                    top = countTopPadding() + if (compact) CountUiDefaults.ListSpacing else CountUiDefaults.SectionSpacing,
+                    bottom = when {
+                        showKeypad -> 0.dp
+                        imeVisible -> padding.calculateBottomPadding()
+                        else -> padding.calculateBottomPadding() + actionHeightDp + CountUiDefaults.PagePadding
+                    },
                 ),
-            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
-            content = content,
-        )
+            verticalArrangement = Arrangement.spacedBy(if (compact) CountUiDefaults.ListSpacing else CountUiDefaults.FormSpacing),
+        ) {
+            header()
+            if (amount != null && !useKeypad) {
+                RecordingAmountField(amount, amountLabel, enabled, calculation)
+            }
+            content()
+        }
     }
 }
 
@@ -173,7 +230,8 @@ internal fun CategoryShortcuts(
             }
         }
         if (selectedId != null && !selectedShortcut && selectedLabel != null) {
-            Text(selectedLabel, style = MiuixTheme.textStyles.body2, modifier = Modifier.testTag("已选分类"))
+            Text(selectedLabel, style = MiuixTheme.textStyles.body2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("已选分类"))
         }
     }
 }
@@ -256,22 +314,73 @@ internal fun LightweightTagSelector(
 
 @Composable
 internal fun MoreRecordingInfo(
+    note: String,
+    onNoteChange: (String) -> Unit,
     expanded: Boolean,
     onChange: (Boolean) -> Unit,
     summary: String? = null,
+    useSheet: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val arrowAngle by animateFloatAsState(if (expanded) -90f else 90f, CountMotion.StateChange, label = "更多信息箭头")
-    BasicComponent(
-        insideMargin = CountUiDefaults.RowPadding,
-        title = "更多信息",
-        summary = if (expanded) null else summary,
-        endActions = { FormChoiceChevron(Modifier.rotate(arrowAngle)) },
-        onClick = { onChange(!expanded) },
-        modifier = Modifier.testTag("更多信息").semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
-    )
-    AnimatedVisibility(expanded, enter = CountMotion.GroupEnter, exit = CountMotion.GroupExit) {
-        Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing), content = content)
+    val focus = LocalFocusManager.current
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) { FormText(note, onNoteChange, "备注（可选）") }
+        Button(
+            onClick = {
+                focus.clearFocus()
+                onChange(!expanded)
+            },
+            modifier = Modifier.widthIn(max = 156.dp).testTag("更多信息").semantics {
+                stateDescription = if (expanded) "已展开" else "已折叠"
+            },
+        ) {
+            if (useSheet && summary != null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("更多")
+                    Text(summary, style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                Text("更多")
+                if (!useSheet) {
+                    val angle by animateFloatAsState(if (expanded) -90f else 90f, CountMotion.StateChange, label = "更多信息箭头")
+                    FormChoiceChevron(Modifier.rotate(angle))
+                }
+            }
+        }
+    }
+    if (useSheet) {
+        // GlassBottomSheetDemo.kt (Miuix v0.9.5-rc04), copyright 2026 compose-miuix-ui contributors, Apache-2.0.
+        // The parent owns all field values, so dismissing the sheet keeps the draft.
+        val dismiss = { onChange(false) }
+        CountGlassBottomSheet(
+            show = expanded,
+            title = "更多信息",
+            onDismissRequest = dismiss,
+            endAction = {
+                CountGlassIconButton(onClick = dismiss) {
+                    Icon(MiuixIcons.Symbol.Ok.toImageVector(), contentDescription = "完成设置")
+                }
+            },
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("更多信息面板")
+                    .padding(horizontal = CountUiDefaults.PagePadding)
+                    .padding(bottom = CountUiDefaults.SectionSpacing),
+                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+                content = content,
+            )
+        }
+    } else {
+        if (!expanded && summary != null) {
+            Text(summary, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+        AnimatedVisibility(expanded, enter = CountMotion.GroupEnter, exit = CountMotion.GroupExit) {
+            Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing), content = content)
+        }
     }
 }
 
@@ -304,45 +413,60 @@ internal fun LedgerSwitchRow(
     )
 }
 
+// Miuix v0.9.5-rc04 example/component/SwitchSection.kt and SwitchPreference.
+// Copyright 2025, compose-miuix-ui contributors. SPDX-License-Identifier: Apache-2.0
 @Composable
-internal fun SettlementOption(
+internal fun SettlementOptions(
+    reimbursementCase: SettlementCase?,
+    reimbursement: Boolean,
+    onReimbursementChange: (Boolean) -> Unit,
+    reimbursementExpected: String,
+    aaCase: SettlementCase?,
+    aa: Boolean,
+    onAaChange: (Boolean) -> Unit,
+    aaExpected: String,
+    busy: Boolean,
+) {
+    Card(Modifier.fillMaxWidth().testTag("支出结算事项"), insideMargin = PaddingValues(0.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = 2) {
+            val option = if (reimbursementCase != null || aaCase != null) Modifier.fillMaxWidth()
+                else Modifier.widthIn(min = 152.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)).weight(1f)
+            SettlementOption("待报销", "待报销", reimbursementCase, reimbursement, reimbursementExpected, busy, option, onReimbursementChange)
+            SettlementOption("待 AA", "待AA", aaCase, aa, aaExpected, busy, option, onAaChange)
+        }
+    }
+}
+
+@Composable
+private fun SettlementOption(
     label: String,
     tag: String,
     case: SettlementCase?,
     checked: Boolean,
-    busy: Boolean,
-    amountLabel: String,
     expected: String,
-    onExpectedChange: (String) -> Unit,
+    busy: Boolean,
+    modifier: Modifier,
     onToggle: (Boolean) -> Unit,
 ) {
     val closed = case?.status == "CLOSED"
-    BasicComponent(
+    SwitchPreference(
         title = label,
         summary = when {
             closed -> "事项已结束，请在账单详情中重新打开"
             case != null -> "进行中，可在账单详情中修改预计回款"
+            checked && expected.isNotBlank() -> runCatching { "预计 ${Money.format(Money.parse(expected))}" }
+                .getOrDefault("请核对预计金额")
             else -> null
         },
         insideMargin = CountUiDefaults.RowPadding,
-        modifier = Modifier.testTag("${tag}状态"),
-        endActions = {
-            Switch(
-                checked = checked,
-                enabled = !busy && case == null,
-                onCheckedChange = onToggle,
-                modifier = Modifier.testTag(tag).semantics {
-                    contentDescription = label
-                    stateDescription = if (closed) "已结束" else if (checked) "已开启" else "已关闭"
-                },
-            )
+        checked = checked,
+        enabled = !busy && case == null,
+        onCheckedChange = onToggle,
+        modifier = modifier.testTag(tag).semantics {
+            if (busy || case != null) disabled()
+            stateDescription = if (closed) "已结束" else if (checked) "已开启" else "已关闭"
         },
     )
-    if (checked && case == null) {
-        Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
-            FormText(expected, onExpectedChange, amountLabel, KeyboardType.Decimal)
-        }
-    }
 }
 
 @Composable
@@ -394,6 +518,7 @@ internal fun DateTimePickerField(
     includeTime: Boolean,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    shortDate: Boolean = false,
     onValueChange: (String) -> Unit,
 ) {
     var open by rememberSaveable(label) { mutableStateOf(false) }
@@ -429,7 +554,7 @@ internal fun DateTimePickerField(
         BasicComponent(
             insideMargin = CountUiDefaults.RowPadding,
             title = label,
-            summary = value,
+            summary = if (shortDate && parsedDate.year == LocalDate.now().year) value.substringAfter('-') else value,
             holdDownState = holdDown,
             endActions = { FormChoiceChevron() },
             onClick = openPicker,

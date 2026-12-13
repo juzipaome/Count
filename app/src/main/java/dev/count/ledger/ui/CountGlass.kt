@@ -125,6 +125,7 @@ internal fun CountGlassBottomSheet(
     onDismissRequest: () -> Unit,
     onDismissFinished: (() -> Unit)? = null,
     startAction: @Composable (() -> Unit)? = null,
+    endAction: @Composable (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     GlassBottomSheet(
@@ -134,6 +135,7 @@ internal fun CountGlassBottomSheet(
         onDismissRequest = onDismissRequest,
         onDismissFinished = onDismissFinished,
         startAction = startAction,
+        endAction = endAction,
     ) {
         Box(Modifier.navigationBarsPadding()) { content() }
     }
