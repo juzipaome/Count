@@ -46,6 +46,13 @@ object AutomationDebugLog {
     }
 
     @Synchronized
+    internal fun serviceEvent(context: Context, event: String) {
+        if (isCaptureActive(context)) {
+            record(null, emptyList(), "无障碍服务$event")
+        }
+    }
+
+    @Synchronized
     fun record(
         rootClassName: String?,
         rawLines: List<String>,

@@ -70,7 +70,6 @@ import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationIslandNotifier
 import dev.count.ledger.automation.AutomationOverlayController
 import dev.count.ledger.automation.AutomationPlatform
-import dev.count.ledger.automation.WeChatAccessibilityService
 import dev.count.ledger.automation.WeChatPaymentParser
 import dev.count.ledger.core.Money
 import dev.count.ledger.data.RecognitionTask
@@ -177,6 +176,7 @@ internal fun formatSelectedPlatformsValue(selectedPlatforms: Set<AutomationPlatf
 
 @Composable
 internal fun AutomationSettingsPage(
+    accessibility: AutomationAccessibility,
     state: FoundationState,
     busy: Boolean,
     pendingDraftCount: Int,
@@ -195,7 +195,6 @@ internal fun AutomationSettingsPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
     val isDebuggable = remember(context) { BuildConfig.DEBUG && AutomationDebugLog.isDebuggableBuild(context) }
-    var systemEnabled by remember { mutableStateOf(WeChatAccessibilityService.isServiceEnabledInSystem(context)) }
     var overlayEnabled by remember { mutableStateOf(AutomationOverlayController.canDrawOverlays(context)) }
     var notificationEnabled by remember { mutableStateOf(AutomationIslandNotifier.canPostNotifications(context)) }
     var requestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
@@ -204,7 +203,6 @@ internal fun AutomationSettingsPage(
     ) { granted ->
         notificationEnabled = granted && AutomationIslandNotifier.canPostNotifications(context)
     }
-    val serviceConnected by WeChatAccessibilityService.serviceConnected.collectAsStateWithLifecycle()
     val debugRecords by AutomationDebugLog.records.collectAsStateWithLifecycle()
     val captureOptIn by AutomationDebugLog.captureOptIn.collectAsStateWithLifecycle()
     val showDiagnosticsCard = isDebuggable || captureOptIn
@@ -213,7 +211,6 @@ internal fun AutomationSettingsPage(
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                systemEnabled = WeChatAccessibilityService.isServiceEnabledInSystem(context)
                 overlayEnabled = AutomationOverlayController.canDrawOverlays(context)
                 notificationEnabled = AutomationIslandNotifier.canPostNotifications(context)
             }
@@ -242,7 +239,7 @@ internal fun AutomationSettingsPage(
     }
     fun togglePlatformWithAccessibility(platform: AutomationPlatform, enable: Boolean) {
         onTogglePlatform(platform, enable)
-        if (enable && !systemEnabled && !serviceConnected) {
+        if (enable && !accessibility.connected) {
             openAccessibilitySettings()
         }
     }
@@ -256,12 +253,12 @@ internal fun AutomationSettingsPage(
             .padding(secondaryContentPadding()),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {
-        if (enabledPlatforms.isNotEmpty() && !systemEnabled && !serviceConnected) {
+        if (enabledPlatforms.isNotEmpty() && !accessibility.connected) {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = "未开启系统无障碍服务",
-                    summary = "点击前往系统设置开启，否则无法自动识别",
+                    title = accessibility.title,
+                    summary = accessibility.summary,
                     modifier = Modifier.testTag("系统无障碍状态"),
                     onClick = ::openAccessibilitySettings,
                     endActions = { FormChoiceChevron() },
@@ -279,7 +276,7 @@ internal fun AutomationSettingsPage(
                 onClick = {
                     val next = !masterEnabled
                     onToggleMaster(next)
-                    if (next && selectedPlatforms.isNotEmpty() && !systemEnabled && !serviceConnected) {
+                    if (next && selectedPlatforms.isNotEmpty() && !accessibility.connected) {
                         openAccessibilitySettings()
                     }
                 },
@@ -289,7 +286,7 @@ internal fun AutomationSettingsPage(
                         enabled = !busy,
                         onCheckedChange = { next ->
                             onToggleMaster(next)
-                            if (next && selectedPlatforms.isNotEmpty() && !systemEnabled && !serviceConnected) {
+                            if (next && selectedPlatforms.isNotEmpty() && !accessibility.connected) {
                                 openAccessibilitySettings()
                             }
                         },
@@ -574,6 +571,7 @@ internal fun AutomationSettingsPage(
                 insideMargin = PaddingValues(0.dp),
             ) {
                 SmallTitle(text = if (isDebuggable) "调试诊断（仅 Debug 版可见）" else "识别诊断日志（临时）")
+                AccessibilityDiagnostics(accessibility)
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "复制最近诊断日志",

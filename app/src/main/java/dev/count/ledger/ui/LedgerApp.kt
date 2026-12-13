@@ -335,20 +335,13 @@ private fun LedgerContent(
             MiuixScrollBehavior(),
             MiuixScrollBehavior(),
         )
-        var accessibilitySystemEnabled by remember {
-            mutableStateOf(dev.count.ledger.automation.WeChatAccessibilityService.isServiceEnabledInSystem(appContext))
-        }
-        val accessibilityServiceConnected by dev.count.ledger.automation.WeChatAccessibilityService.serviceConnected.collectAsStateWithLifecycle()
+        val accessibility = rememberAutomationAccessibility()
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner, appContext) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_START) {
                     model.refreshBudget()
                     onAppForeground()
-                }
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    accessibilitySystemEnabled =
-                        dev.count.ledger.automation.WeChatAccessibilityService.isServiceEnabledInSystem(appContext)
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -702,15 +695,15 @@ private fun LedgerContent(
                                                     today = budgetToday,
                                                     onManageBudget = { navigateTo(CountRoute.Budgets) },
                                                 )
-                                                if (state.enabledAutomationPlatforms.isNotEmpty() && !accessibilityServiceConnected) {
+                                                if (state.enabledAutomationPlatforms.isNotEmpty() && !accessibility.connected) {
                                                     Card(
                                                         modifier = Modifier.fillMaxWidth().testTag("首页无障碍提醒"),
                                                         insideMargin = PaddingValues(0.dp),
                                                     ) {
                                                         BasicComponent(
                                                             insideMargin = CountUiDefaults.RowPadding,
-                                                            title = if (accessibilitySystemEnabled) "无障碍服务未连接" else "自动记账需开启无障碍",
-                                                            summary = "点击前往系统设置开启，否则无法自动识别",
+                                                            title = accessibility.title,
+                                                            summary = accessibility.summary,
                                                             startAction = {
                                                                 Icon(
                                                                     imageVector = MiuixIcons.Symbol.Info.toImageVector(),
@@ -1268,6 +1261,7 @@ private fun LedgerContent(
                                     summary = when {
                                         !state.automationMasterEnabled -> "未开启"
                                         state.selectedAutomationPlatforms.isEmpty() -> "已开启 · 尚未选择平台"
+                                        !accessibility.connected -> accessibility.title
                                         else -> "已开启 · ${state.selectedAutomationPlatforms.size} 个平台"
                                     },
                                     modifier = Modifier.testTag("设置-自动记账"),
@@ -1383,6 +1377,7 @@ private fun LedgerContent(
                     val categoryAccountPrefs by model.categoryAccountPreferenceList.collectAsStateWithLifecycle()
                     SecondaryPage(title = "自动记账", onBack = { popBack() }) {
                         AutomationSettingsPage(
+                            accessibility = accessibility,
                             state = state,
                             busy = busy,
                             pendingDraftCount = pendingAutomationDrafts.size,

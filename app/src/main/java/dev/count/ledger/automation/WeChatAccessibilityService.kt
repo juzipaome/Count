@@ -6,8 +6,6 @@ package dev.count.ledger.automation
 
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
-import android.content.Context
-import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -93,14 +91,7 @@ class WeChatAccessibilityService : AccessibilityService() {
     }
 
     private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        if (AutomationDebugLog.isCaptureActive(applicationContext)) {
-            AutomationDebugLog.record(
-                rootClassName = currentPackageName,
-                rawLines = emptyList(),
-                outcomeSummary = "无障碍后台异常: ${throwable.message ?: throwable::class.java.simpleName}",
-                packageName = currentPackageName ?: WeChatPaymentParser.WECHAT_PACKAGE,
-            )
-        }
+        AutomationDebugLog.serviceEvent(applicationContext, "后台异常（${throwable.javaClass.simpleName}）")
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + serviceExceptionHandler)
     private val enabledPlatforms = AtomicReference<Set<AutomationPlatform>>(emptySet())
@@ -271,6 +262,7 @@ class WeChatAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         _serviceConnected.value = true
+        AutomationDebugLog.serviceEvent(applicationContext, "已连接")
         val app = applicationContext as? LedgerApplication ?: return
 
         serviceScope.launch {
@@ -1058,11 +1050,13 @@ class WeChatAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        AutomationDebugLog.serviceEvent(applicationContext, "收到中断请求")
         debounceBurstStartedAtMs = 0L
         debounceJob?.cancel()
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        AutomationDebugLog.serviceEvent(applicationContext, "已解绑")
         _serviceConnected.value = false
         debounceBurstStartedAtMs = 0L
         debounceJob?.cancel()
@@ -1071,6 +1065,7 @@ class WeChatAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        AutomationDebugLog.serviceEvent(applicationContext, "已销毁")
         _serviceConnected.value = false
         debounceBurstStartedAtMs = 0L
         debounceJob?.cancel()
@@ -1267,25 +1262,6 @@ class WeChatAccessibilityService : AccessibilityService() {
             if (lines.count { it.contains("点按两次并按住可长按") } >= 2) return true
             if ("全部账单" in lines && !WeChatPaymentParser.hasSingleDetailAnchor(lines)) return true
             return false
-        }
-
-        fun isServiceEnabledInSystem(context: Context): Boolean {
-            val accessibilityEnabled = runCatching {
-                Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
-            }.getOrDefault(0)
-            if (accessibilityEnabled != 1) return false
-
-            val enabledServices = runCatching {
-                Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            }.getOrNull() ?: return false
-
-            val component = ComponentName(context, WeChatAccessibilityService::class.java)
-            val fullName = component.flattenToString()
-            val shortName = component.flattenToShortString()
-            return enabledServices
-                .split(':')
-                .map { it.trim() }
-                .any { it.equals(fullName, ignoreCase = true) || it.equals(shortName, ignoreCase = true) }
         }
 
         internal fun extractVisibleLines(root: AccessibilityNodeInfo): List<String> {
