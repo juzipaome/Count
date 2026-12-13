@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
@@ -67,6 +68,7 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.FabPosition
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -162,24 +164,22 @@ internal fun RecordingForm(
             }
         },
     ) { padding ->
+        val scroll = rememberScrollState()
+        // rc04 Scaffold places its FAB 12.dp above the bottom inset, outside innerPadding.
+        val actionInset = padding.calculateBottomPadding() + CountUiDefaults.PagePadding +
+            actionHeightDp + CountUiDefaults.ListSpacing
         Column(
-            Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
-                .padding(bottom = when {
-                    showKeypad -> actionHeightDp + CountUiDefaults.PagePadding + padding.calculateBottomPadding() +
-                        CountUiDefaults.ListSpacing
-                    imeVisible -> actionHeightDp + CountUiDefaults.PagePadding
-                    else -> 0.dp
-                })
-                .verticalScroll(rememberScrollState()).testTag("记账表单滚动")
+            Modifier.fillMaxSize()
+                .padding(bottom = actionInset)
+                .clipToBounds()
+                .scrollEndHaptic()
+                .overScrollVertical(isEnabled = { scroll.maxValue > 0 })
+                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                .testTag("记账表单滚动")
                 .padding(
                     start = CountUiDefaults.PagePadding,
                     end = CountUiDefaults.PagePadding,
                     top = countTopPadding() + if (compact) CountUiDefaults.ListSpacing else CountUiDefaults.SectionSpacing,
-                    bottom = when {
-                        showKeypad -> 0.dp
-                        imeVisible -> padding.calculateBottomPadding()
-                        else -> padding.calculateBottomPadding() + actionHeightDp + CountUiDefaults.PagePadding
-                    },
                 ),
             verticalArrangement = Arrangement.spacedBy(if (compact) CountUiDefaults.ListSpacing else CountUiDefaults.FormSpacing),
         ) {
@@ -188,6 +188,26 @@ internal fun RecordingForm(
                 RecordingAmountField(amount, amountLabel, enabled, calculation)
             }
             content()
+        }
+    }
+}
+
+@Composable
+internal fun RecordingChoicePair(
+    first: @Composable (modifier: Modifier, compact: Boolean) -> Unit,
+    second: @Composable (modifier: Modifier, compact: Boolean) -> Unit,
+) {
+    val width = LocalWindowInfo.current.containerSize.width
+    if (with(LocalDensity.current) { width.toDp() >= 350.dp * fontScale.coerceAtLeast(1f) }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+            first(Modifier.weight(1f), false)
+            second(Modifier.weight(1f), false)
+        }
+    } else {
+        Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+            first(Modifier, true)
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            second(Modifier, true)
         }
     }
 }
@@ -485,6 +505,7 @@ internal fun CompactFormChoice(
     value: String,
     holdDown: Boolean,
     modifier: Modifier = Modifier,
+    singleLineValue: Boolean = true,
     onClick: () -> Unit,
 ) {
     BasicComponent(
@@ -504,6 +525,7 @@ internal fun CompactFormChoice(
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.weight(3f),
+                maxLines = if (singleLineValue) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
             )
             FormChoiceChevron()
@@ -549,7 +571,7 @@ internal fun DateTimePickerField(
         open = true
     }
     if (compact) {
-        CompactFormChoice(label, value, holdDown, modifier.testTag(label), openPicker)
+        CompactFormChoice(label, value, holdDown, modifier.testTag(label), singleLineValue = false, onClick = openPicker)
     } else Card(modifier = modifier, insideMargin = PaddingValues(0.dp)) {
         BasicComponent(
             insideMargin = CountUiDefaults.RowPadding,

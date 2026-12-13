@@ -20,9 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -365,7 +363,7 @@ internal fun ExpenseEditor(
         (editing.links.isNotEmpty() || editing.settlementCases.isNotEmpty() || editing.receiptIncome != null)
     var moreInfoExpanded by rememberSaveable(originalId, draftId) {
         mutableStateOf(
-            isAutomationDraft || (original != null && (
+            original != null && (
                 !original.merchant.isNullOrBlank() ||
                     original.billLocation().label() != null ||
                     editing?.items?.isNotEmpty() == true ||
@@ -373,7 +371,7 @@ internal fun ExpenseEditor(
                     original.excludeFromStats ||
                     original.excludeFromBudget ||
                     original.discountMinor > 0L
-                )),
+                ),
         )
     }
     var reimbursementExpected by rememberSaveable(originalId, draftId) {
@@ -948,21 +946,32 @@ internal fun ExpenseEditor(
                     "${platformShort}历史账单补录草稿（未入账）"
                 else -> "${platformShort}支付自动识别草稿（未入账）"
             }
+            val amountWarning = when (initialDraftPayload?.amountStatus) {
+                AmountExtractionStatus.AMBIGUOUS -> "识别到多个金额，请核对"
+                AmountExtractionStatus.MISSING -> "未识别到金额，请补充"
+                else -> null
+            }
+            val details = listOfNotNull(
+                draftBannerTitle, merchant.takeIf { it.isNotBlank() }, bannerSummary, draftDetailText.takeIf { it.isNotBlank() },
+            ).joinToString("\n")
             Card(modifier = Modifier.fillMaxWidth().testTag("自动草稿识别提示"), insideMargin = PaddingValues(0.dp)) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = draftBannerTitle,
-                    summary = bannerSummary,
-                    endActions = if (draftDetailText.isNotBlank()) {
-                        {
-                            CountInfoIcon(
-                                title = "草稿识别详情",
-                                text = draftDetailText,
-                                modifier = Modifier.testTag("草稿识别详情"),
-                            )
-                        }
-                    } else ({}),
-                )
+                    endActions = {
+                        CountInfoIcon("草稿识别详情", details, Modifier.testTag("草稿识别详情"))
+                    },
+                ) {
+                    Text(
+                        merchant.ifBlank { draftBannerTitle.substringBefore("草稿") },
+                        style = MiuixTheme.textStyles.main, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        amountWarning ?: "$platformShort · 未入账" +
+                            if (initialDraftPayload?.advisoryNotice.isNullOrBlank()) "" else " · 请查看识别提示",
+                        style = MiuixTheme.textStyles.body2,
+                        color = if (amountWarning != null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
             }
         }
     }
@@ -1062,7 +1071,7 @@ internal fun ExpenseEditor(
             if (!(isAdjustment && state.hidden)) {
                 if (!isTransfer && !isAdjustment) {
                     val selectedCategory = childId.toLongOrNull() ?: rootId.toLongOrNull()
-                    CategoryShortcuts(shortcuts, categories, selectedCategory, originalCategory) { selection ->
+                    val selectCategory: (Long?) -> Unit = { selection ->
                         val chosen = selection?.let(categoriesById::get)
                         rootId = (chosen?.parentId ?: chosen?.id)?.toString() ?: "none"
                         childId = chosen?.takeIf { it.parentId != null }?.id?.toString() ?: "none"
@@ -1080,6 +1089,12 @@ internal fun ExpenseEditor(
                                 accountIsMemorySuggested = true
                             }
                         }
+                    }
+                    if (isAutomationDraft) {
+                        CategoryPickerField("分类", selectedCategory, categories, allCategories = state.categories,
+                            compact = true, onSelected = selectCategory)
+                    } else {
+                        CategoryShortcuts(shortcuts, categories, selectedCategory, originalCategory, selectCategory)
                     }
                 }
                 val selectAccount: (String) -> Unit = {
@@ -1100,34 +1115,30 @@ internal fun ExpenseEditor(
                 }
                 val accounts = state.accounts.filter { !it.archived || it.id.toString() == accountId }
                     .map { it.id.toString() to it.name }
-                val width = LocalWindowInfo.current.containerSize.width
-                val pairChoices = supportsBillLocation && with(LocalDensity.current) {
-                    width.toDp() >= 350.dp * fontScale.coerceAtLeast(1f)
-                }
-                if (pairChoices) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-                        ChoiceField("收支账户", accountId, accounts, modifier = Modifier.weight(1f), selected = selectAccount)
-                        DateTimePickerField(time, "交易时间", includeTime = true, modifier = Modifier.weight(1f),
-                            shortDate = true, onValueChange = selectTime)
-                    }
-                } else {
-                    Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (!isAdjustment) {
+                if (!isAdjustment) {
+                    RecordingChoicePair(
+                        first = { modifier, compact ->
                             ChoiceField(if (isTransfer) "转出账户" else "收支账户", accountId, accounts,
-                                inCard = false, compact = true, selected = selectAccount)
-                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                        }
-                        if (isTransfer) {
-                            ChoiceField("转入账户", toAccountId, state.accounts.filter {
-                                (!it.archived || it.id.toString() == toAccountId) && it.id != account?.id &&
-                                    account != null
-                            }.map { it.id.toString() to it.name }, inCard = false, compact = true) {
-                                toAccountId = it
-                                toOpeningDate = LocalDate.now().minusDays(1).toString()
-                                toOpeningAmount = ""
+                                inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true, selected = selectAccount)
+                        },
+                        second = { modifier, compact ->
+                            if (isTransfer) {
+                                ChoiceField("转入账户", toAccountId, state.accounts.filter {
+                                    (!it.archived || it.id.toString() == toAccountId) && account != null && it.id != account.id
+                                }.map { it.id.toString() to it.name }, inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true) {
+                                    toAccountId = it
+                                    toOpeningDate = LocalDate.now().minusDays(1).toString()
+                                    toOpeningAmount = ""
+                                }
+                            } else {
+                                DateTimePickerField(time, "交易时间", includeTime = true, modifier = modifier,
+                                    compact = compact, shortDate = !compact, onValueChange = selectTime)
                             }
-                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                        }
+                        },
+                    )
+                }
+                if (isTransfer || isAdjustment) {
+                    Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
                         DateTimePickerField(time, "交易时间", includeTime = true, compact = true, onValueChange = selectTime)
                     }
                 }
@@ -1204,7 +1215,7 @@ internal fun ExpenseEditor(
                     expanded = moreInfoExpanded,
                     onChange = { moreInfoExpanded = it },
                     summary = discountSummary,
-                    useSheet = original == null && !isAutomationDraft,
+                    useSheet = original == null,
                 ) {
                     if (type == "EXPENSE") {
                         if (markReimbursement && reimbursementCase == null) {
@@ -1248,27 +1259,6 @@ internal fun ExpenseEditor(
                                             "商品${index + 1}（可选）",
                                         )
                                     }
-                                    CategoryPickerField(
-                                        label = "商品${index + 1}分类",
-                                        selectedId = productCategories[index].toLongOrNull(),
-                                        categories = categories,
-                                        allCategories = state.categories,
-                                        allowUncategorized = true,
-                                        inCard = false,
-                                        trigger = { openPicker ->
-                                            val catLabel = productCategories[index].toLongOrNull()?.let { id ->
-                                                categoriesById[id]?.name
-                                            } ?: "分类"
-                                            TextButton(
-                                                text = catLabel,
-                                                onClick = openPicker,
-                                                enabled = !busy,
-                                                modifier = Modifier.testTag("商品${index + 1}分类"),
-                                            )
-                                        },
-                                    ) { selected ->
-                                        productCategories = productCategories.toMutableList().apply { set(index, selected?.toString() ?: "none") }
-                                    }
                                     if (productNames.size > 1) {
                                         IconButton(
                                             onClick = {
@@ -1286,6 +1276,17 @@ internal fun ExpenseEditor(
                                             )
                                         }
                                     }
+                                }
+                                CategoryPickerField(
+                                    label = "商品${index + 1}分类",
+                                    selectedId = productCategories[index].toLongOrNull(),
+                                    categories = categories,
+                                    allCategories = state.categories,
+                                    allowUncategorized = true,
+                                    inCard = false,
+                                    compact = true,
+                                ) { selected ->
+                                    productCategories = productCategories.toMutableList().apply { set(index, selected?.toString() ?: "none") }
                                 }
                             }
                             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))

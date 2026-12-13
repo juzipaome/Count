@@ -48,7 +48,6 @@ import java.util.UUID
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -204,7 +203,7 @@ internal fun ReceiptFormSection(
     var selectedTags by (sharedTags ?: localTags)
     var moreInfoExpanded by rememberSaveable(originalId, expenseId, draftId) {
         mutableStateOf(
-            isAutomationDraft || editing?.tags?.isNotEmpty() == true,
+            editing?.tags?.isNotEmpty() == true,
         )
     }
     var openingDate by rememberSaveable(originalId, expenseId, draftId, accountId) {
@@ -531,8 +530,8 @@ internal fun ReceiptFormSection(
             draftBanner(type)
         },
     ) {
-        Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
-            if (original == null || allowTypeConversion || onBlockedTypeChange != null) {
+        if (original == null || allowTypeConversion || onBlockedTypeChange != null) {
+            Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
                 ChoiceField("到账类型", type, receiptTypeChoices, inCard = false, compact = true) { nextType ->
                     if (nextType == type) return@ChoiceField
                     if (original != null && !allowTypeConversion) {
@@ -557,17 +556,22 @@ internal fun ReceiptFormSection(
                         allocated = ""
                     }
                 }
-                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
             }
-            ChoiceField("收款账户", accountId, accountChoices.map { it.id.toString() to it.name }, inCard = false, compact = true) { selectedId ->
-                accountId = selectedId
-                openingDate = LocalDate.now().minusDays(1).toString()
-                openingAmount = ""
-            }
-            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-            DateTimePickerField(time, "到账时间", includeTime = true, compact = true) { time = it }
         }
-        SmallTitle("归属")
+        RecordingChoicePair(
+            first = { modifier, compact ->
+                ChoiceField("收款账户", accountId, accountChoices.map { it.id.toString() to it.name },
+                    inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true) { selectedId ->
+                    accountId = selectedId
+                    openingDate = LocalDate.now().minusDays(1).toString()
+                    openingAmount = ""
+                }
+            },
+            second = { modifier, compact ->
+                DateTimePickerField(time, "到账时间", includeTime = true, modifier = modifier,
+                    compact = compact, shortDate = !compact) { time = it }
+            },
+        )
         Card(insideMargin = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
             val emptyHint = if (!keepAllocations && loadedOptions != null && filteredOptions.isEmpty()) {
                 when (type) {
@@ -676,19 +680,21 @@ internal fun ReceiptFormSection(
                     }
                 }
             }
-            val amountToAssign = if (keepAllocations) editing?.allocatedMinor else if (targetId == "none") 0 else allocationMinor ?: defaultAssigned
-            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-            BasicComponent(
-                insideMargin = CountUiDefaults.RowPadding,
-                title = "实收 · 分配",
-                endActions = {
-                    Text(
-                        "${receiptMinor?.let(Money::format) ?: "待填写"} · ${amountToAssign?.let(Money::format) ?: "待填写"}",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                    )
-                },
-            )
+            if (keepAllocations || targetId != "none") {
+                val amountToAssign = if (keepAllocations) editing?.allocatedMinor else allocationMinor ?: defaultAssigned
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                BasicComponent(
+                    insideMargin = CountUiDefaults.RowPadding,
+                    title = "实收 · 分配",
+                    endActions = {
+                        Text(
+                            "${receiptMinor?.let(Money::format) ?: "待填写"} · ${amountToAssign?.let(Money::format) ?: "待填写"}",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        )
+                    },
+                )
+            }
         }
         if (beforeOpening) {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -714,7 +720,7 @@ internal fun ReceiptFormSection(
         }
         MoreRecordingInfo(
             note, { note = it; noteAutoGenerated = false }, moreInfoExpanded, { moreInfoExpanded = it },
-            useSheet = original == null && !isAutomationDraft,
+            useSheet = original == null,
         ) {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 LightweightTagSelector(

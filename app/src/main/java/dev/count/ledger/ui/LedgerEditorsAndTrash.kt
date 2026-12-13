@@ -714,6 +714,7 @@ internal fun ChoiceField(
     trigger: (@Composable (() -> Unit) -> Unit)? = null,
     leadingPreview: (@Composable (String) -> Unit)? = null,
     preference: Boolean = false,
+    singleLineValue: Boolean = false,
     selected: (String) -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -733,6 +734,17 @@ internal fun ChoiceField(
     val displayValue = choices.firstOrNull { it.first == value }?.second ?: "请选择"
     val row: @Composable () -> Unit = {
         if (compact) CompactFormChoice(label, displayValue, holdDown, onClick = openPicker)
+        else if (singleLineValue) BasicComponent(
+            insideMargin = CountUiDefaults.RowPadding,
+            holdDownState = holdDown,
+            endActions = { FormChoiceChevron() },
+            onClick = openPicker,
+        ) {
+            Text(label, style = MiuixTheme.textStyles.headline1)
+            Text(displayValue, style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
         else if (preference) ArrowPreference(
             insideMargin = CountUiDefaults.RowPadding,
             title = label,

@@ -153,14 +153,14 @@ internal fun RecordingKeypad(
                 modifier = Modifier.fillMaxWidth().height(keyHeight).testTag("金额清空"),
             )
             TextButton(
-                text = if (actionLabel == "确认入账") "确认\n入账" else actionLabel,
+                text = if (actionLabel == "确认入账") "入账" else actionLabel,
                 textStyle = if (actionLabel == "=") MiuixTheme.textStyles.title2 else null,
                 onClick = onAction,
                 enabled = actionEnabled,
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 insideMargin = margin,
                 modifier = Modifier.fillMaxWidth().height(keyHeight * 2 + gap).testTag(actionLabel)
-                    .semantics { if (actionLabel == "=") contentDescription = "计算结果" },
+                    .semantics { contentDescription = if (actionLabel == "=") "计算结果" else actionLabel },
             )
         }
     }
