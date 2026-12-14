@@ -334,7 +334,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                         liveCheckoutAt = platform?.let { recentLocationCheckoutAt[it] },
                     )
                     val snapshot = if (payload.retryStamp == null || !historyDetailEnabled) resolved else resolved.copy(
-                        meituanRetryObservedAt = payload.retryStamp.forIngestion(resolved, retrySession.get()),
+                        meituanRetryObservedAt = payload.retryStamp.forIngestion(resolved),
                     )
                     runCatching {
                         val result = repository.recognition.ingestSnapshot(snapshot) { event ->
@@ -771,7 +771,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                                         passNumber == 2 && observation?.confirms(
                                             first, deferredIncomplete?.third == fp && deferredIncomplete?.first?.lines == cap.lines,
                                         ) == true
-                                    }?.let { MeituanRetryObservation.Stamp(it.observedAt, session) }
+                                    }?.let { MeituanRetryObservation.Stamp(it.observedAt) }
                                     lastPassFingerprint = fp
                                     dispatchedAny = true
                                     deferredIncomplete = null

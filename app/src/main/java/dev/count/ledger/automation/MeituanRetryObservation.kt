@@ -1,6 +1,6 @@
 package dev.count.ledger.automation
 
-// Job-local comparison only. The queue receives a timestamp and session number, never the preview.
+// Job-local comparison only. The queue receives a confirmed timestamp, never the preview.
 internal data class MeituanRetryObservation(
     val observedAt: Long,
     val packageName: String,
@@ -17,14 +17,9 @@ internal data class MeituanRetryObservation(
         identicalContent && first != null && first.copy(observedAt = observedAt) == this &&
             validFirstTime(first.observedAt, observedAt) != null
 
-    data class Stamp(val observedAt: Long, val session: Long) {
-        fun forIngestion(
-            snapshot: WeChatCaptureSnapshot,
-            currentSession: Long,
-        ): Long? {
-            if (session != currentSession || snapshot.checkoutAmountHintMinor != null ||
-                snapshot.detailMerchantHint != null
-            ) return null
+    data class Stamp(val observedAt: Long) {
+        fun forIngestion(snapshot: WeChatCaptureSnapshot): Long? {
+            if (snapshot.checkoutAmountHintMinor != null || snapshot.detailMerchantHint != null) return null
             return validFirstTime(observedAt, snapshot.capturedAtEpochMs)
         }
     }
