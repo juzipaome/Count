@@ -1013,6 +1013,11 @@ class FoundationViewModel(
         action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
             repository.ledger.editReceipt(id, version, draft, opening)
         }
+    fun replaceAllocations(id: Long, version: Long, baseline: List<ReceiptPart>, parts: List<ReceiptPart>, done: () -> Unit) =
+        action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
+            repository.ledger.replaceAllocations(id, version, baseline, parts)
+        }
+
     fun upsertAllocation(receiptId: Long, receiptVersion: Long, expenseId: Long, expenseVersion: Long,
                          amountMinor: Long, fromExpenseId: Long? = null, fromExpenseVersion: Long? = null) =
         action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1) }) {
@@ -1044,6 +1049,11 @@ class FoundationViewModel(
         action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1) }) {
             repository.ledger.updateSettlementExpected(expenseId, kind, version, expectedMinor)
         }
+    fun closePending(type: String, selected: List<ReceiptExpenseOption>, done: () -> Unit) =
+        action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
+            repository.ledger.closePending(type, selected)
+        }
+
     fun setSettlementClosed(expenseId: Long, kind: String, version: Long, closed: Boolean) =
         action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1) }) {
             repository.ledger.setSettlementClosed(expenseId, kind, version, closed)

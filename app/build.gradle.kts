@@ -48,7 +48,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = 47
-        versionName = "0.10.7-schema11"
+        versionName = "0.10.7-schema12"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")

@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -440,20 +444,30 @@ internal fun SettlementOptions(
     reimbursementCase: SettlementCase?,
     reimbursement: Boolean,
     onReimbursementChange: (Boolean) -> Unit,
-    reimbursementExpected: String,
     aaCase: SettlementCase?,
     aa: Boolean,
     onAaChange: (Boolean) -> Unit,
-    aaExpected: String,
     busy: Boolean,
+    calculations: @Composable () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().testTag("支出结算事项"), insideMargin = PaddingValues(0.dp)) {
+    val requester = remember { BringIntoViewRequester() }
+    var previous by remember { mutableStateOf(reimbursement to aa) }
+    LaunchedEffect(reimbursement, aa) {
+        val expanded = (reimbursement && !previous.first) || (aa && !previous.second)
+        previous = reimbursement to aa
+        if (expanded) {
+            withFrameNanos { }
+            requester.bringIntoView()
+        }
+    }
+    Card(Modifier.fillMaxWidth().bringIntoViewRequester(requester).testTag("支出结算事项"), insideMargin = PaddingValues(0.dp)) {
         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = 2) {
             val option = if (reimbursementCase != null || aaCase != null) Modifier.fillMaxWidth()
                 else Modifier.widthIn(min = 152.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)).weight(1f)
-            SettlementOption("待报销", "待报销", reimbursementCase, reimbursement, reimbursementExpected, busy, option, onReimbursementChange)
-            SettlementOption("待 AA", "待AA", aaCase, aa, aaExpected, busy, option, onAaChange)
+            SettlementOption("待报销", "待报销", reimbursementCase, reimbursement, busy, option, onReimbursementChange)
+            SettlementOption("待 AA", "待AA", aaCase, aa, busy, option, onAaChange)
         }
+        calculations()
     }
 }
 
@@ -463,7 +477,6 @@ private fun SettlementOption(
     tag: String,
     case: SettlementCase?,
     checked: Boolean,
-    expected: String,
     busy: Boolean,
     modifier: Modifier,
     onToggle: (Boolean) -> Unit,
@@ -474,8 +487,6 @@ private fun SettlementOption(
         summary = when {
             closed -> "事项已结束，请在账单详情中重新打开"
             case != null -> "进行中，可在账单详情中修改预计回款"
-            checked && expected.isNotBlank() -> runCatching { "预计 ${Money.format(Money.parse(expected))}" }
-                .getOrDefault("请核对预计金额")
             else -> null
         },
         insideMargin = CountUiDefaults.RowPadding,

@@ -33,6 +33,7 @@ sealed interface CountRoute : NavKey {
     @Serializable data class History(val focusSearch: Boolean = false) : CountRoute
 
     @Serializable data object PendingExpenses : CountRoute
+    @Serializable data class BatchSettlement(val type: String, val parts: List<dev.count.ledger.data.ReceiptPart>) : CountRoute
     @Serializable data object PendingReceipts : CountRoute
 
     @Serializable data class TransactionDetail(val id: Long) : CountRoute

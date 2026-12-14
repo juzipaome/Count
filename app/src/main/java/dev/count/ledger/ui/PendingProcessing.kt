@@ -28,6 +28,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.count.ledger.data.BusinessTransaction
 import dev.count.ledger.data.ReceiptExpenseOption
+import dev.count.ledger.data.ReceiptPart
+import androidx.compose.ui.Alignment
+import top.yukonga.miuix.kmp.basic.TextButton
 import dev.count.ledger.data.TransactionDetail
 import dev.count.ledger.core.Money
 import java.time.format.DateTimeFormatter
@@ -115,7 +118,12 @@ internal fun PendingCard(
 
 @Composable
 internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: FoundationState,
-                                 onExpense: (Long) -> Unit, onReceive: (Long, String) -> Unit) {
+                                 onExpense: (Long) -> Unit, onReceive: (Long, String) -> Unit,
+                                 loadOptions: suspend (String) -> List<ReceiptExpenseOption>,
+                                 onBatch: (String, List<ReceiptPart>) -> Unit, busy: Boolean,
+                                 onClose: (String, List<ReceiptExpenseOption>, () -> Unit) -> Unit) {
+    var selecting by rememberSaveable { mutableStateOf<String?>(null) }
+    PendingBatchSheet(selecting, loadOptions, onDismiss = { selecting = null }, onBatch = onBatch, busy = busy, onClose = onClose)
     LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
         contentPadding = secondaryContentPadding(), verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
         if (expenses.isEmpty()) item {
@@ -126,13 +134,20 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
         for ((type, label) in listOf("REIMBURSEMENT" to "待报销", "AA_RECEIPT" to "待 AA")) {
             val rows = expenses.filter { it.settlementStatus(type) == "OPEN" }
             if (rows.isEmpty()) continue
-            item(key = type) { SmallTitle(text = label) }
+            item(key = type) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SmallTitle(text = label, modifier = Modifier.weight(1f))
+                    TextButton(text = if (type == "AA_RECEIPT") "多选算账 / 回款" else "多选报销",
+                        onClick = { selecting = type })
+                }
+            }
             items(rows, key = { "$type-${it.transaction.id}" }) { row ->
                 val tx = row.transaction
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     BasicComponent(insideMargin = CountUiDefaults.RowPadding,
                         title = tx.merchant ?: row.categoryName ?: "支出",
-                        summary = listOf(localTime(tx).format(pendingDate), billAmount(tx, state)).joinToString(" · "),
+                        summary = listOf(localTime(tx).format(pendingDate), billAmount(tx, state)).joinToString(" · ") +
+                            "\n" + row.progress(type).orEmpty(),
                         onClick = { onExpense(tx.id) }, endActions = { FormChoiceChevron() })
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                     BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "登记回款",

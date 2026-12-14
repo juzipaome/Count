@@ -190,6 +190,7 @@ internal fun LinkedExpensePickerList(
     preservedFallbackTitle: String? = null,
     preservedFallbackId: Long? = null,
     loading: Boolean = false,
+    selectedIds: Set<Long>? = null,
 ) {
     val filtered = remember(options, query, receiptType, hidden) {
         if (query.isBlank()) options
@@ -299,7 +300,7 @@ internal fun LinkedExpensePickerList(
                     LinkedExpenseOptionRow(
                         option = option,
                         receiptType = receiptType,
-                        selected = selectedId == option.transaction.id,
+                        selected = selectedIds?.contains(option.transaction.id) ?: (selectedId == option.transaction.id),
                         hidden = hidden,
                         onClick = { onSelect(option.transaction.id) },
                     )

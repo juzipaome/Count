@@ -12,6 +12,7 @@ import dev.count.ledger.core.Money
 import dev.count.ledger.data.BusinessTransaction
 import dev.count.ledger.data.ReceiptExpenseOption
 import dev.count.ledger.data.ReceiptLink
+import dev.count.ledger.data.ReceiptPart
 import dev.count.ledger.data.TransactionDetail
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -35,6 +36,7 @@ internal fun AllocationManagerPage(
     onRetry: () -> Unit,
     onAbandon: (ReceiptLink) -> Unit,
     onReassign: (ReceiptLink, BusinessTransaction, Long) -> Unit,
+    onBatch: (List<ReceiptPart>, List<ReceiptPart>, () -> Unit) -> Unit,
     selectableOptions: List<ReceiptExpenseOption> = expenseOptions,
 ) {
     val transaction = receipt.transaction
@@ -56,6 +58,8 @@ internal fun AllocationManagerPage(
     }
 
     val links = receipt.links.filter { it.linkState == "ACTIVE" && !it.expenseDeleted && !it.receiptDeleted }
+    val baseline = links.map { ReceiptPart(it.expenseId, it.amountMinor, it.expenseVersion) }
+    var batch by rememberSaveable(transaction.id, transaction.version) { mutableStateOf<List<ReceiptPart>?>(null) }
     val candidates = receipt.links.filter { it.linkState in setOf("CONFLICT", "SUSPENDED") }
     var sheet by remember(transaction.id) { mutableStateOf(false) }
     var fromId by remember(transaction.id) { mutableStateOf<Long?>(null) }
@@ -94,6 +98,20 @@ internal fun AllocationManagerPage(
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {
+        val pending = batch
+        if (pending != null) {
+            item {
+                Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                    ReceiptPartsEditor(transaction.type, transaction.settlementMinor,
+                        expenseOptions.filterNot { option -> candidates.any { it.expenseId == option.transaction.id } },
+                        pending, busy, { batch = it }, baseline, receipt.receiptIncome?.amountMinor ?: 0L,
+                        managing = true, onCommit = { onBatch(baseline, pending) { batch = null } })
+                    TextButton(text = "取消编辑", enabled = !busy, onClick = { batch = null },
+                        modifier = Modifier.fillMaxWidth().padding(CountUiDefaults.RowPadding))
+                }
+            }
+            return@LazyColumn
+        }
         item {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 DetailRow("实收金额", amount(transaction.settlementMinor))
@@ -101,6 +119,9 @@ internal fun AllocationManagerPage(
                 DetailRow("已分配总额", amount(receipt.allocatedMinor))
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 DetailRow("剩余可分配", receipt.unallocatedMinor?.let(::amount) ?: "余额未知")
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                BasicComponent(title = "批量分配", insideMargin = CountUiDefaults.RowPadding,
+                    enabled = !busy, endActions = { FormChoiceChevron() }, onClick = { batch = baseline })
             }
         }
         if (candidates.isNotEmpty()) item {

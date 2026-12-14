@@ -1469,7 +1469,12 @@ class BackupManager(
                    OR (reconciled_at IS NOT NULL AND typeof(reconciled_at)<>'integer')""",
             "consumption_allocation" to "SELECT COUNT(*) FROM consumption_allocation WHERE typeof(amount_minor)<>'integer'",
             "settlement_case" to """SELECT COUNT(*) FROM settlement_case
-                WHERE (expected_receipt_minor IS NOT NULL AND (typeof(expected_receipt_minor)<>'integer' OR expected_receipt_minor < 0))
+                WHERE (aa_participants IS NOT NULL AND (
+                       kind <> 'AA' OR typeof(aa_participants) <> 'integer' OR aa_participants NOT BETWEEN 2 AND 2147483647
+                       OR expected_receipt_minor IS NULL OR expected_receipt_minor <= 0
+                       OR expected_receipt_minor <> (SELECT (t.settlement_minor / aa_participants) * (aa_participants - 1)
+                           FROM business_transaction t WHERE t.id = settlement_case.expense_id)))
+                   OR (expected_receipt_minor IS NOT NULL AND (typeof(expected_receipt_minor)<>'integer' OR expected_receipt_minor < 0))
                    OR typeof(version)<>'integer'
                    OR typeof(auto_closed)<>'integer'
                    OR (closed_at IS NOT NULL AND typeof(closed_at)<>'integer')""",

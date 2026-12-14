@@ -164,6 +164,7 @@ data class SettlementCase(
     val note: String? = null,
     @ColumnInfo(defaultValue = "1") val version: Long = 1,
     @ColumnInfo(name = "auto_closed", defaultValue = "0") val autoClosed: Boolean = false,
+    @ColumnInfo(name = "aa_participants") val aaParticipants: Int? = null,
 )
 
 @Entity(tableName = "receipt_income", foreignKeys = [

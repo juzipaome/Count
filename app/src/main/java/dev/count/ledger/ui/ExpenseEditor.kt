@@ -36,6 +36,8 @@ import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationPlatform
 import dev.count.ledger.automation.DraftFieldKeys
 import dev.count.ledger.core.Money
+import dev.count.ledger.core.AaSplit
+import dev.count.ledger.core.reimbursementMinor
 import dev.count.ledger.data.*
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
@@ -141,7 +143,7 @@ internal fun ExpenseEditor(
     initialAdjustmentTarget: Long? = null,
     onManageConversion: () -> Unit = {},
     automationDraft: RecognitionTask? = null,
-    onDraftChanged: (AutomationDraftPayload) -> Unit = {},
+    registerDraftReader: (() -> AutomationDraftPayload) -> Unit = {},
     initialDate: LocalDate? = null,
     onManageAllocations: ((Long) -> Unit)? = null,
 ) {
@@ -255,6 +257,9 @@ internal fun ExpenseEditor(
                 ?: "REFUND",
         )
     }
+    val draftReceiptPartsState = rememberSaveable(originalId, draftId) {
+        mutableStateOf(initialDraftPayload?.receiptParts.orEmpty())
+    }
     val draftReceiptTargetIdState = rememberSaveable(originalId, draftId) {
         mutableStateOf(initialDraftPayload?.receiptExpenseId?.toString() ?: "none")
     }
@@ -262,11 +267,10 @@ internal fun ExpenseEditor(
         mutableStateOf(initialDraftPayload?.receiptAllocatedMinor?.let(Money::format) ?: "")
     }
     val draftReceiptEndSettlementState = rememberSaveable(originalId, draftId) {
-        mutableStateOf(
-            initialDraftPayload?.receiptEndSettlement == true &&
-                draftReceiptTypeState.value in setOf("REIMBURSEMENT", "AA_RECEIPT") &&
-                draftReceiptTargetIdState.value != "none",
-        )
+        mutableStateOf(initialDraftPayload?.receiptEndOverride?.takeIf {
+            draftReceiptTypeState.value in setOf("REIMBURSEMENT", "AA_RECEIPT") &&
+                draftReceiptTargetIdState.value != "none"
+        })
     }
     var productNames by rememberSaveable(originalId, draftId) {
         mutableStateOf(
@@ -374,12 +378,25 @@ internal fun ExpenseEditor(
                 ),
         )
     }
-    var reimbursementExpected by rememberSaveable(originalId, draftId) {
+    var manualReimbursement by rememberSaveable(originalId, draftId) {
         mutableStateOf(initialDraftPayload?.reimbursementExpectedMinor?.let(Money::format) ?: "")
     }
-    var aaExpected by rememberSaveable(originalId, draftId) {
+    var manualAa by rememberSaveable(originalId, draftId) {
         mutableStateOf(initialDraftPayload?.aaExpectedMinor?.let(Money::format) ?: "")
     }
+    var participants by rememberSaveable(originalId, draftId) {
+        mutableStateOf(if (initialDraftPayload?.markAa == true) initialDraftPayload.aaParticipants else 2)
+    }
+    var percent by rememberSaveable(originalId, draftId) {
+        mutableStateOf(if (initialDraftPayload?.markReimbursement == true) initialDraftPayload.reimbursementPercent else 100)
+    }
+    val total = remember(amount) { draftAmountMinor(amount, null) }
+    val activeCount = participants.takeIf { markAa && aaCase == null }
+    val activeRate = percent.takeIf { markReimbursement && reimbursementCase == null }
+    val aaExpected = if (activeCount == null) manualAa else total?.takeIf { it >= activeCount }
+        ?.let { Money.format(AaSplit(it, activeCount).expectedMinor) }.orEmpty()
+    val reimbursementExpected = if (activeRate == null) manualReimbursement else total
+        ?.let { Money.format(reimbursementMinor(it, activeRate)) }.orEmpty()
     val account = state.accounts.firstOrNull { it.id.toString() == accountId }
     val toAccount = state.accounts.firstOrNull { it.id.toString() == toAccountId }
     val isTransfer = type == "TRANSFER"
@@ -475,8 +492,10 @@ internal fun ExpenseEditor(
         if (newType != "EXPENSE") {
             markReimbursement = false
             markAa = false
-            reimbursementExpected = ""
-            aaExpected = ""
+            manualReimbursement = ""
+            manualAa = ""
+            participants = 2
+            percent = 100
             if (!isAutomationDraft && newType != "INCOME") moreInfoExpanded = false
         }
         error = null
@@ -496,7 +515,7 @@ internal fun ExpenseEditor(
             occurredAt = automationDraft?.captureAt ?: System.currentTimeMillis(),
             utcOffsetMin = ZoneId.systemDefault().rules.getOffset(Instant.now()).totalSeconds / 60,
         )
-        val parsedAmount = confirmedAmountMinor ?: draftAmountMinor(amount, base.amountMinor)
+        val parsedAmount = confirmedAmountMinor ?: draftAmountMinor(amountState.text.toString(), base.amountMinor)
         val selectedCat = childId.toLongOrNull() ?: rootId.toLongOrNull()
         val selectedAcc = accountId.toLongOrNull()
         val trimmedMerchant = merchant.trim().ifEmpty { null }
@@ -533,15 +552,17 @@ internal fun ExpenseEditor(
         val effectiveItems = if (isExpenseType) normalizedProducts else emptyList()
         val effectiveMarkReim = if (isExpenseType) markReimbursement else false
         val effectiveMarkAa = if (isExpenseType) markAa else false
+        val draftRate = percent.takeIf { effectiveMarkReim }
+        val draftCount = participants.takeIf { effectiveMarkAa }
         val reimExp = if (useConfirmedExpected) {
             if (effectiveMarkReim) confirmedReimbursementExpected else null
         } else {
-            runCatching { reimbursementExpected.takeIf { effectiveMarkReim && it.isNotBlank() }?.let(Money::parse) }.getOrNull()
+            runCatching { manualReimbursement.takeIf { effectiveMarkReim && it.isNotBlank() }?.let(Money::parse) }.getOrNull()
         }
         val aaExp = if (useConfirmedExpected) {
             if (effectiveMarkAa) confirmedAaExpected else null
         } else {
-            runCatching { aaExpected.takeIf { effectiveMarkAa && it.isNotBlank() }?.let(Money::parse) }.getOrNull()
+            runCatching { manualAa.takeIf { effectiveMarkAa && it.isNotBlank() }?.let(Money::parse) }.getOrNull()
         }
 
         val cleanTags = selectedTags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -562,8 +583,10 @@ internal fun ExpenseEditor(
             if (trimmedNote != base.note) add(DraftFieldKeys.NOTE)
             if (effectiveItems != base.items) add(DraftFieldKeys.ITEMS)
             if (userPlace != null) add(DraftFieldKeys.LOCATION)
-            if (effectiveMarkReim != base.markReimbursement) add(DraftFieldKeys.REIMBURSEMENT)
-            if (effectiveMarkAa != base.markAa) add(DraftFieldKeys.AA)
+            if (effectiveMarkReim != base.markReimbursement || draftRate != base.reimbursementPercent ||
+                (draftRate == null && reimExp != base.reimbursementExpectedMinor)) add(DraftFieldKeys.REIMBURSEMENT)
+            if (effectiveMarkAa != base.markAa || draftCount != base.aaParticipants ||
+                (draftCount == null && aaExp != base.aaExpectedMinor)) add(DraftFieldKeys.AA)
             if (normalizedStats != base.excludeFromStats) add(DraftFieldKeys.EXCLUDE_FROM_STATS)
             if (normalizedBudget != base.excludeFromBudget) add(DraftFieldKeys.EXCLUDE_FROM_BUDGET)
             if (cleanTags != base.tagNames) add(DraftFieldKeys.TAGS)
@@ -609,11 +632,15 @@ internal fun ExpenseEditor(
             markAa = effectiveMarkAa,
             reimbursementExpectedMinor = reimExp,
             aaExpectedMinor = aaExp,
+            aaParticipants = draftCount,
+            reimbursementPercent = draftRate,
             excludeFromStats = normalizedStats,
             excludeFromBudget = normalizedBudget,
+            receiptParts = emptyList(),
             receiptExpenseId = null,
             receiptAllocatedMinor = null,
             receiptEndSettlement = false,
+            receiptEndSuggested = false,
             location = (userPlace ?: draftPlace)?.normalized(),
             locationMeasuredAt = currentDraftPayload?.locationMeasuredAt.takeIf { userPlace == null && draftPlace != null },
             paymentLocationAttempted = currentDraftPayload?.paymentLocationAttempted == true,
@@ -624,41 +651,13 @@ internal fun ExpenseEditor(
             tagNames = cleanTags,
             discountMinor = parsedDiscount,
             editedFields = edited,
-        )
+        ).recalculateSettlement()
     }
 
-    LaunchedEffect(
-        isAutomationDraft,
-        isReceipt,
-        type,
-        amount,
-        accountId,
-        toAccountId,
-        rootId,
-        childId,
-        merchant,
-        discount,
-        note,
-        noteAutoGenerated,
-        time,
-        productNames,
-        productCategories,
-        markReimbursement,
-        markAa,
-        reimbursementExpected,
-        aaExpected,
-        excludeFromStats,
-        excludeFromBudget,
-        userPlace,
-        draftPlace,
-        selectedTags,
-        accountUserTouched,
-        accountIsMemorySuggested,
-        currentDraftPayload?.paymentLocationAttempted,
-    ) {
-        if (isAutomationDraft && !isReceipt) {
-            onDraftChanged(buildAutomationDraftPayload())
-        }
+    // Back can arrive before recomposition after a picker click. Read the mutable
+    // form values at stash time instead of keeping a payload from the previous frame.
+    if (isAutomationDraft && !isReceipt) {
+        SideEffect { registerDraftReader { buildAutomationDraftPayload() } }
     }
 
     fun submitExpense() {
@@ -684,6 +683,9 @@ internal fun ExpenseEditor(
                     name.takeIf { it.isNotBlank() }?.let { ExpenseItem(it, productCategories[index].toLongOrNull()) }
                 } else emptyList()
                 val minor = Money.parse(amountState.text.toString())
+                if (type == "EXPENSE" && activeCount != null) {
+                    require(minor >= activeCount) { "每人不足 0.01，请减少人数或按金额填写" }
+                }
                 if (!isAdjustment) require(minor > 0) { "金额必须大于0" }
                 val delta = if (isAdjustment) Math.subtractExact(minor, requireNotNull(previewBalance) { "调整前余额未知，请确认更早的期初" }) else minor
                 if (isAdjustment) require(delta != 0L) { "调整后余额与该时点余额相同，无需调整" }
@@ -779,6 +781,7 @@ internal fun ExpenseEditor(
                         aa = markAa,
                         reimbursementExpected = reimbursementExpected.takeIf { markReimbursement && reimbursementCase == null && it.isNotBlank() }
                             ?.let { Money.parse(it) },
+                        aaParticipants = activeCount,
                         aaExpected = aaExpected.takeIf { markAa && aaCase == null && it.isNotBlank() }
                             ?.let { Money.parse(it) },
                     )
@@ -993,11 +996,12 @@ internal fun ExpenseEditor(
             automationDraft = automationDraft,
             initialDraftPayload = initialDraftPayload,
             initialDraftTime = initialDraftTime,
-            onDraftChanged = onDraftChanged,
+            registerDraftReader = registerDraftReader,
             onManageAllocations = onManageAllocations,
             draftBanner = draftBanner,
-            sharedReceiptType = draftReceiptTypeState.takeIf { isAutomationDraft },
+            sharedReceiptType = draftReceiptTypeState.takeIf { isAutomationDraft || original == null },
             sharedTargetId = draftReceiptTargetIdState.takeIf { isAutomationDraft },
+            sharedParts = draftReceiptPartsState,
             sharedAllocated = draftReceiptAllocatedState.takeIf { isAutomationDraft },
             sharedEndSettlement = draftReceiptEndSettlementState.takeIf { isAutomationDraft },
             sharedNoteAutoGenerated = noteAutoGeneratedState.takeIf { isAutomationDraft },
@@ -1196,9 +1200,18 @@ internal fun ExpenseEditor(
                 }
                 if (type == "EXPENSE") {
                     SettlementOptions(
-                        reimbursementCase, markReimbursement, { markReimbursement = it }, reimbursementExpected,
-                        aaCase, markAa, { markAa = it }, aaExpected, busy,
-                    )
+                        reimbursementCase, markReimbursement, { markReimbursement = it },
+                        aaCase, markAa, { markAa = it }, busy,
+                    ) {
+                        if (markReimbursement && reimbursementCase == null) {
+                            SettlementCalculator(false, total, percent, { percent = it },
+                                reimbursementExpected, { manualReimbursement = it }, busy)
+                        }
+                        if (markAa && aaCase == null) {
+                            SettlementCalculator(true, total, participants, { participants = it },
+                                aaExpected, { manualAa = it }, busy)
+                        }
+                    }
                 }
                 val discountSummary = if (type == "EXPENSE") {
                     runCatching { parseOptionalDiscountMinor(discount) }.getOrNull()
@@ -1218,12 +1231,6 @@ internal fun ExpenseEditor(
                     useSheet = original == null,
                 ) {
                     if (type == "EXPENSE") {
-                        if (markReimbursement && reimbursementCase == null) {
-                            FormText(reimbursementExpected, { reimbursementExpected = it }, "预计报销金额（可选）", KeyboardType.Decimal)
-                        }
-                        if (markAa && aaCase == null) {
-                            FormText(aaExpected, { aaExpected = it }, "预计 AA 金额（可选）", KeyboardType.Decimal)
-                        }
                         FormText(discount, { discount = it }, "优惠金额（可选）", KeyboardType.Decimal)
                     }
                     if (supportsBillLocation && (isAutomationDraft || !original?.merchant.isNullOrBlank())) {

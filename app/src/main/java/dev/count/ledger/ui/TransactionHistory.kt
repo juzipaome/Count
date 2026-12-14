@@ -810,6 +810,8 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                                 val isOpen = value.status == "OPEN"
                                 val caseTitle = if (isOpen) "待$name" else "$name · 已结束"
                                 val caseSummary = listOfNotNull(
+                                    paidShares(detail.transaction.settlementMinor, value.aaParticipants,
+                                        case.allocatedMinor, value.expectedReceiptMinor),
                                     if (case.allocatedMinor > 0) "已收回 ${detailAmount(case.allocatedMinor, state)}" else null,
                                     value.expectedReceiptMinor?.let { "预计 ${detailAmount(it, state)}" },
                                     case.remainingMinor?.takeIf { it > 0 }?.let { "未收 ${detailAmount(it, state)}" },
@@ -998,6 +1000,8 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
                 val open = value.status == "OPEN"
                 val title = if (open) "待$name" else "$name · 已结束"
                 SmallTitle(text = title)
+                paidShares(detail.transaction.settlementMinor, value.aaParticipants,
+                    case.allocatedMinor, value.expectedReceiptMinor)?.let { BillDetailRow("AA 进度", it) }
                 if (case.allocatedMinor > 0) {
                     BillDetailRow("已收回", amount(case.allocatedMinor))
                 }

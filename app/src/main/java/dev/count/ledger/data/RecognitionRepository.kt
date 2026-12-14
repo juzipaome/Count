@@ -2695,7 +2695,7 @@ class RecognitionRepository(
             merchantOrderNos = existingTaskPayload?.merchantOrderNos ?: updatedPayload.merchantOrderNos,
             scopedPlatformTradeIds = existingTaskPayload?.scopedPlatformTradeIds ?: updatedPayload.scopedPlatformTradeIds,
             scopedMerchantOrderNos = existingTaskPayload?.scopedMerchantOrderNos ?: updatedPayload.scopedMerchantOrderNos,
-        ).withLinkedIdentities(existingLinked)
+        ).withLinkedIdentities(existingLinked).recalculateSettlement()
         val now = System.currentTimeMillis()
         check(
             dao.updateTaskDraft(
@@ -2784,8 +2784,10 @@ class RecognitionRepository(
         val finalMarkReim = if (isExpense) payload.markReimbursement else false
         val finalMarkAa = if (isExpense) payload.markAa else false
         val finalReimExp = if (isExpense && finalMarkReim) payload.reimbursementExpectedMinor else null
+        val finalParticipants = payload.aaParticipants.takeIf { finalMarkAa }
         val finalAaExp = if (isExpense && finalMarkAa) payload.aaExpectedMinor else null
         val finalToAccountId = if (isTransfer) payload.toAccountId else null
+        val finalParts = if (isReceipt) payload.receiptParts else emptyList()
         val finalReceiptExpenseId = if (isReceipt) payload.receiptExpenseId else null
         val finalReceiptAllocated = if (isReceipt) {
             payload.receiptExpenseId?.let { payload.receiptAllocatedMinor ?: payload.amountMinor }
@@ -2842,6 +2844,7 @@ class RecognitionRepository(
                     savedPayload.utcOffsetMin == payload.utcOffsetMin &&
                     savedTimePrecision == normalizedTimePrecision &&
                     savedPayload.note == finalNote &&
+                    savedPayload.receiptParts == finalParts &&
                     savedPayload.receiptExpenseId == finalReceiptExpenseId &&
                     savedPayload.receiptAllocatedMinor == finalReceiptAllocated &&
                     savedPayload.receiptEndSettlement == finalReceiptEndSettlement &&
@@ -2862,6 +2865,7 @@ class RecognitionRepository(
                     savedPayload.markAa == finalMarkAa &&
                     savedPayload.reimbursementExpectedMinor == finalReimExp &&
                     savedPayload.aaExpectedMinor == finalAaExp &&
+                    savedPayload.aaParticipants == finalParticipants &&
                     savedPayload.excludeFromStats == finalExcludeStats &&
                     savedPayload.excludeFromBudget == finalExcludeBudget &&
                     savedPayload.discountMinor == finalDiscountMinor &&
@@ -2931,6 +2935,7 @@ class RecognitionRepository(
                     amount = amountMinor,
                     occurredAt = payload.occurredAt,
                     utcOffsetMin = payload.utcOffsetMin,
+                    parts = finalParts,
                     expenseId = finalReceiptExpenseId,
                     allocatedMinor = finalReceiptAllocated,
                     note = finalNote,
@@ -2971,6 +2976,7 @@ class RecognitionRepository(
                         aa = finalMarkAa,
                         reimbursementExpected = finalReimExp,
                         aaExpected = finalAaExp,
+                        aaParticipants = finalParticipants,
                     )
                 }
 
@@ -3023,8 +3029,11 @@ class RecognitionRepository(
             markAa = finalMarkAa,
             reimbursementExpectedMinor = finalReimExp,
             aaExpectedMinor = finalAaExp,
+            aaParticipants = finalParticipants,
+            reimbursementPercent = payload.reimbursementPercent.takeIf { finalMarkReim },
             excludeFromStats = finalExcludeStats,
             excludeFromBudget = finalExcludeBudget,
+            receiptParts = finalParts,
             receiptExpenseId = finalReceiptExpenseId,
             receiptAllocatedMinor = finalReceiptAllocated,
             toAccountId = finalToAccountId,
@@ -3255,6 +3264,8 @@ class RecognitionRepository(
                 markAa = nextMarkAa,
                 reimbursementExpectedMinor = nextReimExp,
                 aaExpectedMinor = nextAaExp,
+                aaParticipants = payload.aaParticipants.takeIf { nextMarkAa },
+                reimbursementPercent = payload.reimbursementPercent.takeIf { nextMarkReim },
                 editedFields = nextEdited,
                 accountSuggestedByMemory = nextAccountSuggestedByMemory,
                 categorySuggestedByMemory = nextCategorySuggestedByMemory,
@@ -3348,6 +3359,8 @@ class RecognitionRepository(
             markAa = effectiveMarkAa,
             reimbursementExpectedMinor = effectiveReimExp,
             aaExpectedMinor = effectiveAaExp,
+            aaParticipants = payload.aaParticipants.takeIf { effectiveMarkAa },
+            reimbursementPercent = payload.reimbursementPercent.takeIf { effectiveMarkReim },
             editedFields = effectiveEditedFields,
             accountSuggestedByMemory = effectiveAccountSuggestedByMemory,
             categorySuggestedByMemory = effectiveCategorySuggestedByMemory,

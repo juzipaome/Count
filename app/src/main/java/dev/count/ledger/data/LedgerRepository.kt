@@ -5,6 +5,7 @@ import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationPlatform
 import dev.count.ledger.automation.LinkedRecognitionIdentity
 import dev.count.ledger.automation.ScopedTradeId
+import dev.count.ledger.core.AaSplit
 import dev.count.ledger.core.BalanceEntry
 import dev.count.ledger.core.ExactBalance
 import dev.count.ledger.core.Money
@@ -22,9 +23,11 @@ data class SettlementFlags(
     val aa: Boolean = false,
     val reimbursementExpected: Long? = null,
     val aaExpected: Long? = null,
+    val aaParticipants: Int? = null,
 ) {
     init {
         require(reimbursementExpected == null || (reimbursement && reimbursementExpected >= 0)) { "预计报销金额无效" }
+        require(aaParticipants == null || (aaParticipants >= 2 && aaExpected != null && aaExpected > 0)) { "AA 平摊信息无效" }
         require(aaExpected == null || (aa && aaExpected >= 0)) { "预计 AA 金额无效" }
     }
 
@@ -106,6 +109,7 @@ data class ReceiptDraft(
     val keepAllocations: Boolean = false,
     val endSettlement: Boolean = false,
     val tagNames: List<String>? = null,
+    val parts: List<ReceiptPart> = emptyList(),
 )
 
 data class ReceiptExpenseOption(
@@ -114,6 +118,13 @@ data class ReceiptExpenseOption(
     val reimbursementStatus: String? = null,
     val aaStatus: String? = null,
     val availableMinor: Long = transaction.settlementMinor,
+    val aaParticipants: Int? = null,
+    val aaRemaining: Long? = null,
+    val reimbursementRemaining: Long? = null,
+    val aaReceived: Long = 0,
+    val reimbursementReceived: Long = 0,
+    val aaVersion: Long? = null,
+    val reimbursementVersion: Long? = null,
 ) {
     fun settlementStatus(receiptType: String): String? = when (receiptType) {
         "REIMBURSEMENT" -> reimbursementStatus
@@ -351,6 +362,26 @@ class LedgerRepository(private val database: LedgerDatabase) {
         validateExpenseComponents(listOf(expenseId))
     }
 
+    suspend fun closePending(type: String, selected: List<ReceiptExpenseOption>): Unit = database.withTransaction {
+        require(type == "AA_RECEIPT" || type == "REIMBURSEMENT") { "无效的结算类型" }
+        require(selected.isNotEmpty() && selected.distinctBy { it.transaction.id }.size == selected.size) { "请选择不同的消费" }
+        val aa = type == "AA_RECEIPT"
+        val kind = if (aa) "AA" else "REIMBURSEMENT"
+        for (option in selected) {
+            val id = option.transaction.id
+            val version = if (aa) option.aaVersion else option.reimbursementVersion
+            val current = requireNotNull(dao.expenseComponents(id)) { "原消费不存在" }
+            current.project()
+            check(option.isSelectableFor(type) && version != null &&
+                dao.liveTransaction(id)?.checked()?.version == option.transaction.version &&
+                current.aaMinor == option.aaReceived && current.reimbursementMinor == option.reimbursementReceived &&
+                dao.settlementCases(id).any { it.value.kind == kind && it.value.status == "OPEN" }) {
+                "回款进度已变化，请重新选择"
+            }
+            setSettlementClosed(id, kind, version, true)
+        }
+    }
+
     suspend fun removeSettlementCase(expenseId: Long, kind: String, expectedVersion: Long) = database.withTransaction {
         val expense = requireNotNull(dao.liveTransaction(expenseId)?.checked()) { "原消费不存在" }
         require(expense.type == "EXPENSE" && expense.source in editableSources) { "原消费无效" }
@@ -393,11 +424,23 @@ class LedgerRepository(private val database: LedgerDatabase) {
                 .filter { receiptType == null || it.isSelectableFor(receiptType) }
             if (options.isEmpty()) return@withTransaction emptyList()
             val componentsByExpenseId = dao.allExpenseComponents().associateBy { it.expenseId }
+            val cases = dao.exportSettlementCases().map { it.checked() }.associateBy { it.expenseId to it.kind }
             options.map { option ->
-                val available = requireNotNull(componentsByExpenseId[option.transaction.id]) {
-                    "消费净额数据缺失"
-                }.project().temporaryNetMinor.coerceAtLeast(0)
-                option.copy(availableMinor = available)
+                val id = option.transaction.id
+                val components = requireNotNull(componentsByExpenseId[id]) { "消费净额数据缺失" }
+                val aa = cases[id to "AA"]
+                option.copy(
+                    availableMinor = components.project().temporaryNetMinor.coerceAtLeast(0),
+                    aaParticipants = aa?.aaParticipants,
+                    aaReceived = components.aaMinor,
+                    reimbursementReceived = components.reimbursementMinor,
+                    aaVersion = aa?.version,
+                    reimbursementVersion = cases[id to "REIMBURSEMENT"]?.version,
+                    aaRemaining = aa?.expectedReceiptMinor?.let { Money.subtract(it, components.aaMinor) },
+                    reimbursementRemaining = cases[id to "REIMBURSEMENT"]?.expectedReceiptMinor?.let {
+                        Money.subtract(it, components.reimbursementMinor)
+                    },
+                )
             }
         }
 
@@ -476,6 +519,39 @@ class LedgerRepository(private val database: LedgerDatabase) {
             dao.bumpVersion(expenseId, expenseVersion, Math.addExact(expenseVersion, 1), now) == 1) { "账单已变化，请重新打开" }
         validateExpenseComponents(listOf(expenseId))
         check(activeAllocationTotal(receipt) <= receiptCapacity(receipt)) { "到账有效分配超出实收" }
+    }
+
+    // Apply only deltas. Release capacity before increases, all inside the outer Room transaction.
+    suspend fun replaceAllocations(receiptId: Long, version: Long, baseline: List<ReceiptPart>,
+                                   parts: List<ReceiptPart>): Unit = database.withTransaction {
+        val receipt = requireNotNull(dao.liveTransaction(receiptId)?.checked()) { "到账不存在" }
+        check(receipt.version == version && receipt.type in receiptTypes && receipt.source in editableSources) {
+            "到账已变化，请重新打开"
+        }
+        val active = dao.receiptLinks(receiptId).map { it.checked() }
+            .filter { it.linkState == "ACTIVE" && !it.expenseDeleted && !it.receiptDeleted }
+            .map { ReceiptPart(it.expenseId, it.amountMinor, it.expenseVersion) }
+        check(active.sortedBy { it.expenseId } == baseline.sortedBy { it.expenseId }) { "原分配已变化，请重新打开" }
+        parts.checkedTotal(receiptCapacity(receipt))
+        require(receipt.type == "AA_RECEIPT" || parts.none { it.endSettlement }) { "仅支持同时结束 AA" }
+        val old = active.associateBy { it.expenseId }
+        val next = parts.associateBy { it.expenseId }
+        var revision = version
+        for (row in active) {
+            if (row.expenseId !in next) {
+                removeAllocation(receiptId, revision, row.expenseId, row.expenseVersion)
+                revision = Math.addExact(revision, 1L)
+            }
+        }
+        val changed = parts.filter { old[it.expenseId] != it.copy(endSettlement = false) }
+        for (row in changed.sortedBy { it.amountMinor > (old[it.expenseId]?.amountMinor ?: 0L) }) {
+            upsertAllocation(receiptId, revision, row.expenseId, row.expenseVersion, row.amountMinor)
+            revision = Math.addExact(revision, 1L)
+        }
+        for (part in parts.filter { it.endSettlement }) {
+            val case = requireNotNull(dao.settlementCases(part.expenseId).singleOrNull { it.value.kind == "AA" }?.checked())
+            setSettlementClosed(part.expenseId, "AA", case.version, true)
+        }
     }
 
     suspend fun retryCandidates(receiptId: Long, receiptVersion: Long) = database.withTransaction {
@@ -1051,6 +1127,9 @@ class LedgerRepository(private val database: LedgerDatabase) {
         source: String = "MANUAL",
     ): Long {
         require(source in editableSources) { "不支持的账单来源" }
+        require(draft.parts.isEmpty() || (draft.expenseId == null && draft.allocatedMinor == null &&
+            !draft.keepAllocations && !draft.endSettlement)) { "请只选择一种分配方式" }
+        draft.parts.checkedTotal(draft.amount)
         val note = draft.note?.trim()?.takeIf(String::isNotEmpty)
         val now = System.currentTimeMillis()
         val value = BusinessTransaction(operationKey = draft.operationKey, type = draft.type,
@@ -1064,12 +1143,17 @@ class LedgerRepository(private val database: LedgerDatabase) {
             check(previous == value.copy(id = previous.id, createdAt = previous.createdAt, updatedAt = previous.updatedAt) &&
                 entries.size == 1 && entries.single().accountId == draft.accountId &&
                 entries.single().role == "SINGLE" && entries.single().deltaMinor == draft.amount &&
-                links.map { it.expenseId to it.amountMinor } == listOfNotNull(draft.expenseId?.let { it to draft.allocatedMinor })) {
+                // A soft-deleted expense suspends its link without changing the original receipt request.
+                links.associate { it.expenseId to it.amountMinor } ==
+                    (draft.parts.associate { it.expenseId to it.amountMinor } +
+                        listOfNotNull(draft.expenseId?.let { it to draft.allocatedMinor }))) {
                 "该操作已保存，内容已变更，请重新打开账单"
             }
-            if (draft.endSettlement) {
+            val ended = draft.parts.filter { it.endSettlement }.map { it.expenseId } +
+                listOfNotNull(draft.expenseId.takeIf { draft.endSettlement })
+            for (expenseId in ended) {
                 val kind = if (draft.type == "REIMBURSEMENT") "REIMBURSEMENT" else "AA"
-                check(dao.settlementCases(requireNotNull(draft.expenseId)).any {
+                check(dao.settlementCases(expenseId).any {
                     it.value.kind == kind && it.value.status == "CLOSED" && !it.value.autoClosed
                 }) { "事项已变更，请重新打开账单" }
             }
@@ -1092,13 +1176,23 @@ class LedgerRepository(private val database: LedgerDatabase) {
             dao.insertAllocation(ConsumptionAllocation(id, draft.expenseId, requireNotNull(draft.allocatedMinor)))
         }
         endReceiptSettlement(draft)
+        for (part in draft.parts) {
+            val target = requireNotNull(dao.liveTransaction(part.expenseId)?.checked()) { "原消费不存在或已删除" }
+            require(target.type == "EXPENSE" && target.source in editableSources) { "请选择支出账单" }
+            check(target.version == part.expenseVersion) { "消费已变化，请重新选择" }
+            ensureSettlementOpen(target.id, draft.type)
+            validateReimbursementAllocation(target.id, draft.type, part.amountMinor)
+            dao.insertAllocation(ConsumptionAllocation(id, target.id, part.amountMinor))
+            if (part.endSettlement) endReceiptSettlement(draft.copy(expenseId = target.id, endSettlement = true))
+        }
         requireNotNull(dao.balanceSource(account.id)).balance(Long.MAX_VALUE)
-        validateExpenseComponents(listOfNotNull(draft.expenseId))
+        validateExpenseComponents(listOfNotNull(draft.expenseId) + draft.parts.map { it.expenseId })
         return id
     }
 
     suspend fun editReceipt(id: Long, expectedVersion: Long, draft: ReceiptDraft,
                             opening: OpeningConfirmation? = null): Long = database.withTransaction {
+        require(draft.parts.isEmpty()) { "请在管理分配中批量修改" }
         val previous = requireNotNull(dao.liveTransaction(id)?.checked()) { "到账不存在或已删除" }
         if (draft.type != previous.type) {
             val account = validateReceiptDraft(draft, dao.entries(id).firstOrNull()?.accountId)
@@ -1296,7 +1390,15 @@ class LedgerRepository(private val database: LedgerDatabase) {
             requireNotNull(dao.balanceSource(accountId)).balance(Long.MAX_VALUE)
         }
         if (previous.type == "EXPENSE") {
-            addSelectedSettlementCases(id, settlements)
+            if (draft.amount != previous.settlementMinor) {
+                val aa = dao.settlementCases(id).map { it.checked() }.firstOrNull { it.aaParticipants != null }
+                if (aa != null) {
+                    val split = AaSplit(draft.amount, requireNotNull(aa.aaParticipants))
+                    check(dao.updateSettlementExpected(id, "AA", aa.version, Math.addExact(aa.version, 1),
+                        split.expectedMinor, split.participants) == 1) { "AA 事项已变化，请重新打开" }
+                }
+            }
+            addSelectedSettlementCases(id, settlements, draft.amount)
             dao.affectedReceiptIds(id).forEach { receiptId ->
                 dao.liveTransaction(receiptId)?.checked()?.let { receipt ->
                     check(activeAllocationTotal(receipt) <= receiptCapacity(receipt)) { "到账有效分配超出可用余额" }
@@ -1415,7 +1517,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         dao.removeItems(id)
         dao.insertItems(items)
         syncTransactionTagsInTransaction(id, draft.tagNames, replaceExisting = true)
-        addSelectedSettlementCases(id, settlements)
+        addSelectedSettlementCases(id, settlements, draft.amount)
         validateExpenseComponents(listOf(id))
         (oldEntries.map { it.accountId } + accountIds).distinct().forEach {
             requireNotNull(dao.balanceSource(it)).balance(Long.MAX_VALUE)
@@ -1612,7 +1714,8 @@ class LedgerRepository(private val database: LedgerDatabase) {
                     val expected = settlements.expectedMinor(kind)
                     dao.settlementCases(previous.id).any {
                         val case = it.checked()
-                        case.kind == kind && (expected == null || case.expectedReceiptMinor == expected)
+                        case.kind == kind && (expected == null || case.expectedReceiptMinor == expected) &&
+                            (kind != "AA" || case.aaParticipants == settlements.aaParticipants)
                     }
                 }) {
                 "该操作已保存，内容已变更，请重新打开账单"
@@ -1640,22 +1743,27 @@ class LedgerRepository(private val database: LedgerDatabase) {
         if (source == "MANUAL") {
             memoryRules.recordCategoryAccountUsageInTransaction(draft.categoryId, account.id, now)
         }
-        if (type == "EXPENSE") addSelectedSettlementCases(id, settlements)
+        if (type == "EXPENSE") addSelectedSettlementCases(id, settlements, draft.amount)
         // Validate the complete chronological sequence, including future entries, before committing.
         requireNotNull(dao.balanceSource(account.id)).balance(Long.MAX_VALUE)
         return id
     }
 
-    private suspend fun addSelectedSettlementCases(expenseId: Long, settlements: SettlementFlags) {
+    private suspend fun addSelectedSettlementCases(expenseId: Long, settlements: SettlementFlags, amount: Long) {
+        settlements.aaParticipants?.let {
+            require(AaSplit(amount, it).expectedMinor == settlements.aaExpected) { "平摊金额与支出不一致" }
+        }
         val selected = settlements.kinds()
         if (selected.isEmpty()) return
         val existing = dao.settlementCases(expenseId).map { it.checked() }.associateBy { it.kind }
         selected.forEach { kind ->
             val expected = settlements.expectedMinor(kind)
+            val participants = settlements.aaParticipants.takeIf { kind == "AA" }
             val case = existing[kind]
             when (case?.status) {
-                null -> dao.insertSettlementCase(SettlementCase(expenseId, kind, expectedReceiptMinor = expected))
-                "OPEN" -> check(expected == null || case.expectedReceiptMinor == expected) {
+                null -> dao.insertSettlementCase(SettlementCase(expenseId, kind, expectedReceiptMinor = expected, aaParticipants = participants))
+                "OPEN" -> check((expected == null || case.expectedReceiptMinor == expected) &&
+                    (participants == null || case.aaParticipants == participants)) {
                     "该事项已变化，请重新打开账单"
                 }
                 "CLOSED" -> error("该事项已结束，请在账单详情中重新打开")

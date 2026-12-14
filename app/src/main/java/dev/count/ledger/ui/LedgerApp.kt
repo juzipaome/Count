@@ -462,6 +462,7 @@ private fun LedgerContent(
                         currentRoute is CountRoute.AdjustmentNew ||
                         currentRoute is CountRoute.AutomationDraft ||
                         currentRoute is CountRoute.TransactionReceiptNew ||
+                        currentRoute is CountRoute.BatchSettlement ||
                         currentRoute is CountRoute.TransactionSettlementNew ||
                         currentRoute is CountRoute.TransactionEdit
                     if (!recording || state.loading) {
@@ -1518,14 +1519,14 @@ private fun LedgerContent(
                             taskLoaded = true
                         }
                     }
-                    var latestPayload by remember(taskId) { mutableStateOf<AutomationDraftPayload?>(null) }
+                    val draftReader = remember(taskId) { mutableStateOf<(() -> AutomationDraftPayload)?>(null) }
                     var finishedAction by remember(taskId) { mutableStateOf(false) }
                     var confirmDismiss by remember(taskId) { mutableStateOf(false) }
                     val stashAndBack: () -> Unit = {
                         if (!finishedAction) {
                             finishedAction = true
                             val currentTask = task
-                            val editedPayload = latestPayload
+                            val editedPayload = draftReader.value?.invoke()
                             scope.launch {
                                 val canLeave = if (currentTask != null && currentTask.state == "NEEDS_REVIEW" && editedPayload != null) {
                                     val baseline = AutomationDraftPayload.fromJsonOrNull(currentTask.parsedJson, currentTask.extractedText)
@@ -1605,7 +1606,7 @@ private fun LedgerContent(
                                     scope.launch { snackbar.showSnackbar("已确认入账") }
                                 },
                                 automationDraft = currentTask,
-                                onDraftChanged = { latestPayload = it },
+                                registerDraftReader = { draftReader.value = it },
                             )
                         }
                     }
@@ -2095,7 +2096,17 @@ private fun LedgerContent(
                 entry<CountRoute.PendingExpenses>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
                     SecondaryPage(title = "待回款", onBack = { popBack() }) {
                         PendingExpensesPage(pendingExpenses, state, onExpense = { navigateTo(CountRoute.TransactionDetail(it)) },
-                            onReceive = { id, type -> navigateTo(CountRoute.TransactionSettlementNew(id, type)) })
+                            onReceive = { id, type -> navigateTo(CountRoute.TransactionSettlementNew(id, type)) },
+                            loadOptions = { model.receiptExpenseOptions(it) },
+                            onBatch = { type, parts -> navigateTo(CountRoute.BatchSettlement(type, parts)) },
+                            busy = busy, onClose = model::closePending)
+                    }
+                }
+                entry<CountRoute.BatchSettlement>(swipeDismiss = swipeBackDirection) { route ->
+                    SecondaryPage(title = if (route.type == "AA_RECEIPT") "登记 AA 回款" else "登记报销到账",
+                        recordingSnackbar = true, onBack = { popBack() }) {
+                        ReceiptFormSection(state, model, busy, null, null, done = { popBack() },
+                            initialReceiptType = route.type, initialParts = route.parts)
                     }
                 }
                 entry<CountRoute.PendingReceipts>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) {
@@ -2214,6 +2225,9 @@ private fun LedgerContent(
                             onReassign = { link, target, amount -> model.reassignCandidate(current.transaction.id,
                                 current.transaction.version, link.expenseId, link.expenseVersion,
                                 target.id, target.version, amount) },
+                            onBatch = { baseline, parts, done ->
+                                model.replaceAllocations(current.transaction.id, current.transaction.version, baseline, parts, done)
+                            },
                             selectableOptions = selectableOptions)
                     }
                 }

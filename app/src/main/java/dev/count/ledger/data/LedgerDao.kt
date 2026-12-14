@@ -270,6 +270,27 @@ data class ReceiptExpenseRow(
     )
 }
 
+data class PendingExpenseRow(
+    @Embedded val row: ReceiptExpenseRow,
+    val participants: Int?,
+    val aaExpected: Long?,
+    val reimbursementExpected: Long?,
+    val aaReceived: Long,
+    val reimbursementReceived: Long,
+    val amountsValid: Boolean,
+) {
+    fun checked(): ReceiptExpenseOption {
+        check(amountsValid) { "结算金额存储异常" }
+        return row.checked().copy(
+            aaParticipants = participants,
+            aaReceived = aaReceived,
+            reimbursementReceived = reimbursementReceived,
+            aaRemaining = aaExpected?.let { Math.subtractExact(it, aaReceived) },
+            reimbursementRemaining = reimbursementExpected?.let { Math.subtractExact(it, reimbursementReceived) },
+        )
+    }
+}
+
 data class CheckedItem(
     @Embedded val value: TransactionItem,
     @ColumnInfo(name = "settlement_type") val settlementType: String,
@@ -573,9 +594,9 @@ interface LedgerDao {
     @Query("SELECT *, typeof(expected_receipt_minor) AS expected_type FROM settlement_case WHERE expense_id=:expenseId ORDER BY kind")
     suspend fun settlementCases(expenseId: Long): List<CheckedSettlementCase>
     @Insert suspend fun insertSettlementCase(value: SettlementCase)
-    @Query("""UPDATE settlement_case SET expected_receipt_minor=:expected, version=:nextVersion
+    @Query("""UPDATE settlement_case SET expected_receipt_minor=:expected, aa_participants=:participants, version=:nextVersion
         WHERE expense_id=:expenseId AND kind=:kind AND version=:version""")
-    suspend fun updateSettlementExpected(expenseId: Long, kind: String, version: Long, nextVersion: Long, expected: Long?): Int
+    suspend fun updateSettlementExpected(expenseId: Long, kind: String, version: Long, nextVersion: Long, expected: Long?, participants: Int? = null): Int
     @Query("""UPDATE settlement_case SET status=:status, closed_at=:closedAt, version=:nextVersion, auto_closed=:automatic
         WHERE expense_id=:expenseId AND kind=:kind AND status=:currentStatus AND version=:version""")
     suspend fun updateSettlementStatus(expenseId: Long, kind: String, currentStatus: String, status: String,
@@ -631,12 +652,19 @@ interface LedgerDao {
     @Query("""SELECT t.*, typeof(t.settlement_minor) AS settlement_type,
         typeof(t.discount_minor) AS discount_type, typeof(t.fee_minor) AS fee_type,
         c.name AS category_name,
-        (SELECT sc.status FROM settlement_case sc WHERE sc.expense_id=t.id AND sc.kind='REIMBURSEMENT') AS reimbursement_status,
-        (SELECT sc.status FROM settlement_case sc WHERE sc.expense_id=t.id AND sc.kind='AA') AS aa_status
+        r.status AS reimbursement_status, a.status AS aa_status,
+        a.aa_participants AS participants, a.expected_receipt_minor AS aaExpected,
+        r.expected_receipt_minor AS reimbursementExpected,
+        v.aa_minor AS aaReceived, v.reimbursement_minor AS reimbursementReceived,
+        (typeof(a.expected_receipt_minor) IN ('integer','null') AND typeof(r.expected_receipt_minor) IN ('integer','null')
+            AND v.aa_storage_type='integer' AND v.reimbursement_storage_type='integer') AS amountsValid
         FROM v_live_transaction t LEFT JOIN category c ON c.id=t.category_id
-        WHERE t.type='EXPENSE' AND EXISTS(SELECT 1 FROM settlement_case sc WHERE sc.expense_id=t.id AND sc.status='OPEN')
+        JOIN v_expense_components v ON v.expense_id=t.id
+        LEFT JOIN settlement_case a ON a.expense_id=t.id AND a.kind='AA'
+        LEFT JOIN settlement_case r ON r.expense_id=t.id AND r.kind='REIMBURSEMENT'
+        WHERE t.type='EXPENSE' AND (a.status='OPEN' OR r.status='OPEN')
         ORDER BY t.occurred_at DESC,t.id DESC""")
-    fun observePendingExpenses(): Flow<List<ReceiptExpenseRow>>
+    fun observePendingExpenses(): Flow<List<PendingExpenseRow>>
 
     @Query("""SELECT t.*, typeof(t.settlement_minor) AS settlement_type,
         typeof(t.discount_minor) AS discount_type, typeof(t.fee_minor) AS fee_type
