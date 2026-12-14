@@ -12,7 +12,10 @@ keystore.properties
 **/__pycache__/
 
 # Local development and validation files
-/app/src/test/
+/app/src/test/*
+!/app/src/test/java/
+/app/src/test/java/*
+!/app/src/test/java/MeituanBackfillTest.kt
 /app/src/androidTest/
 /docs/
 /local-tools/

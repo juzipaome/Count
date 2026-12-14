@@ -24,7 +24,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -43,6 +45,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         val baseActivityClass: String?,
         val dbGeneration: Long,
         val ledgerInstanceId: String?,
+        val retryStamp: MeituanRetryObservation.Stamp? = null,
     )
 
     private data class PendingCheckoutHint(
@@ -62,6 +65,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         val abortedAsExcluded: Boolean = false,
         val abortedMarker: String? = null,
         val segments: List<List<String>> = listOf(lines),
+        val singleActiveWindowId: Int? = null,
     ) {
         fun formatStats(): String =
             "窗口:$windowCount 节点:$visitedNodes(深$maxDepth${if (truncated) ",截断" else ""}) WebView:$webViewCount(可见$visibleWebViewCount,子$maxWebViewChildren)"
@@ -100,6 +104,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     private var debounceJob: Job? = null
+    private val retrySession = AtomicLong()
 
     private val lastActivityByPackage = ConcurrentHashMap<String, String>()
     private val lastEventClassByPackage = ConcurrentHashMap<String, String>()
@@ -323,10 +328,13 @@ class WeChatAccessibilityService : AccessibilityService() {
                     val activityKey = payload.baseActivityClass?.let { "${baseSnapshot.packageName}/$it" }
                     val checkoutHint = platform?.let { activeCheckoutHint(it, baseSnapshot.capturedAtEpochMs) }
                     val merchantHint = activityKey?.let { lastDetailMerchantByActivity[it] }
-                    val snapshot = baseSnapshot.copy(
+                    val resolved = baseSnapshot.copy(
                         checkoutAmountHintMinor = checkoutHint,
                         detailMerchantHint = merchantHint,
                         liveCheckoutAt = platform?.let { recentLocationCheckoutAt[it] },
+                    )
+                    val snapshot = if (payload.retryStamp == null || !historyDetailEnabled) resolved else resolved.copy(
+                        meituanRetryObservedAt = payload.retryStamp.forIngestion(resolved, retrySession.get()),
                     )
                     runCatching {
                         val result = repository.recognition.ingestSnapshot(snapshot) { event ->
@@ -378,7 +386,10 @@ class WeChatAccessibilityService : AccessibilityService() {
                                 }
                             }
                         }
-                        if (AutomationDebugLog.isCaptureActive(applicationContext)) {
+                        val backfillReason = (result as? IngestResult.CreatedDraft)?.backfillReason
+                        if (backfillReason != null) {
+                            AutomationDebugLog.recordBackfill(backfillReason)
+                        } else if (AutomationDebugLog.isCaptureActive(applicationContext)) {
                             val summary = when (result) {
                                 is IngestResult.CreatedDraft -> {
                                     val sign = if (
@@ -493,6 +504,11 @@ class WeChatAccessibilityService : AccessibilityService() {
         if (!isAllowedEvent) return
 
         val now = System.currentTimeMillis()
+        val triggerWindowId = event.windowId
+        if (pkg != currentPackageName || eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            triggerWindowId != lastAllowedWindowByPackage[pkg]?.windowId
+        ) retrySession.incrementAndGet()
         if (pkg != currentPackageName) {
             currentPackageName = pkg
             debounceBurstStartedAtMs = 0L
@@ -648,6 +664,8 @@ class WeChatAccessibilityService : AccessibilityService() {
             nresSettleStartedAtMs = 0L
         }
 
+        val session = retrySession.incrementAndGet()
+        val allowedWindow = lastAllowedWindowByPackage[pkg]
         debounceJob?.cancel()
         debounceJob = serviceScope.launch {
             val capturedDbGen = eventDbGen
@@ -676,7 +694,10 @@ class WeChatAccessibilityService : AccessibilityService() {
             var deferredIncomplete: Triple<TreeCaptureResult, String?, String>? = null
             var lastIgnoredCapture: Triple<TreeCaptureResult, String?, String>? = null
 
+            var passNumber = 0
+            var firstObservation: MeituanRetryObservation? = null
             suspend fun runPass(canRetryFurther: Boolean, forceRetryOnListOrEmpty: Boolean): Boolean {
+                passNumber++
                 val app = applicationContext as? LedgerApplication
                 if (isStaleSession(app)) {
                     return false
@@ -734,19 +755,36 @@ class WeChatAccessibilityService : AccessibilityService() {
                                     !preview.draft.merchant.isNullOrBlank() &&
                                     !awaitingNResChannel &&
                                     !awaitingNResDiscountSettle
+                                // Only the initial pass and its immediate, identical retry may cross a second.
+                                val observation = if (platform == AutomationPlatform.MEITUAN && passNumber <= 2 &&
+                                    !isNResPage && historyDetailEnabled && currentCoroutineContext().isActive &&
+                                    session == retrySession.get() && currentPackageName == pkg && !isStaleSession(app) &&
+                                    allowedWindow != null && allowedWindow === lastAllowedWindowByPackage[pkg] &&
+                                    allowedWindow.windowId == triggerWindowId && allowedWindow.activityClass == baseActivity &&
+                                    cls == clsBeforeCapture && cls == baseActivity && !cap.truncated
+                                ) MeituanRetryObservation.from(
+                                    previewSnap, preview.draft, cap.singleActiveWindowId, triggerWindowId,
+                                    session, capturedDbGen, capturedLedgerId,
+                                ) else null
                                 if (isComplete || !canRetryFurther || (!awaitingNResDiscountSettle && deferredIncomplete?.third == fp)) {
+                                    val retryStamp = firstObservation?.takeIf { first ->
+                                        passNumber == 2 && observation?.confirms(
+                                            first, deferredIncomplete?.third == fp && deferredIncomplete?.first?.lines == cap.lines,
+                                        ) == true
+                                    }?.let { MeituanRetryObservation.Stamp(it.observedAt, session) }
                                     lastPassFingerprint = fp
                                     dispatchedAny = true
                                     deferredIncomplete = null
                                     lastIgnoredCapture = null
                                     debounceBurstStartedAtMs = 0L
                                     nresSettleStartedAtMs = 0L
-                                    dispatchCapture(pkg, cap, cls, fp, capturedDbGen, capturedLedgerId)
+                                    dispatchCapture(pkg, cap, cls, fp, capturedDbGen, capturedLedgerId, retryStamp)
                                     false
                                 } else {
                                     // Do not stage deferredIncomplete while waiting for NResPage discount settlement,
                                     // so a content-change cancellation won't prematurely flush the original-price frame.
                                     if (!awaitingNResDiscountSettle) {
+                                        if (passNumber == 1) firstObservation = observation
                                         deferredIncomplete = Triple(cap, cls, fp)
                                     }
                                     true
@@ -884,7 +922,11 @@ class WeChatAccessibilityService : AccessibilityService() {
             )
         }
         val eventTexts = synchronized(lastStateEventTexts) { lastStateEventTexts.toList() }
-        val capture = raw.copy(lines = selectPaymentResultLines(raw.segments, eventTexts))
+        val selected = selectPaymentResultLines(raw.segments, eventTexts)
+        val capture = raw.copy(
+            lines = selected,
+            singleActiveWindowId = raw.singleActiveWindowId?.takeIf { raw.segments.singleOrNull() == selected },
+        )
         if (AutomationWindowPolicy.looksLikeNonPaymentScreen(platform, capture.lines)) {
             return PassCaptureOutcome.Skipped(
                 reason = "未采集·非支付页过滤",
@@ -911,6 +953,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         fingerprint: String,
         capturedDbGen: Long,
         capturedLedgerId: String?,
+        retryStamp: MeituanRetryObservation.Stamp? = null,
     ) {
         val app = applicationContext as? LedgerApplication
         if (app != null && (app.databaseGeneration.value != capturedDbGen || app.isRestoreInProgress)) {
@@ -940,6 +983,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                 baseActivityClass = lastActivityByPackage[packageName],
                 dbGeneration = capturedDbGen,
                 ledgerInstanceId = capturedLedgerId,
+                retryStamp = retryStamp,
             ),
         )
     }
@@ -968,6 +1012,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         val state = TreeWalkState()
         val seenWindowIds = HashSet<Int>(4)
         var windowCount = 0
+        var activeWindowId: Int? = null
 
         val allWindows = runCatching { windows }.getOrDefault(emptyList())
         val appWindows = allWindows
@@ -982,7 +1027,10 @@ class WeChatAccessibilityService : AccessibilityService() {
                         seenWindowIds += window.id
                         windowCount++
                         state.segmentStarts += state.lines.size
-                        runCatching { root.refresh() }
+                        val refreshed = runCatching { root.refresh() }.getOrDefault(false)
+                        if (targetPackage in AutomationPlatform.MEITUAN.packages && refreshed && window.isActive &&
+                            root.windowId == window.id && root.packageName?.toString() == targetPackage
+                        ) activeWindowId = window.id
                         traverseNode(root, 0, state, earlyAbortMarkers)
                     }
                 } finally {
@@ -1046,6 +1094,9 @@ class WeChatAccessibilityService : AccessibilityService() {
             abortedAsExcluded = state.abortedAsExcluded,
             abortedMarker = state.abortedMarker,
             segments = segments,
+            singleActiveWindowId = activeWindowId?.takeIf {
+                windowCount == 1 && (state.visibleWebViewCount > 0 || state.hiddenWebViewLines.isEmpty())
+            },
         )
     }
 
@@ -1092,7 +1143,7 @@ class WeChatAccessibilityService : AccessibilityService() {
         private const val NAV_FAST_PROBE_DELAY_MS = 120L
         private const val CONTENT_DEBOUNCE_MS = 180L
         private const val MAX_DEBOUNCE_WAIT_MS = 450L
-        private const val RETRY_DELAY_1_MS = 350L
+        private const val RETRY_DELAY_1_MS = MeituanRetryObservation.FIRST_RETRY_MS
         private const val RETRY_DELAY_2_MS = 700L
         private const val RETRY_DELAY_3_MS = 1000L
         private const val RETRY_DELAY_4_MS = 1200L

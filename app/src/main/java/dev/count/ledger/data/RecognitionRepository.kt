@@ -7,6 +7,8 @@ import dev.count.ledger.automation.AutomationDraftAlert
 import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationPlatform
 import dev.count.ledger.automation.DraftFieldKeys
+import dev.count.ledger.automation.HistoryBackfillReason
+import dev.count.ledger.automation.MeituanRetryObservation
 import dev.count.ledger.automation.LinkedRecognitionIdentity
 import dev.count.ledger.automation.MultiPlatformPaymentParser
 import dev.count.ledger.automation.ScopedTradeId
@@ -47,6 +49,7 @@ sealed interface IngestResult {
         val matchedCategoryId: Long? = null,
         val matchedCategoryName: String? = null,
         val accountSuggestedByMemory: Boolean = false,
+        val backfillReason: HistoryBackfillReason? = null,
     ) : IngestResult {
         fun toAlert(): AutomationDraftAlert = AutomationDraftAlert(
             taskId = taskId,
@@ -297,6 +300,7 @@ class RecognitionRepository(
 
             var aliasTaskTimeMissingAdvisory: String? = null
             var historyBackfillAdvisory: String? = null
+            var backfillReason: HistoryBackfillReason? = null
             var identityConflictAdvisory: String? = null
             var exactTimeAmountKeyCollided = false
             var unresolvedRefundPrimaryOwnerId: String? = null
@@ -745,6 +749,7 @@ class RecognitionRepository(
                 when (val backfillOutcome = tryHistoryDetailBackfillInTransaction(ctx, unresolvedRefundPrimaryOwnerId, exactTimeAmountKeyCollided)) {
                     is HistoryBackfillOutcome.Merged -> return@withTransaction backfillOutcome.result
                     is HistoryBackfillOutcome.Continue -> {
+                        backfillReason = backfillOutcome.reason
                         if (backfillOutcome.conflictAdvisory != null) {
                             identityConflictAdvisory = backfillOutcome.conflictAdvisory
                         }
@@ -1030,6 +1035,11 @@ class RecognitionRepository(
                 categorySuggestedByMemory = initialCategorySuggestedByMemory,
                 noteSuggestedByMemory = initialNoteSuggestedByMemory,
                 tagNames = initialTagNames,
+                meituanRetryObservedAt = if (platform == AutomationPlatform.MEITUAN && allowHistoryDetail &&
+                    parsed.pageType == WeChatPaymentParser.PAGE_PAYMENT_SUCCESS && parsed.transactionType == TX_EXPENSE &&
+                    !parsed.timeEvidenced && parsed.amountStatus == AmountExtractionStatus.EXACT &&
+                    snapshot.checkoutAmountHintMinor == null && snapshot.detailMerchantHint == null
+                ) MeituanRetryObservation.validFirstTime(snapshot.meituanRetryObservedAt, snapshot.capturedAtEpochMs) else null,
             ).withLinkedIdentities(initialIdentities)
             dao.insertTask(
                 RecognitionTask(
@@ -1108,6 +1118,15 @@ class RecognitionRepository(
                 matchedCategoryId = initialCategoryId,
                 matchedCategoryName = matchedCategoryName,
                 accountSuggestedByMemory = initialAccountSuggestedByMemory,
+                backfillReason = if (platform == AutomationPlatform.MEITUAN && isHistoryDetailParsed &&
+                    parsed.transactionType == TX_EXPENSE
+                ) {
+                    if (identityConflictAdvisory != null || aliasMatchTieDetected) {
+                        HistoryBackfillReason.IDENTITY_UNCERTAIN
+                    } else {
+                        backfillReason ?: HistoryBackfillReason.INSUFFICIENT_EVIDENCE
+                    }
+                } else null,
             )
         }.also { result ->
             val justObservedCheckout = snapshot.liveCheckoutAt?.let {
@@ -1317,7 +1336,11 @@ class RecognitionRepository(
 
     private sealed interface HistoryBackfillOutcome {
         data class Merged(val result: IngestResult.MergedDuplicate) : HistoryBackfillOutcome
-        data class Continue(val conflictAdvisory: String?, val backfillAdvisory: String?) : HistoryBackfillOutcome
+        data class Continue(
+            val conflictAdvisory: String?,
+            val backfillAdvisory: String?,
+            val reason: HistoryBackfillReason? = null,
+        ) : HistoryBackfillOutcome
     }
 
     private enum class SavedMatchSource {
@@ -1873,67 +1896,85 @@ class RecognitionRepository(
         } else {
             null
         }
-        if (parsed.timeHasSeconds) {
-            val windowFrom = occurredT - HISTORY_ADVISORY_LEAD_MS
-            val windowTo = minOf(occurredT + outerLagMs, ctx.snapshot.capturedAtEpochMs)
-            if (windowFrom > windowTo) {
-                return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = null)
+        val windowFrom = occurredT - HISTORY_ADVISORY_LEAD_MS
+        val advisoryLagMs = if (parsed.timeHasSeconds) outerLagMs else minuteOuterLagMs
+        val windowTo = minOf(occurredT + advisoryLagMs, ctx.snapshot.capturedAtEpochMs)
+        if (windowFrom > windowTo) {
+            return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = null)
+        }
+        // Keep the unfiltered window: even a rejected rival vetoes merchantless backfill.
+        val windowCandidates = dao.paymentSuccessTasksInCaptureWindow(
+            sourcePackages = ctx.platform.packages.toList(),
+            fromCaptureAt = windowFrom,
+            toCaptureAt = windowTo,
+        )
+
+        suspend fun eligiblePayload(candidate: RecognitionTask): AutomationDraftPayload? {
+            if (candidate.id == unresolvedRefundPrimaryOwnerId || candidate.captureAt > ctx.snapshot.capturedAtEpochMs) {
+                return null
             }
-            val windowCandidates = dao.paymentSuccessTasksInCaptureWindow(
-                sourcePackages = ctx.platform.packages.toList(),
-                fromCaptureAt = windowFrom,
-                toCaptureAt = windowTo,
-            )
+            val payload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
+                ?: return null
+            if (!RecognitionIdentityHelpers.matchesHistoryBackfillAmount(payload, parsed.amountMinor, expectedOriginalAmount)) {
+                return null
+            }
+            if (WeChatAccountMatcher.channelsConflict(
+                    hintA = payload.paymentChannelHint,
+                    tail4A = null,
+                    hintB = parsed.paymentChannelHint,
+                    tail4B = parsed.ephemeralCardTail4,
+                    platform = ctx.platform,
+                )
+            ) return null
+            val identities = dao.identitiesForTask(candidate.id)
+            return payload.takeIf {
+                RecognitionIdentityHelpers.isUnboundPaymentSuccessCandidate(candidate, it, identities)
+            }
+        }
+
+        if (parsed.timeHasSeconds) {
             val innerMerchantMatched = ArrayList<RecognitionTask>()
             val outerMerchantMatched = ArrayList<RecognitionTask>()
+            var corroboratedMeituanTarget: RecognitionTask? = null
+            var merchantlessBlocker: HistoryBackfillReason? = null
             val innerMerchantless = ArrayList<RecognitionTask>()
             val outerMerchantless = ArrayList<RecognitionTask>()
             val originalPriceMatches = ArrayList<RecognitionTask>()
             val conflictingMerchantMatches = ArrayList<RecognitionTask>()
             for (candidate in windowCandidates) {
-                if (candidate.id == unresolvedRefundPrimaryOwnerId || candidate.captureAt > ctx.snapshot.capturedAtEpochMs) {
-                    continue
-                }
-                val candidatePayload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
-                    ?: continue
-                val taskIdentities = dao.identitiesForTask(candidate.id)
-                if (!RecognitionIdentityHelpers.isUnboundPaymentSuccessCandidate(candidate, candidatePayload, taskIdentities)) {
-                    continue
-                }
-                if (WeChatAccountMatcher.channelsConflict(
-                        hintA = candidatePayload.paymentChannelHint,
-                        tail4A = null,
-                        hintB = parsed.paymentChannelHint,
-                        tail4B = parsed.ephemeralCardTail4,
-                        platform = ctx.platform,
-                    )
-                ) {
-                    continue
-                }
-                val existingAmount = candidatePayload.observedAmountMinor ?: continue
-                val existingDiscount = candidatePayload.discountMinor.coerceAtLeast(0L)
+                val candidatePayload = eligiblePayload(candidate) ?: continue
                 val merchantMatch = RecognitionIdentityHelpers.classifyHistoryBackfillMerchant(
                     existingObserved = candidatePayload.observedMerchant,
                     incoming = parsed.merchant,
                 )
                 val isInnerWindow = candidate.captureAt in (occurredT - HISTORY_BACKFILL_LEAD_MS)..(occurredT + innerLagMs)
-                val isEqualAmount = existingAmount == parsed.amountMinor
-                val isOriginalPriceMatch = !isEqualAmount &&
-                    expectedOriginalAmount != null &&
-                    existingAmount == expectedOriginalAmount &&
-                    existingDiscount == 0L
+                val isEqualAmount = candidatePayload.observedAmountMinor == parsed.amountMinor
                 when {
                     isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.MATCH && isInnerWindow ->
                         innerMerchantMatched.add(candidate)
                     isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.MATCH ->
                         outerMerchantMatched.add(candidate)
-                    isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.UNSPECIFIED && isInnerWindow ->
+                    isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.UNSPECIFIED && isInnerWindow -> {
                         innerMerchantless.add(candidate)
+                        merchantlessBlocker = RecognitionIdentityHelpers.meituanMerchantlessBlocker(
+                            sourcePackage = candidate.sourcePackage,
+                            historyPackage = ctx.snapshot.packageName,
+                            capturedAt = candidate.captureAt,
+                            payload = candidatePayload,
+                            incoming = parsed,
+                            windowSize = windowCandidates.size,
+                            exactKeyCollided = exactTimeAmountKeyCollided,
+                        )
+                        if (merchantlessBlocker == null) {
+                            corroboratedMeituanTarget = candidate
+                        }
+                    }
                     isEqualAmount && merchantMatch == RecognitionIdentityHelpers.HistoryMerchantMatch.UNSPECIFIED ->
                         outerMerchantless.add(candidate)
                     isEqualAmount ->
                         conflictingMerchantMatches.add(candidate)
-                    isOriginalPriceMatch && merchantMatch != RecognitionIdentityHelpers.HistoryMerchantMatch.CONFLICT ->
+                    // The only remaining eligible amount is the pre-discount price (advisory only).
+                    merchantMatch != RecognitionIdentityHelpers.HistoryMerchantMatch.CONFLICT ->
                         originalPriceMatches.add(candidate)
                 }
             }
@@ -1946,7 +1987,7 @@ class RecognitionRepository(
             ) {
                 innerMerchantMatched.single()
             } else {
-                null
+                corroboratedMeituanTarget
             }
             if (uniqueMatchedTarget != null) {
                 return when (
@@ -1982,49 +2023,28 @@ class RecognitionRepository(
                     "支付时间附近存在同金额支付记录，因商户名称不完全一致，已保留草稿请核对是否重复"
                 else -> null
             }
-            return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = advisory)
-        } else {
-            val windowFrom = occurredT - HISTORY_ADVISORY_LEAD_MS
-            val windowTo = minOf(occurredT + minuteOuterLagMs, ctx.snapshot.capturedAtEpochMs)
-            if (windowFrom <= windowTo) {
-                val minuteCandidates = dao.paymentSuccessTasksInCaptureWindow(
-                    sourcePackages = ctx.platform.packages.toList(),
-                    fromCaptureAt = windowFrom,
-                    toCaptureAt = windowTo,
-                )
-                val hasMinuteCandidate = minuteCandidates.any { candidate ->
-                    if (candidate.id == unresolvedRefundPrimaryOwnerId || candidate.captureAt > ctx.snapshot.capturedAtEpochMs) {
-                        return@any false
-                    }
-                    val candidatePayload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
-                        ?: return@any false
-                    val taskIdentities = dao.identitiesForTask(candidate.id)
-                    if (!RecognitionIdentityHelpers.isUnboundPaymentSuccessCandidate(candidate, candidatePayload, taskIdentities)) {
-                        return@any false
-                    }
-                    if (WeChatAccountMatcher.channelsConflict(
-                            hintA = candidatePayload.paymentChannelHint,
-                            tail4A = null,
-                            hintB = parsed.paymentChannelHint,
-                            tail4B = parsed.ephemeralCardTail4,
-                            platform = ctx.platform,
-                        )
-                    ) {
-                        return@any false
-                    }
-                    val existingAmount = candidatePayload.observedAmountMinor ?: return@any false
-                    val existingDiscount = candidatePayload.discountMinor.coerceAtLeast(0L)
-                    existingAmount == parsed.amountMinor ||
-                        (expectedOriginalAmount != null && existingAmount == expectedOriginalAmount && existingDiscount == 0L)
-                }
-                if (hasMinuteCandidate) {
-                    return HistoryBackfillOutcome.Continue(
-                        conflictAdvisory = null,
-                        backfillAdvisory = "支付分钟内存在同金额支付记录，因时间仅精确到分钟，已保留草稿请核对是否重复",
-                    )
-                }
+            val reason = when {
+                isOrderOrCreationLabel -> HistoryBackfillReason.ORDER_TIME
+                totalCompatibleEqual >= 2 || (totalCompatibleEqual > 0 && originalPriceMatches.isNotEmpty()) ->
+                    HistoryBackfillReason.MULTIPLE_RESULTS
+                merchantlessBlocker != null -> merchantlessBlocker
+                originalPriceMatches.isNotEmpty() -> HistoryBackfillReason.ORIGINAL_PRICE
+                outerMerchantMatched.isNotEmpty() || outerMerchantless.isNotEmpty() -> HistoryBackfillReason.OUTSIDE_WINDOW
+                conflictingMerchantMatches.isNotEmpty() -> HistoryBackfillReason.MERCHANT_DIFFERENT
+                else -> HistoryBackfillReason.NO_ELIGIBLE_RESULT
             }
-            return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = null)
+            return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = advisory, reason = reason)
+        } else {
+            val hasMinuteCandidate = windowCandidates.any { eligiblePayload(it) != null }
+            return HistoryBackfillOutcome.Continue(
+                conflictAdvisory = null,
+                reason = if (isOrderOrCreationLabel) HistoryBackfillReason.ORDER_TIME else HistoryBackfillReason.MINUTE_ONLY,
+                backfillAdvisory = if (hasMinuteCandidate) {
+                    "支付分钟内存在同金额支付记录，因时间仅精确到分钟，已保留草稿请核对是否重复"
+                } else {
+                    null
+                },
+            )
         }
     }
 
@@ -2677,6 +2697,7 @@ class RecognitionRepository(
             } else {
                 updatedPayload.observedOccurredAt
             },
+            meituanRetryObservedAt = existingTaskPayload?.meituanRetryObservedAt,
             observedTimeHasSeconds = if (existingTaskPayload != null) {
                 existingTaskPayload.observedTimeHasSeconds
             } else {
@@ -3050,6 +3071,7 @@ class RecognitionRepository(
             } else {
                 payload.observedOccurredAt
             },
+            meituanRetryObservedAt = existingTaskPayload?.meituanRetryObservedAt,
             observedTimeHasSeconds = if (existingTaskPayload != null) {
                 existingTaskPayload.observedTimeHasSeconds
             } else {

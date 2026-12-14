@@ -27,6 +27,7 @@ data class WeChatCaptureSnapshot(
     val checkoutAmountHintMinor: Long? = null,
     val detailMerchantHint: String? = null,
     val liveCheckoutAt: Long? = null,
+    val meituanRetryObservedAt: Long? = null,
 )
 
 internal data class ExtractedOccurredAt(

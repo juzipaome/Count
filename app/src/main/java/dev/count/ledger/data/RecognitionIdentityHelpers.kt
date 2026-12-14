@@ -1,7 +1,12 @@
 package dev.count.ledger.data
 
+import dev.count.ledger.automation.AmountExtractionStatus
 import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.automation.DraftFieldKeys
+import dev.count.ledger.automation.HistoryBackfillReason
+import dev.count.ledger.automation.MeituanRetryObservation
+import dev.count.ledger.automation.WeChatAccountMatcher
 import dev.count.ledger.automation.WeChatParsedDraft
 import dev.count.ledger.automation.WeChatPaymentParser
 import dev.count.ledger.spreadsheet.ImportOperationKeys
@@ -150,6 +155,63 @@ internal object RecognitionIdentityHelpers {
             HistoryMerchantMatch.CONFLICT
         }
     }
+
+    // Use the observed amount, never the edited amount. A pre-discount price
+    // is retained for a duplicate warning, not as evidence for automatic merging.
+    fun matchesHistoryBackfillAmount(
+        payload: AutomationDraftPayload,
+        paidMinor: Long,
+        originalMinor: Long?,
+    ): Boolean {
+        val observed = payload.observedAmountMinor ?: return false
+        return observed == paidMinor ||
+            (originalMinor != null && observed == originalMinor && payload.discountMinor <= 0L)
+    }
+
+    // Called only for an unbound, channel-compatible PAYMENT_SUCCESS. Capture time
+    // is not payment evidence: require corroboration and veto even filtered rivals.
+    // Null is the only outcome that permits merging.
+    fun meituanMerchantlessBlocker(
+        sourcePackage: String,
+        historyPackage: String,
+        capturedAt: Long,
+        payload: AutomationDraftPayload,
+        incoming: WeChatParsedDraft,
+        windowSize: Int,
+        exactKeyCollided: Boolean,
+    ): HistoryBackfillReason? {
+        if (windowSize != 1) return HistoryBackfillReason.MULTIPLE_RESULTS
+        if (exactKeyCollided) return HistoryBackfillReason.IDENTITY_UNCERTAIN
+        if (sourcePackage != historyPackage ||
+            sourcePackage !in AutomationPlatform.MEITUAN.packages ||
+            incoming.pageType != WeChatPaymentParser.PAGE_HISTORY_DETAIL ||
+            !incoming.timeEvidenced || !incoming.timeHasSeconds ||
+            incoming.matchedTimeLabel?.trim() !in setOf("支付时间", "付款时间", "交易时间") ||
+            incoming.amountStatus != AmountExtractionStatus.EXACT ||
+            payload.amountStatus != AmountExtractionStatus.EXACT ||
+            incoming.amountMinor == null || incoming.amountMinor != payload.observedAmountMinor ||
+            normalizeHistoryMatchMerchant(payload.observedMerchant) != null ||
+            normalizeHistoryMatchMerchant(incoming.merchant) == null
+        ) return HistoryBackfillReason.INSUFFICIENT_EVIDENCE
+        val paymentSecond = incoming.occurredAtEpochMs / 1000L
+        // Preserve dispatch-second matching. The only alternative is a confirmed first observation,
+        // not an arbitrary neighbouring second.
+        if (capturedAt / 1000L != paymentSecond) {
+            val first = MeituanRetryObservation.validFirstTime(payload.meituanRetryObservedAt, capturedAt)
+            if (first == null || first / 1000L != paymentSecond) return HistoryBackfillReason.DIFFERENT_SECOND
+        }
+        if (payload.editedFields.any { it in backfillIdentityFields }) return HistoryBackfillReason.EDITED
+        if (!WeChatAccountMatcher.sameKnownChannel(
+                payload.paymentChannelHint, incoming.paymentChannelHint, AutomationPlatform.MEITUAN,
+            )
+        ) return HistoryBackfillReason.CHANNEL_UNVERIFIED
+        return null
+    }
+
+    private val backfillIdentityFields = setOf(
+        DraftFieldKeys.MERCHANT, DraftFieldKeys.OCCURRED_AT, DraftFieldKeys.AMOUNT,
+        DraftFieldKeys.TRANSACTION_TYPE, DraftFieldKeys.ACCOUNT,
+    )
 
     fun isUnboundPaymentSuccessCandidate(
         task: RecognitionTask,

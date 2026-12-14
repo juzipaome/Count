@@ -589,7 +589,7 @@ internal fun AutomationSettingsPage(
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "仅复制页面类名与结构",
-                    summary = "不含页面文字内容，仅复制包名、页面类名与忽略原因",
+                    summary = "仅复制包名、页面类名、节点行数与识别结果分类，不含交易摘要和页面文字",
                     modifier = Modifier.testTag("复制结构诊断日志"),
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -623,6 +623,13 @@ internal fun AutomationSettingsPage(
                 val zone = ZoneId.systemDefault()
                 debugRecords.take(5).forEach { entry ->
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    if (entry.backfillReason != null) {
+                        BasicComponent(
+                            insideMargin = CountUiDefaults.RowPadding,
+                            title = entry.backfillReason.summary,
+                        )
+                        return@forEach
+                    }
                     val timeStr = Instant.ofEpochMilli(entry.timestampMs).atZone(zone).toLocalTime().format(debugTimeFormatter)
                     val platformTag = AutomationPlatform.fromPackage(entry.packageName)?.shortName?.let { "[$it] " } ?: ""
                     BasicComponent(

@@ -104,6 +104,8 @@ data class AutomationDraftPayload(
     val tagNames: List<String> = emptyList(),
     val discountMinor: Long = 0L,
     val observedTimeHasSeconds: Boolean? = null,
+    // Observation only. Never used for display, settlement time, or the exact payment identity.
+    val meituanRetryObservedAt: Long? = null,
 ) {
     internal fun locationForBill(at: Long = occurredAt): BillLocation? =
         location?.takeIf { locationMeasuredAt == null || isNearBillTime(locationMeasuredAt, at) }
@@ -299,6 +301,7 @@ data class AutomationDraftPayload(
         if (!observedMerchant.isNullOrBlank()) propString("observed_merchant", observedMerchant)
         if (observedOccurredAt != null) propLong("observed_occurred_at", observedOccurredAt)
         if (observedTimeHasSeconds != null) propBool("observed_time_has_seconds", observedTimeHasSeconds)
+        if (meituanRetryObservedAt != null) propLong("meituan_retry_observed_at", meituanRetryObservedAt)
         val effectiveObservedTx = observedTransactionType?.ifBlank { null } ?: transactionType
         if (!legacyRefundTradeIdIndeterminate && (tradeIdIsPrimaryRefundId || isReceiptType(effectiveObservedTx))) {
             propBool("trade_id_is_primary_refund", tradeIdIsPrimaryRefundId)
@@ -607,6 +610,10 @@ data class AutomationDraftPayload(
             tagNames = tagNames,
             discountMinor = nextDiscountMinor,
             observedTimeHasSeconds = nextObservedTimeHasSeconds,
+            meituanRetryObservedAt = meituanRetryObservedAt?.takeIf {
+                !isCrossPlatform && !parsed.timeEvidenced && parsed.amountMinor == observedAmountMinor &&
+                    parsed.paymentChannelHint == paymentChannelHint && parsed.discountMinor == discountMinor
+            },
         ).recalculateSettlement()
     }
 
@@ -913,6 +920,7 @@ data class AutomationDraftPayload(
                         0L
                     },
                     observedTimeHasSeconds = observedTimeHasSeconds,
+                    meituanRetryObservedAt = root["meituan_retry_observed_at"] as? Long,
                 )
             }.getOrNull()
         }

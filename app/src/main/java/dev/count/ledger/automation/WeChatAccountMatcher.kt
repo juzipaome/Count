@@ -516,6 +516,20 @@ object WeChatAccountMatcher {
         )
     }
 
+    // A missing/unknown channel is not a conflict, but is not positive evidence either.
+    internal fun sameKnownChannel(hintA: String?, hintB: String?, platform: AutomationPlatform): Boolean {
+        val a = parseChannelSignature(hintA, null, platform)
+        val b = parseChannelSignature(hintB, null, platform)
+        if (a != b) return false
+        return when (a.sourceKind) {
+            ChannelSourceKind.UNKNOWN, ChannelSourceKind.OTHER -> false
+            // Card tails are deliberately ephemeral. A masked bank name is insufficient.
+            ChannelSourceKind.BANK_CARD -> false
+            ChannelSourceKind.XIAOHEBAO -> a.detailId != null
+            else -> true
+        }
+    }
+
     internal fun channelsConflict(
         hintA: String?,
         tail4A: String?,
