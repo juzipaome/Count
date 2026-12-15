@@ -243,6 +243,8 @@ class MeituanBackfillTest {
         assertTrue(a.tradeIdIsPrimaryRefundId && b.tradeIdIsPrimaryRefundId)
         assertTrue("202611081111111111" in a.secondaryTradeIds && a.secondaryTradeIds == b.secondaryTradeIds)
         val before = AutomationDraftPayload.fromParsed("fixture", a, 480)
+        assertTrue(RecognitionIdentityHelpers.primaryObservationMatches(before, a.copy(merchant = "退款-样例餐厅"), true))
+        assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(before, b, true))
         assertTrue(RecognitionIdentityHelpers.allowsWeakObservation(before, a, AutomationPlatform.PINDUODUO))
         assertFalse(RecognitionIdentityHelpers.allowsWeakObservation(before, b, AutomationPlatform.PINDUODUO))
         assertFalse(RecognitionIdentityHelpers.allowsWeakObservation(before, refund("12:20", null), AutomationPlatform.PINDUODUO))
@@ -349,6 +351,74 @@ class MeituanBackfillTest {
         }
     }
 
+    @Test fun primaryIdentityBeatsMerchantSpellingButNotTypeOrDifferentIds() {
+        val bill = detail(AutomationPlatform.WECHAT, "账单详情", "样例店铺", "-12.34", "支付成功",
+            "支付时间：2026-11-08 12:20", "商户名称：样例店铺", "交易单号：" + "1".repeat(40))
+        val old = AutomationDraftPayload.fromParsed("fixture", bill, 480).copy(observedTransactionType = null)
+        val renamed = bill.copy(merchant = "另一主体全称")
+        assertTrue(RecognitionIdentityHelpers.primaryObservationMatches(old, renamed, true))
+        assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(old, renamed, false))
+        assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(old, renamed.copy(tradeId = "2".repeat(40), platformTradeIds = listOf("2".repeat(40))), true))
+        assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(old, renamed.copy(transactionType = "REFUND"), true))
+    }
+
+    @Test fun nonWalletMerchantFallbackMustNotOverrideParty() {
+        fun bill(label: String, merchant: String) = detail(AutomationPlatform.MEITUAN, "账单详情",
+            merchant, "-12.34", "商户名称：$merchant", "支付时间：2026-11-08 12:20", "$label：202611081111111111")
+        for (label in listOf("商户单号", "订单号", "外部单号", "交易单号")) {
+            val a = bill(label, "样例甲店")
+            val b = bill(label, "样例乙店")
+            assertEquals("202611081111111111", a.tradeId)
+            val p = AutomationDraftPayload.fromParsed("fixture", a, 480)
+            assertEquals(label, label == "交易单号", RecognitionIdentityHelpers.primaryObservationMatches(p, b, true))
+            assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(p, bill("商户单号", "样例乙店"), true))
+            assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(p.copy(platformTradeIds = emptyList()), b, true))
+        }
+    }
+
+    @Test fun explicitPlatformNumberOutranksMerchantFallbackAndSurvivesLegacyPayload() {
+        val merchant = "202611081111111111"
+        val primary = "202611082222222222"
+        for (platform in listOf(AutomationPlatform.WECHAT, AutomationPlatform.MEITUAN)) {
+            fun parseId(label: String, id: String, name: String, alias: String = "商户单号：$merchant") =
+                detail(platform, "账单详情", name, "-12.34", "支付成功", "商户名称：$name",
+                    "支付时间：2026-11-08 12:20", alias, "$label：$id")
+            for (label in listOf("交易号", "流水号")) {
+                val a = parseId(label, primary, "样例甲店")
+                val b = parseId(label, primary, "样例乙店", "")
+                assertEquals(primary, a.tradeId)
+                assertEquals(primary, b.tradeId)
+                val saved = AutomationDraftPayload.fromParsed("fixture", a, 480)
+                for (legacy in listOf(primary, merchant, null)) {
+                    val old = saved.copy(tradeId = legacy)
+                    assertTrue(RecognitionIdentityHelpers.primaryObservationMatches(old, b, true))
+                    assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(
+                        old, parseId(label, "202611083333333333", "样例甲店"), true))
+                }
+            }
+        }
+    }
+
+    @Test fun ordinaryAliasAllowsMixedPrecisionWithinOneMinuteOnly() {
+        val platform = AutomationPlatform.MEITUAN
+        fun bill(time: String, name: String) = detail(platform, "账单详情", name, "-12.34",
+            "商户名称：$name", "支付时间：2026-11-08 $time", "支付方式：美团月付")
+        val minute = bill("12:20", "样例餐厅")
+        val second = bill("12:20:58", "样例餐厅(东店)")
+        fun accepts(a: WeChatParsedDraft, b: WeChatParsedDraft, alias: Boolean = true) =
+            RecognitionIdentityHelpers.allowsWeakObservation(
+                AutomationDraftPayload.fromParsed("fixture", a, 480), b, platform, matchingAlias = alias)
+        assertTrue(accepts(minute, second))
+        assertTrue(accepts(second, minute))
+        assertTrue(accepts(minute, second.copy(merchant = "样例餐厅有限公司")))
+        assertFalse(accepts(minute, second, false))
+        assertFalse(accepts(minute, bill("12:21:00", "样例餐厅")))
+        assertFalse(accepts(minute, second.copy(amountMinor = 999L)))
+        assertFalse(accepts(minute, second.copy(merchant = null)))
+        assertFalse(accepts(minute.copy(merchant = "样例餐厅(西店)"), second))
+        assertFalse(accepts(minute, second.copy(matchedTimeLabel = "下单时间")))
+    }
+
     @Test fun replayPayerTitleNeedsAnExactWeChatIncomeIdentity() {
         val platform = AutomationPlatform.WECHAT
         val id = "1".repeat(40)
@@ -359,11 +429,11 @@ class MeituanBackfillTest {
             val next = receipt("付款方：样例甲")
             assertEquals(title, p.observedMerchant)
             assertEquals("样例甲", next.merchant)
-            assertTrue(RecognitionIdentityHelpers.primaryPartyAndTypeMatch(p, next, platform))
+            assertTrue(RecognitionIdentityHelpers.primaryObservationMatches(p, next, true))
             assertFalse(RecognitionIdentityHelpers.allowsWeakObservation(p, next, platform))
-            assertFalse(RecognitionIdentityHelpers.primaryPartyAndTypeMatch(p, receipt("付款方：样例乙"), platform))
-            assertFalse(RecognitionIdentityHelpers.primaryPartyAndTypeMatch(p, next.copy(tradeId = null), platform))
-            assertFalse(RecognitionIdentityHelpers.primaryPartyAndTypeMatch(p, next, AutomationPlatform.ALIPAY))
+            assertTrue(RecognitionIdentityHelpers.primaryObservationMatches(p, receipt("付款方：样例乙"), true))
+            assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(p, next.copy(tradeId = null), true))
+            assertFalse(RecognitionIdentityHelpers.primaryObservationMatches(p, next, false))
         }
     }
 

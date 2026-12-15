@@ -98,25 +98,26 @@ internal object RecognitionIdentityHelpers {
         (payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType) == next.transactionType &&
             areExactSecondMerchantsCompatible(payload.observedMerchant, next.merchant)
 
-    // Called only by the owner of a matching platform ID, never by weak fallback.
-    // WeChat may first show a title, then a separate payer field in a later snapshot.
-    fun primaryPartyAndTypeMatch(
+    // The caller resolved a live owner by namespace, identity kind and ID.
+    // Only a verified platform primary (not a merchant alias) outranks display names.
+    fun primaryObservationMatches(
         payload: AutomationDraftPayload,
         next: WeChatParsedDraft,
-        platform: AutomationPlatform,
+        trustedPrimary: Boolean,
     ): Boolean {
-        if (sameObservedPartyAndType(payload, next)) return true
-        if (platform != AutomationPlatform.WECHAT || next.transactionType != WeChatPaymentParser.TX_TYPE_INCOME ||
-            payload.observedTransactionType != next.transactionType || next.tradeId.isNullOrBlank() ||
-            next.tradeId != payload.tradeId || next.tradeId !in next.platformTradeIds
-        ) return false
-        val old = payload.observedMerchant?.trim() ?: return false
-        val incoming = next.merchant?.trim() ?: return false
-        fun titleNames(title: String, payer: String): Boolean {
-            if (payer.isBlank() || payer == "对方" || '*' in payer || parsePeerSceneMerchant(payer) != null) return false
-            return title == "群收款-来自$payer" || title == "转账收款-$payer" || title == "转账收款-来自$payer"
+        if ((payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType) != next.transactionType) return false
+        if (!trustedPrimary) return sameObservedPartyAndType(payload, next)
+        val incoming = next.tradeId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (next.transactionType == WeChatPaymentParser.TX_TYPE_REFUND) {
+            return payload.tradeIdIsPrimaryRefundId && next.tradeIdIsPrimaryRefundId &&
+                payload.tradeId?.trim() == incoming
         }
-        return titleNames(old, incoming) || titleNames(incoming, old)
+        // Older snapshots can have a blank or merchant tradeId despite a typed platform ID.
+        // Scoped IDs can also contain legacy aliases, so use only the original typed fields.
+        val previous = payload.tradeId?.trim()?.takeIf { it in payload.platformTradeIds }
+            ?: payload.platformTradeIds.singleOrNull()
+        return if (previous != null && incoming in next.platformTradeIds) previous == incoming
+        else sameObservedPartyAndType(payload, next)
     }
 
     // Only the original masked evidence survives older drafts. A creation/order time
@@ -177,6 +178,7 @@ internal object RecognitionIdentityHelpers {
         payload: AutomationDraftPayload,
         next: WeChatParsedDraft,
         platform: AutomationPlatform,
+        matchingAlias: Boolean = false,
     ): Boolean {
         if (!sameObservedPartyAndType(payload, next)) return false
         val refund = next.transactionType == WeChatPaymentParser.TX_TYPE_REFUND
@@ -195,6 +197,13 @@ internal object RecognitionIdentityHelpers {
             peer != null || oldParty?.let(::parsePeerSceneMerchant) != null || next.sceneTag == "群收款"
         if (!sensitive) {
             if (payload.timeEvidenced && next.timeEvidenced && (!next.timeHasSeconds || payload.observedTimeHasSeconds != true)) {
+                // Alias evidence is required; a short callback alone cannot relax precision.
+                if (matchingAlias && payload.observedTimeHasSeconds != null) {
+                    return party != null && oldParty != null &&
+                        payload.observedOccurredAt?.div(60_000L) == next.occurredAtEpochMs / 60_000L &&
+                        payload.amountStatus == AmountExtractionStatus.EXACT && next.amountStatus == AmountExtractionStatus.EXACT &&
+                        payload.observedAmountMinor != null && payload.observedAmountMinor == next.amountMinor
+                }
                 return party != null && party == oldParty && payload.observedOccurredAt == next.occurredAtEpochMs &&
                     payload.observedTimeHasSeconds == next.timeHasSeconds &&
                     payload.observedAmountMinor != null && payload.observedAmountMinor == next.amountMinor

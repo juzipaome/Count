@@ -313,7 +313,7 @@ class RecognitionRepository(
                     aliasTaskTimeMissingAdvisory = "已存在旧版自动记账同单号退款记录，因缺少单号类型标签，已保留草稿请核对是否重复"
                 }
             }
-            fun canMergeAliasWithTask(existingTask: RecognitionTask): Boolean {
+            fun canMergeAliasWithTask(existingTask: RecognitionTask, uniqueAlias: Boolean = false): Boolean {
                 val existingPayload = AutomationDraftPayload.fromJsonOrNull(existingTask.parsedJson, existingTask.extractedText)
                     ?: return false
                 val observedType = existingPayload.observedTransactionType?.ifBlank { null } ?: existingPayload.transactionType
@@ -322,7 +322,7 @@ class RecognitionRepository(
                     maybeMarkLegacyIndeterminateAdvisory(existingPayload)
                     return false
                 }
-                if (!RecognitionIdentityHelpers.allowsWeakObservation(existingPayload, parsed, platform)) {
+                if (!RecognitionIdentityHelpers.allowsWeakObservation(existingPayload, parsed, platform, matchingAlias = uniqueAlias)) {
                     if (isRefundParsed && existingPayload.observedAmountMinor == parsed.amountMinor &&
                         aliasTaskTimeMissingAdvisory == null
                     ) aliasTaskTimeMissingAdvisory = "同原单可能有多笔退款，已保留草稿请核对"
@@ -483,9 +483,13 @@ class RecognitionRepository(
                 }
                 if (existingPrimaryTask != null && AutomationPlatform.fromPackage(existingPrimaryTask.sourcePackage) == platform &&
                     AutomationDraftPayload.fromJsonOrNull(existingPrimaryTask.parsedJson, existingPrimaryTask.extractedText)
-                        ?.let { RecognitionIdentityHelpers.primaryPartyAndTypeMatch(it, parsed, platform) } != true
+                        ?.let { payload ->
+                            RecognitionIdentityHelpers.primaryObservationMatches(
+                                payload, parsed, trustedPrimary = isRefundParsed || nonRefundPrimaryIsPlatform,
+                            )
+                        } != true
                 ) {
-                    identityConflictAdvisory = "同单号的类型或交易对方不同，请核对是否为另一笔交易"
+                    identityConflictAdvisory = "单号归属或交易类型不一致，请核对是否为另一笔交易"
                 } else if (existingPrimaryTask != null) {
                     val targetTask = if (isRefundParsed) {
                         cleanupLegacyFallbackIdentitiesForTask(existingPrimaryTask, namespace)
@@ -594,7 +598,9 @@ class RecognitionRepository(
                         }
                     }
                 }
-                val matchedCandidates = candidateTasksById.values.filter { canMergeAliasWithTask(it) }
+                val matchedCandidates = candidateTasksById.values.filter {
+                    canMergeAliasWithTask(it, uniqueAlias = candidateTasksById.size == 1)
+                }
                 val chosenTask = when {
                     matchedCandidates.isEmpty() -> null
                     matchedCandidates.size == 1 -> matchedCandidates.single()
