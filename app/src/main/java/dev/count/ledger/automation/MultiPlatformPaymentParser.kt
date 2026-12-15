@@ -270,6 +270,17 @@ object MultiPlatformPaymentParser {
         snapshot: WeChatCaptureSnapshot,
         allowHistoryDetail: Boolean = true,
     ): WeChatParseOutcome {
+        val result = parseSnapshot(snapshot, allowHistoryDetail)
+        if (result !is WeChatParseOutcome.Accepted) return result
+        val draft = result.draft
+        // Merchant/external labels can precede 交易号 or 流水号 in the fallback list.
+        // Never replace a refund ID with its original payment or guess between IDs.
+        if (draft.transactionType == WeChatPaymentParser.TX_TYPE_REFUND) return result
+        val single = draft.platformTradeIds.singleOrNull() ?: return result
+        return if (draft.tradeId == single) result else result.copy(draft = draft.copy(tradeId = single))
+    }
+
+    private fun parseSnapshot(snapshot: WeChatCaptureSnapshot, allowHistoryDetail: Boolean): WeChatParseOutcome {
         val platform = AutomationPlatform.fromPackage(snapshot.packageName)
             ?: return WeChatParseOutcome.Ignored("unsupported_package")
         if (platform == AutomationPlatform.WECHAT) {

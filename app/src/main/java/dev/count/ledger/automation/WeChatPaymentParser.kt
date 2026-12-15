@@ -820,7 +820,7 @@ object WeChatPaymentParser {
         val tradeId = extractTradeId(lines)
         val expensePlatformTradeIds = extractAllTradeIds(lines, labels = strictPlatformTradeIdLabels)
         val expenseMerchantOrderNos = extractAllTradeIds(lines, labels = refundFallbackAliasLabels)
-        val occurredTime = extractOccurredAtDetailed(lines, capturedAtEpochMs)
+        val occurredTime = extractOccurredAtDetailed(lines, capturedAtEpochMs, labels = timeLabels + "创建时间")
         val merchant = extractMerchant(lines, isHistoryDetail = true, transactionType = TX_TYPE_EXPENSE)
         val paymentHint = extractPaymentMethodHint(lines)
         val cardTail4 = extractEphemeralCardTail4(rawLinesWithoutMasking, paymentHint)
@@ -1595,6 +1595,10 @@ object WeChatPaymentParser {
         isHistoryDetail: Boolean,
         transactionType: String,
     ): String? {
+        if (isHistoryDetail && transactionType == TX_TYPE_INCOME) {
+            // The title can be identical for several payers in the same group.
+            extractMerchantByLabels(lines, listOf("付款方", "付款人"))?.let { return it }
+        }
         if (!isHistoryDetail || transactionType == TX_TYPE_EXPENSE) {
             extractMerchantByLabels(lines, primaryMerchantLabels)?.let { return it }
         }
@@ -1723,8 +1727,12 @@ object WeChatPaymentParser {
         for (label in labels) {
             val allowExtended = label in refundFallbackAliasLabels
             val valueRegex = if (allowExtended) merchantAliasValueRegex else tradeIdValueRegex
-            fun isValidIdCandidate(candidate: String): Boolean =
+            // A number split between accessibility nodes has no trustworthy end.
+            // Neither index the prefix nor guess that two adjacent numbers concatenate.
+            fun isValidIdCandidate(candidate: String, valueIndex: Int): Boolean =
                 valueRegex.matches(candidate) &&
+                    !(candidate.all(Char::isDigit) &&
+                        lines.getOrNull(valueIndex + 1)?.trim()?.let { it.isNotEmpty() && it.all(Char::isDigit) } == true) &&
                     !maskedTextRegex.containsMatchIn(candidate) &&
                     candidate.any(Char::isDigit) &&
                     !pureDateTokenRegex.matches(candidate) &&
@@ -1735,7 +1743,7 @@ object WeChatPaymentParser {
                 val afterLabel = line.substring(label.length)
                 if (afterLabel.isEmpty() || afterLabel == ":" || afterLabel == "：") {
                     val next = lines.getOrNull(i + 1)?.trim()
-                    if (next != null && isValidIdCandidate(next)) {
+                    if (next != null && isValidIdCandidate(next, i + 1)) {
                         found.add(next)
                     }
                     continue
@@ -1751,7 +1759,7 @@ object WeChatPaymentParser {
                         body = body.substring(1).trimStart()
                     }
                     val candidate = body.trim()
-                    if (isValidIdCandidate(candidate)) {
+                    if (isValidIdCandidate(candidate, i)) {
                         found.add(candidate)
                     }
                 }
@@ -2062,12 +2070,14 @@ object WeChatPaymentParser {
         return null
     }
 
+    internal const val EVIDENCE_LINE_LIMIT = 8
+
     internal fun buildEvidenceLines(lines: List<String>): List<String> =
         lines
             .asSequence()
             .filter { it != "完成" && it != "返回" && it != "关闭" }
             .distinct()
-            .take(8)
+            .take(EVIDENCE_LINE_LIMIT)
             .toList()
 
     internal fun buildRawSummary(

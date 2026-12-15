@@ -168,7 +168,7 @@ class RecognitionRepository(
         val exactTimeAmountKey = if (parsed.timeEvidenced &&
             parsed.amountMinor != null &&
             hasStrictPaymentTimeForDedup &&
-            (isRefundParsedEarly || parsed.timeHasSeconds)
+            parsed.timeHasSeconds
         ) {
             "${parsed.transactionType}:${parsed.occurredAtEpochMs / 1000L}:${parsed.amountMinor}"
         } else {
@@ -313,15 +313,25 @@ class RecognitionRepository(
                     aliasTaskTimeMissingAdvisory = "已存在旧版自动记账同单号退款记录，因缺少单号类型标签，已保留草稿请核对是否重复"
                 }
             }
-            fun canMergeAliasWithTask(existingTask: RecognitionTask): Boolean {
+            fun canMergeAliasWithTask(existingTask: RecognitionTask, uniqueAlias: Boolean = false): Boolean {
                 val existingPayload = AutomationDraftPayload.fromJsonOrNull(existingTask.parsedJson, existingTask.extractedText)
-                    ?: return !isRefundParsed
+                    ?: return false
                 val observedType = existingPayload.observedTransactionType?.ifBlank { null } ?: existingPayload.transactionType
                 if (observedType != parsed.transactionType) return false
                 if (isRefundParsed && existingPayload.legacyRefundTradeIdIndeterminate) {
                     maybeMarkLegacyIndeterminateAdvisory(existingPayload)
                     return false
                 }
+                if (!RecognitionIdentityHelpers.allowsWeakObservation(existingPayload, parsed, platform, matchingAlias = uniqueAlias)) {
+                    if (isRefundParsed && existingPayload.observedAmountMinor == parsed.amountMinor &&
+                        aliasTaskTimeMissingAdvisory == null
+                    ) aliasTaskTimeMissingAdvisory = "同原单可能有多笔退款，已保留草稿请核对"
+                    return false
+                }
+                if (!isRefundParsed && compareNonRefundIdentityRoles(
+                        existingTask, existingPayload, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds,
+                    ) == false
+                ) return false
                 val incomingPrimaryForMerge = if (isRefundParsed || nonRefundPrimaryIsPlatform) primaryTradeId else null
                 val existingPrimary = uniquePrimaryTradeIdOf(existingPayload, existingTask)
                 if (incomingPrimaryForMerge != null && existingPrimary != null && incomingPrimaryForMerge != existingPrimary) {
@@ -350,43 +360,9 @@ class RecognitionRepository(
                 }
                 val existingObservedAt = existingPayload.observedOccurredAt
                 if (isRefundParsed) {
-                    if (!canMatchRefundRoles(
-                            existingTask, existingPayload, namespace, parsed, refundPlatformIds, refundFallbackIds,
-                        )
-                    ) return false
-                    val hasEqualObservedAmount = existingPayload.observedAmountMinor != null &&
-                        parsed.amountMinor != null &&
-                        existingPayload.observedAmountMinor == parsed.amountMinor
-                    if (hasEqualObservedAmount &&
-                        existingPayload.hasTrustedRefundTime &&
-                        parsed.timeEvidenced &&
-                        existingObservedAt != null
-                    ) {
-                        val timedMatch = abs(existingObservedAt - parsed.occurredAtEpochMs) <= 60_000L
-                        if (!timedMatch) maybeMarkLegacyIndeterminateAdvisory(existingPayload)
-                        return timedMatch
-                    }
-                    val canMergeIdenticalUntimedDraft = existingTask.state == STATE_NEEDS_REVIEW &&
-                        primaryTradeId == null &&
-                        existingPrimary == null &&
-                        existingPayload.observedAmountMinor == parsed.amountMinor &&
-                        abs(existingTask.captureAt - snapshot.capturedAtEpochMs) <= SHORT_WINDOW_MS &&
-                        !existingTask.extractedText.isNullOrBlank() &&
-                        existingTask.extractedText == normalizedEvidence
-                    if (!canMergeIdenticalUntimedDraft && aliasTaskTimeMissingAdvisory == null) {
-                        if (existingPayload.legacyRefundTradeIdIndeterminate &&
-                            existingPayload.tradeId?.trim() in allMatchableTradeIds
-                        ) {
-                            aliasTaskTimeMissingAdvisory = "已存在旧版自动记账同单号退款记录，因缺少单号类型标签，已保留草稿请核对是否重复"
-                        } else if (!hasEqualObservedAmount &&
-                            (existingPayload.observedAmountMinor == null || parsed.amountMinor == null)
-                        ) {
-                            aliasTaskTimeMissingAdvisory = "已存在同原单号退款，因本次或原记录缺少金额，已保留草稿请核对是否重复"
-                        } else if (hasEqualObservedAmount) {
-                            aliasTaskTimeMissingAdvisory = "已存在同原单号同金额退款，因缺少可比退款时间，已保留草稿请核对是否重复"
-                        }
-                    }
-                    return canMergeIdenticalUntimedDraft
+                    return canMatchRefundRoles(
+                        existingTask, existingPayload, namespace, parsed, refundPlatformIds, refundFallbackIds,
+                    )
                 }
                 if (existingPayload.timeEvidenced && parsed.timeEvidenced &&
                     existingObservedAt != null &&
@@ -505,7 +481,16 @@ class RecognitionRepository(
                     }
                     else -> rawPrimaryTask
                 }
-                if (existingPrimaryTask != null) {
+                if (existingPrimaryTask != null && AutomationPlatform.fromPackage(existingPrimaryTask.sourcePackage) == platform &&
+                    AutomationDraftPayload.fromJsonOrNull(existingPrimaryTask.parsedJson, existingPrimaryTask.extractedText)
+                        ?.let { payload ->
+                            RecognitionIdentityHelpers.primaryObservationMatches(
+                                payload, parsed, trustedPrimary = isRefundParsed || nonRefundPrimaryIsPlatform,
+                            )
+                        } != true
+                ) {
+                    identityConflictAdvisory = "单号归属或交易类型不一致，请核对是否为另一笔交易"
+                } else if (existingPrimaryTask != null) {
                     val targetTask = if (isRefundParsed) {
                         cleanupLegacyFallbackIdentitiesForTask(existingPrimaryTask, namespace)
                     } else {
@@ -613,7 +598,9 @@ class RecognitionRepository(
                         }
                     }
                 }
-                val matchedCandidates = candidateTasksById.values.filter { canMergeAliasWithTask(it) }
+                val matchedCandidates = candidateTasksById.values.filter {
+                    canMergeAliasWithTask(it, uniqueAlias = candidateTasksById.size == 1)
+                }
                 val chosenTask = when {
                     matchedCandidates.isEmpty() -> null
                     matchedCandidates.size == 1 -> matchedCandidates.single()
@@ -681,6 +668,11 @@ class RecognitionRepository(
                         if ((payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType) != parsed.transactionType) {
                             return@takeIf false
                         }
+                        // A group collection summary can recur even with the same initiator.
+                        if (candidate.state != STATE_NEEDS_REVIEW ||
+                            abs(candidate.captureAt - snapshot.capturedAtEpochMs) > SHORT_WINDOW_MS ||
+                            !RecognitionIdentityHelpers.sameObservedPartyAndType(payload, parsed)
+                        ) return@takeIf false
                         if (isRefundParsed) {
                             canMergeAliasWithTask(candidate)
                         } else {
@@ -745,6 +737,62 @@ class RecognitionRepository(
                 }
             }
 
+            // Only pending history rows for this platform, never a full-ledger scan.
+            val pendingMinute = if (isHistoryDetailParsed && parsed.timeEvidenced && parsed.amountMinor != null) {
+                dao.pendingHistory(platform.packages.toList(), snapshot.capturedAtEpochMs - SHORT_WINDOW_MS,
+                    snapshot.capturedAtEpochMs).mapNotNull { task ->
+                    val p = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
+                        ?: return@mapNotNull null
+                    if (RecognitionIdentityHelpers.sameHistoryMinute(p, parsed)) task to p else null
+                }
+            } else emptyList()
+
+            // A later reopen can outlive the short callback window. Never attach
+            // order-time identities, modify posted bills, or match a payment-success task here.
+            if (isHistoryDetailParsed && parsed.transactionType == TX_EXPENSE &&
+                !aliasMatchTieDetected && !exactTimeAmountKeyCollided && identityConflictAdvisory == null &&
+                aliasTaskTimeMissingAdvisory == null && aliasImportedTimeMissingAdvisory == null &&
+                parsed.timeEvidenced && RecognitionIdentityHelpers.isHistoryBackfillTimeLabel(parsed.matchedTimeLabel) &&
+                parsed.amountStatus == AmountExtractionStatus.EXACT && parsed.amountMinor != null &&
+                RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsed.merchant) != null
+            ) {
+                val packages = platform.packages.toList()
+                val posted = dao.savedHistoryAt(packages, parsed.occurredAtEpochMs,
+                    parsed.amountMinor, parsed.merchant.orEmpty().trim())
+                val pending = pendingMinute.filter { (_, p) ->
+                    p.observedOccurredAt == parsed.occurredAtEpochMs &&
+                        p.observedTimeHasSeconds == parsed.timeHasSeconds && p.observedMerchant?.trim() == parsed.merchant?.trim()
+                }
+                if (posted.size + pending.size > 1) {
+                    aliasMatchTieDetected = true
+                    historyBackfillAdvisory = "存在多笔相同时间、金额和商家的历史账单，请核对是否重复"
+                }
+                val task = posted.singleOrNull()?.takeIf { pending.isEmpty() }
+                val candidate = pending.singleOrNull()?.takeIf { posted.isEmpty() }
+                if (candidate != null && candidate.first.captureAt <= snapshot.capturedAtEpochMs) {
+                    val (draft, p) = candidate
+                    if (RecognitionIdentityHelpers.sameHistoryEvidence(
+                            p, parsed, dao.identitiesForTask(draft.id).map { it.identityKind }, platform, posted = false,
+                        )
+                    ) {
+                        when (val merge = mergeMatchedTaskInTransaction(ctx, draft,
+                            SavedMatchSource.ALIAS_OR_OTHER, exactTimeAmountKeyForSupplemental = exactTimeAmountKey)) {
+                            is SavedOrDraftMergeOutcome.Merged -> return@withTransaction merge.result
+                            is SavedOrDraftMergeOutcome.Conflict -> identityConflictAdvisory = merge.advisory
+                        }
+                    }
+                }
+                if (task != null && task.baseTransactionVersion != null && task.savedTransactionId != null) {
+                    val tx = database.ledger().liveTransaction(task.savedTransactionId)?.checked()
+                    val saved = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
+                    if (tx != null && tx.version == task.baseTransactionVersion && saved != null &&
+                        tx.timePrecision == (if (parsed.timeHasSeconds) "EXACT" else "MINUTE") &&
+                        RecognitionIdentityHelpers.sameHistoryEvidence(saved, parsed,
+                            dao.identitiesForTask(task.id).map { it.identityKind }, platform, posted = true)
+                    ) return@withTransaction IngestResult.MergedDuplicate(task.id, STATE_SAVED)
+                }
+            }
+
             if (!aliasMatchTieDetected && identityConflictAdvisory == null) {
                 when (val backfillOutcome = tryHistoryDetailBackfillInTransaction(ctx, unresolvedRefundPrimaryOwnerId, exactTimeAmountKeyCollided)) {
                     is HistoryBackfillOutcome.Merged -> return@withTransaction backfillOutcome.result
@@ -782,7 +830,11 @@ class RecognitionRepository(
                 val chosenRecent = when {
                     recentMatches.isEmpty() -> null
                     recentMatches.size == 1 -> recentMatches.single()
-                    !isRefundParsed -> recentMatches.first()
+                    !isRefundParsed -> {
+                        aliasMatchTieDetected = true
+                        historyBackfillAdvisory = "存在多笔相似的识别记录，请核对是否重复"
+                        null
+                    }
                     parsed.timeEvidenced -> {
                         val scored = recentMatches.map { task ->
                             val p = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
@@ -846,6 +898,10 @@ class RecognitionRepository(
                             continue
                         }
                         val existingPayload = AutomationDraftPayload.fromJsonOrNull(existing.parsedJson, existing.extractedText) ?: continue
+                        if (compareNonRefundIdentityRoles(
+                                existing, existingPayload, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds,
+                            ) == false
+                        ) continue
                         val existingMerchantNorm = existingPayload.merchant?.trim()
                         if (existingPayload.observedTransactionType != TX_EXPENSE ||
                             existingPayload.discountMinor > 0L ||
@@ -940,6 +996,7 @@ class RecognitionRepository(
                 ?: aliasImportedTimeMissingAdvisory
                 ?: identityConflictAdvisory
                 ?: historyBackfillAdvisory
+                ?: (if (pendingMinute.isNotEmpty()) "待核对中有同分钟同金额的记录，已分别保留，请确认是否为新的一笔" else null)
                 ?: buildSameAmountAdvisory(platform, snapshot.capturedAtEpochMs, parsed)
                 ?: buildLedgerNearTimeAdvisory(parsed)
                 ?: if (hasUnlinkedCrossPlatformCandidate) {
@@ -1512,7 +1569,10 @@ class RecognitionRepository(
                     null
                 }
                 val timedMatches = if (verifiedTime != null) {
-                    importedMatches.filter { abs(it.occurredAt - verifiedTime) <= 60_000L }
+                    importedMatches.filter {
+                        RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(it.merchant, parsed.merchant) &&
+                            abs(it.occurredAt - verifiedTime) <= 60_000L
+                    }
                 } else {
                     if (importedMatches.isNotEmpty()) {
                         aliasImportedTimeMissingAdvisory = "账本已有同商户单号同金额导入账单，因缺少交易时间，已保留草稿请核对是否重复"
@@ -1655,11 +1715,16 @@ class RecognitionRepository(
                 parsed.amountMinor != null && evidenceAmount == parsed.amountMinor
             }
             if (amountMatched.isNotEmpty()) {
-                if (parsed.timeEvidenced) {
+                // A refund number was checked as a primary key above. The imported
+                // original order may represent more than one same-amount refund.
+                if (isRefundParsed) {
+                    aliasImportedTimeMissingAdvisory = "账本存在同原单同金额的导入退款，请核对是否为另一笔退款"
+                } else if (parsed.timeEvidenced) {
                     val timeMatched = amountMatched.filter { tx ->
                         val parsedKey = ImportOperationKeys.parsePlatformRefundKey(tx.operationKey)
                         val evidenceOccurredAt = parsedKey?.originalOccurredAt ?: tx.occurredAt
-                        abs(evidenceOccurredAt - parsed.occurredAtEpochMs) <= 60_000L
+                        RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(tx.merchant, parsed.merchant) &&
+                            abs(evidenceOccurredAt - parsed.occurredAtEpochMs) <= 60_000L
                     }
                     val singleStrictWinner = when {
                         timeMatched.size == 1 -> timeMatched.single()
@@ -1792,6 +1857,7 @@ class RecognitionRepository(
             if (candidate.id == unresolvedRefundPrimaryOwnerId) return@filter false
             val existingPayload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
                 ?: return@filter false
+            if (!RecognitionIdentityHelpers.allowsWeakObservation(existingPayload, parsed, platform)) return@filter false
             if (isRefundParsed) {
                 if (existingPayload.legacyRefundTimeUntrusted) return@filter false
                 if (namespace.equals(AutomationPlatform.ALIPAY.id, ignoreCase = true)) {
@@ -1816,19 +1882,8 @@ class RecognitionRepository(
                     candidate, existingPayload, namespace, ctx.rawPrimary, ctx.expensePlatformIds, ctx.expenseMerchantIds,
                 ) != false
                 if (!roleCompat) return@filter false
-                if (!RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(
-                        existingPayload.observedMerchant ?: existingPayload.merchant,
-                        parsed.merchant,
-                    )
-                ) {
-                    return@filter false
-                }
-                !WeChatAccountMatcher.channelsConflict(
-                    existingPayload.paymentChannelHint,
-                    null,
-                    parsed.paymentChannelHint,
-                    parsed.ephemeralCardTail4,
-                    platform,
+                RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(
+                    existingPayload.observedMerchant ?: existingPayload.merchant, parsed.merchant,
                 )
             }
         }
@@ -3679,6 +3734,13 @@ class RecognitionRepository(
         if (existingObservedTxType == null || existingObservedTxType != parsed.transactionType) {
             return false
         }
+        val platform = AutomationPlatform.fromPackage(existing.sourcePackage) ?: return false
+        if (!RecognitionIdentityHelpers.allowsWeakObservation(existingPayload, parsed, platform)) return false
+        // A weak same-history replay was already checked, including channel, edits,
+        // posted version and competing tasks. Do not override a veto with text equality.
+        if (parsed.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL && parsed.transactionType == TX_EXPENSE &&
+            parsed.timeEvidenced && RecognitionIdentityHelpers.isHistoryBackfillTimeLabel(parsed.matchedTimeLabel)
+        ) return false
         val existingObservedAt = existingPayload.observedOccurredAt
         if (AutomationDraftPayload.isReceiptType(parsed.transactionType)) {
             if (existingPayload.legacyRefundTradeIdIndeterminate) {
@@ -3716,38 +3778,7 @@ class RecognitionRepository(
                     existing, existingPayload, namespace, parsed, newRefundPlatformIds, newRefundFallbackIds,
                 )
             ) return false
-            val existingAmount = existingPayload.observedAmountMinor
-            if (existingAmount != parsed.amountMinor) {
-                return false
-            }
-            if (existingPayload.hasTrustedRefundTime &&
-                parsed.timeEvidenced &&
-                existingObservedAt != null &&
-                abs(existingObservedAt - parsed.occurredAtEpochMs) > 60_000L
-            ) {
-                return false
-            }
-            if (existingAmount == null ||
-                !existingPayload.hasTrustedRefundTime ||
-                !parsed.timeEvidenced ||
-                existingObservedAt == null
-            ) {
-                return existing.state == STATE_NEEDS_REVIEW &&
-                    existingPrimary == null &&
-                    newPrimary == null &&
-                    abs(existing.captureAt - captureAt) <= SHORT_WINDOW_MS &&
-                    !existing.extractedText.isNullOrBlank() &&
-                    existing.extractedText == normalizedEvidence
-            }
-            if (abs(existing.captureAt - captureAt) > SHORT_WINDOW_MS) {
-                return false
-            }
-            if (!existing.extractedText.isNullOrBlank() && existing.extractedText == normalizedEvidence) {
-                return true
-            }
-            val existingMerchant = existingPayload.observedMerchant?.trim()
-            val newMerchant = parsed.merchant?.trim()
-            return !existingMerchant.isNullOrEmpty() && !newMerchant.isNullOrEmpty() && existingMerchant == newMerchant
+            return abs(existing.captureAt - captureAt) <= SHORT_WINDOW_MS
         }
         compareNonRefundIdentityRoles(
             existing, existingPayload, namespace, parsed.tradeId?.trim()?.takeIf { it.isNotEmpty() },

@@ -87,6 +87,20 @@ interface RecognitionDao {
         toCaptureAt: Long,
     ): List<RecognitionTask>
 
+    @Query("""SELECT * FROM recognition_task
+        WHERE state = 'NEEDS_REVIEW' AND page_type = 'HISTORY_DETAIL' AND source_package IN (:packages)
+          AND capture_at BETWEEN :fromCaptureAt AND :toCaptureAt""")
+    suspend fun pendingHistory(packages: List<String>, fromCaptureAt: Long, toCaptureAt: Long): List<RecognitionTask>
+
+    // Cap at two: ambiguity vetoes the fallback even if only one payload still parses.
+    @Query("""SELECT rt.* FROM business_transaction bt
+        JOIN recognition_task rt ON rt.saved_transaction_id = bt.id
+        WHERE bt.occurred_at = :at AND bt.settlement_minor = :amount AND bt.merchant = :merchant
+          AND bt.is_deleted = 0 AND bt.type = 'EXPENSE' AND bt.source = 'AUTOMATION'
+          AND rt.state = 'SAVED' AND rt.page_type = 'HISTORY_DETAIL' AND rt.source_package IN (:packages)
+        LIMIT 2""")
+    suspend fun savedHistoryAt(packages: List<String>, at: Long, amount: Long, merchant: String): List<RecognitionTask>
+
     @Query("""SELECT rt.* FROM recognition_task rt
         LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
         WHERE rt.source_package IN (:sourcePackages)
