@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -57,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.sp
 import dev.count.ledger.core.Money
 import dev.count.ledger.data.Account
@@ -160,6 +163,43 @@ private fun BillMetadata(time: String, note: String?, account: String, singleLin
 }
 
 @Composable
+private fun TransferMetadata(time: String, from: String?, to: String?) {
+    val style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp)
+    val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val source = from?.takeIf(String::isNotBlank) ?: "账户不存在"
+    val target = to?.takeIf(String::isNotBlank) ?: "账户不存在"
+    // Measure each label once at the available width. Keep the arrow with the destination
+    // and wrap whole accounts rather than clipping a distinguishing card suffix.
+    Layout(
+        modifier = Modifier.fillMaxWidth().testTag("账单附加信息").semantics(mergeDescendants = true) {},
+        content = {
+            Text(time, style = style, color = color)
+            Text(source, style = style, color = color, textAlign = TextAlign.End)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("→", style = style, color = color)
+                Text(target, style = style, color = color)
+            }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val (clock, out, into) = children.map { it.measure(loose) }
+        val gap = CountUiDefaults.ListSpacing.roundToPx()
+        val arrowGap = 4.dp.roundToPx()
+        val width = constraints.constrainWidth(clock.width + gap + out.width + arrowGap + into.width)
+        val lines = transferLines(width, clock.width + gap, out.width, arrowGap + into.width)
+        val outY = if (lines.sourceBelowTime) clock.height else 0
+        val intoY = if (lines.targetBelowSource) maxOf(clock.height, outY + out.height) else outY
+        val outEnd = if (lines.targetBelowSource) width else width - into.width - arrowGap
+        val height = maxOf(clock.height, outY + out.height, intoY + into.height)
+        layout(width, constraints.constrainHeight(height)) {
+            clock.placeRelative(0, 0)
+            out.placeRelative(outEnd - out.width, outY)
+            into.placeRelative(width - into.width, intoY)
+        }
+    }
+}
+
+@Composable
 internal fun transactionPrimaryAmountColor(
     type: String,
     hasIncomeContribution: Boolean = false,
@@ -185,9 +225,9 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
     val transaction = entry.transaction
     val hasIncomeContribution = incomeContributionMinor != null
     val accountDirection = when {
-        accountId != null && accountId == entry.transferFromAccountId -> "转出 · "
-        accountId != null && accountId == entry.transferToAccountId -> "转入 · "
-        else -> ""
+        accountId != null && accountId == entry.transferFromAccountId -> "转出"
+        accountId != null && accountId == entry.transferToAccountId -> "转入"
+        else -> null
     }
     val time = if (showDate) localTime(transaction).format(shortDate) + " " + localTime(transaction).format(rowTime)
         else localTime(transaction).format(rowTime)
@@ -197,10 +237,7 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
         "EXPENSE", "INCOME" -> entry.categoryName ?: transaction.merchant ?: typeName(transaction.type)
         else -> typeName(transaction.type)
     }
-    val accountSubtitle = when {
-        transaction.type == "TRANSFER" -> accountDirection + listOfNotNull(entry.accountName, entry.targetAccountName).joinToString(" → ")
-        else -> entry.accountName.orEmpty()
-    }
+    val transferNote = if (transaction.type == "TRANSFER") transaction.note?.takeIf(String::isNotBlank) else null
     val balanceLabel = if (accountId == null || state.hidden) null else when {
         balanceAfter == null -> "余额未知"
         else -> "余额 ${Money.format(balanceAfter)}"
@@ -311,8 +348,17 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (transferNote == null) {
+                Text(title, Modifier.weight(1f), style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                Row(Modifier.weight(1f)) {
+                    Text(title, Modifier.alignByBaseline(), style = MiuixTheme.textStyles.body1,
+                        fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(" · $transferNote", Modifier.alignByBaseline(), style = style,
+                        color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             if (original != null) {
                 FlowRow(Modifier.widthIn(max = 192.dp),
                     horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing, Alignment.End)) {
@@ -327,7 +373,11 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
             }
         }
         Spacer(Modifier.height(2.dp))
-        BillMetadata(time, transaction.note, accountSubtitle, singleLine = true)
+        if (transaction.type == "TRANSFER") {
+            TransferMetadata(accountDirection?.let { "$time · $it" } ?: time, entry.accountName, entry.targetAccountName)
+        } else {
+            BillMetadata(time, transaction.note, entry.accountName.orEmpty(), singleLine = true)
+        }
         if (priceNotes.isNotEmpty() || balanceLabel != null) {
             Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
                 Text(priceNotes, Modifier.weight(1f), style = style, color = muted)
@@ -646,20 +696,20 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 SmallTitle(text = "基本信息")
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     fun accountName(id: Long?) = state.accounts.firstOrNull { it.id == id }?.name ?: "账户不存在"
-                    val accountLabel = if (transaction.type == "TRANSFER") {
-                        val from = detail.entries.firstOrNull { it.role == "TRANSFER_OUT" }
-                        val to = detail.entries.firstOrNull { it.role == "TRANSFER_IN" }
-                        "${accountName(from?.accountId)} → ${accountName(to?.accountId)}"
-                    } else accountName(detail.entries.firstOrNull()?.accountId)
-                    BillDetailRow(
-                        label = "时间",
-                        value = localTime(transaction).format(if (transaction.timePrecision == "DAY") groupDate else detailTime),
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                    BillDetailRow(
-                        label = "账户",
-                        value = accountLabel,
-                    )
+                    val timeLabel = localTime(transaction).format(if (transaction.timePrecision == "DAY") groupDate else detailTime)
+                    if (transaction.type == "TRANSFER") {
+                        val from = detail.entries.singleOrNull { it.role == "TRANSFER_OUT" }
+                        val to = detail.entries.singleOrNull { it.role == "TRANSFER_IN" }
+                        TransferDetailRow("转出账户", accountName(from?.accountId))
+                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        TransferDetailRow("转入账户", accountName(to?.accountId))
+                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        TransferDetailRow("时间", timeLabel)
+                    } else {
+                        BillDetailRow("时间", timeLabel)
+                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        BillDetailRow("账户", accountName(detail.entries.firstOrNull()?.accountId))
+                    }
                     if (transaction.type == "EXPENSE" || transaction.type == "INCOME") {
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         BillDetailRow("分类", category?.name ?: "未分类")
@@ -1098,6 +1148,23 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
                     confirming?.let { onClosed(it.value.kind, it.value.version, it.value.status == "OPEN") }
                     confirmKind = null
                 })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TransferDetailRow(label: String, value: String) {
+    BasicComponent(insideMargin = CountUiDefaults.RowPadding) {
+        // If both fields cannot share a line, give the value the full width below the label.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(label, Modifier.padding(end = CountUiDefaults.ListSpacing),
+                style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text(value, style = MiuixTheme.textStyles.body2)
         }
     }
 }
