@@ -274,13 +274,16 @@ internal fun ReceiptFormSection(
     val preservedLinkedId = preservedLink?.expenseId
     val preservedFallbackTitle = preservedLink?.expenseDisplayTitle()
     val filteredOptions = filterReceiptExpenseOptions(effectiveOptions, type, preservedLinkedId)
-    val selectedOption = filteredOptions.firstOrNull { it.transaction.id.toString() == targetId }
+    val singlePart = parts.singleOrNull()
+    val selectedId = singlePart?.expenseId ?: targetId.toLongOrNull()
+    val selectedOption = filteredOptions.firstOrNull { it.transaction.id == selectedId }
     val selectedTargetLabel = when {
-        targetId == "none" -> "暂不分配"
+        selectedId == null -> "暂不分配"
         selectedOption != null -> formatReceiptExpenseOption(selectedOption, type, hidden = false)
         preservedLinkedId != null && targetId == preservedLinkedId.toString() ->
             preservedFallbackTitle ?: "已关联消费"
-        else -> "暂不分配"
+        optionsLoading -> "正在加载可关联消费…"
+        else -> "消费不可用，请重新选择"
     }
     var showExpensePicker by rememberSaveable(draftId) { mutableStateOf(false) }
     var expensePickerHoldDown by rememberSaveable(draftId) { mutableStateOf(false) }
@@ -310,7 +313,8 @@ internal fun ReceiptFormSection(
     val defaultAssigned = receiptMinor?.let(::defaultFor)
     val proposed = if (allocated.isBlank()) defaultAssigned else allocationMinor
     val prior = sameLink?.amountMinor ?: 0L
-    val endSettlement = endOverride ?: (selectedOption?.suggestEnd(type, proposed ?: 0L, prior) == true)
+    val endSettlement = parts.isEmpty() && targetId != "none" &&
+        (endOverride ?: (selectedOption?.suggestEnd(type, proposed ?: 0L, prior) == true))
     val receiptTypeChoices = when {
         isAutomationDraft || expense == null -> listOf("REFUND" to "退款", "REBATE" to "商品返利", "REIMBURSEMENT" to "报销到账", "AA_RECEIPT" to "AA 回款")
         settlementOnly -> openSettlementReceiptTypes
@@ -593,47 +597,61 @@ internal fun ReceiptFormSection(
                     else -> "暂无可关联支出，可暂不分配"
                 }
             } else null
-            if (original == null) {
-                val seed = selectedOption?.let { option ->
-                    val suggested = option.suggested(type)
-                    val amount = if (allocated.isBlank()) suggested else allocationMinor ?: 0L
-                    ReceiptPart(option.transaction.id, amount, option.transaction.version,
-                        endOverride ?: option.suggestEnd(type, amount))
-                }
-                ReceiptPartsEditor(type, receiptMinor, filteredOptions, parts, busy || optionsLoading,
-                    onChange = {
-                        parts = it
-                        targetId = "none"
-                        allocated = ""
-                        endOverride = null
-                    }, seed = seed)
-                if (parts.isEmpty()) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-            }
             when {
-                parts.isNotEmpty() -> Unit
+                original == null -> {
+                    val seed = selectedOption?.takeIf { parts.isEmpty() }?.let { option ->
+                        val value = if (allocated.isBlank()) proposed ?: option.suggested(type) else allocationMinor ?: 0L
+                        ReceiptPart(option.transaction.id, value.coerceAtLeast(0L), option.transaction.version,
+                            endOverride ?: option.suggestEnd(type, value))
+                    }
+                    ReceiptPartsEditor(type, receiptMinor, filteredOptions, parts, busy,
+                        onChange = {
+                            parts = it
+                            targetId = "none"
+                            allocated = ""
+                            endOverride = null
+                            error = null
+                        },
+                        seed = seed, targetId = targetId.toLongOrNull(), loading = optionsLoading,
+                        entrySummary = when {
+                            selectedId != null -> selectedTargetLabel
+                            emptyHint != null -> emptyHint
+                            else -> "暂不分配 · 可选一笔或多笔"
+                        },
+                        onSingle = { id ->
+                            if (targetId != id.toString()) {
+                                parts = emptyList()
+                                targetId = id.toString()
+                                allocated = ""
+                                endOverride = null
+                            }
+                            error = null
+                        },
+                    )
+                }
                 multipleAllocations -> BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "已关联多笔消费",
                     summary = "点击前往「管理分配」修改归属",
-                    enabled = !busy && editing != null && onManageAllocations != null,
+                    enabled = !busy && onManageAllocations != null,
                     endActions = { FormChoiceChevron() },
-                    onClick = { editing?.transaction?.id?.let { onManageAllocations?.invoke(it) } },
+                    onClick = { onManageAllocations?.invoke(original.id) },
                 )
                 hasCandidates -> BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "存在恢复关联候选",
                     summary = "点击前往「管理分配」处理归属",
-                    enabled = !busy && editing != null && onManageAllocations != null,
+                    enabled = !busy && onManageAllocations != null,
                     endActions = { FormChoiceChevron() },
-                    onClick = { editing?.transaction?.id?.let { onManageAllocations?.invoke(it) } },
+                    onClick = { onManageAllocations?.invoke(original.id) },
                 )
                 else -> {
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = "归属消费",
+                        title = "关联原消费",
                         summary = emptyHint,
                         holdDownState = expensePickerHoldDown,
-                        modifier = Modifier.testTag("归属消费"),
+                        modifier = Modifier.testTag("关联原消费"),
                         onClick = {
                             focusManager.clearFocus()
                             keyboard?.hide()
@@ -656,7 +674,7 @@ internal fun ReceiptFormSection(
                     )
                     LinkedExpensePickerSheet(
                         show = showExpensePicker,
-                        title = "归属消费",
+                        title = "关联原消费",
                         options = filteredOptions,
                         receiptType = type,
                         selectedId = targetId.toLongOrNull(),
@@ -679,10 +697,27 @@ internal fun ReceiptFormSection(
                     )
                 }
             }
-            if (!keepAllocations && targetId != "none") {
+            if (!keepAllocations && selectedId != null) {
+                // A batch return or restored draft may contain one versioned part. Show the same
+                // compact fields, but keep that part (including its original version) on save.
+                var partInput by rememberSaveable(type, singlePart?.expenseId, draftId) {
+                    mutableStateOf(singlePart?.amountMinor?.takeIf { it > 0L }?.let(Money::format).orEmpty())
+                }
+                val singleEnd = singlePart?.endSettlement ?: endSettlement
+                fun changeEnd(value: Boolean) {
+                    endOverride = value
+                    if (singlePart != null) parts = listOf(singlePart.copy(endSettlement = value))
+                }
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
-                    FormText(allocated, { allocated = it }, "分配金额（可留空）", KeyboardType.Decimal)
+                    if (singlePart == null) {
+                        FormText(allocated, { allocated = it }, "分配金额（可留空）", KeyboardType.Decimal)
+                    } else {
+                        FormText(partInput, { raw ->
+                            partInput = raw
+                            parts = listOf(singlePart.withAllocationInput(raw, type, selectedOption, endOverride))
+                        }, "分配金额", KeyboardType.Decimal)
+                    }
                 }
                 if (type in listOf("REIMBURSEMENT", "AA_RECEIPT")) {
                     val caseKind = if (type == "REIMBURSEMENT") "REIMBURSEMENT" else "AA"
@@ -692,12 +727,12 @@ internal fun ReceiptFormSection(
                         val label = if (type == "REIMBURSEMENT") "结束报销" else "结束 AA"
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         BasicComponent(title = label, insideMargin = CountUiDefaults.RowPadding,
-                            summary = selectedOption?.progress(type, proposed?.takeIf { it > 0 }, prior),
-                            onClick = { endOverride = !endSettlement }, enabled = !busy, endActions = {
+                            summary = selectedOption?.progress(type, (singlePart?.amountMinor ?: proposed)?.takeIf { it > 0 }, prior),
+                            onClick = { changeEnd(!singleEnd) }, enabled = !busy, endActions = {
                             Switch(
-                                checked = endSettlement,
+                                checked = singleEnd,
                                 enabled = !busy,
-                                onCheckedChange = { endOverride = it },
+                                onCheckedChange = ::changeEnd,
                                 modifier = Modifier.semantics { contentDescription = label },
                             )
                         })
@@ -712,8 +747,9 @@ internal fun ReceiptFormSection(
                     }
                 }
             }
-            if (keepAllocations || targetId != "none") {
-                val amountToAssign = if (keepAllocations) editing?.allocatedMinor else allocationMinor ?: defaultAssigned
+            if (keepAllocations || selectedId != null) {
+                val amountToAssign = if (keepAllocations) editing?.allocatedMinor else
+                    (singlePart?.amountMinor ?: proposed)?.takeIf { it > 0L }
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
