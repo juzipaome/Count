@@ -2438,8 +2438,10 @@ private fun DonutWithSummary(
     }
 }
 
-private fun shareSliceColor(slice: ShareSlice, index: Int, palette: List<Color>): Color =
-    if (slice.categoryId == OTHER_SHARE_CATEGORY_ID) palette.last() else palette[index % palette.size]
+private fun shareSliceColor(slice: ShareSlice, index: Int, palette: List<Color>): Color {
+    if (slice.categoryId == OTHER_SHARE_CATEGORY_ID || palette.size <= 1) return palette.last()
+    return palette[index % (palette.size - 1)]
+}
 
 private fun statisticAmount(amount: Long, @Suppress("UNUSED_PARAMETER") state: FoundationState): String =
     Money.format(amount)

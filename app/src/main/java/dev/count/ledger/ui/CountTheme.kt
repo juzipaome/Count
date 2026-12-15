@@ -14,8 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -152,53 +150,41 @@ internal fun CountTheme(content: @Composable () -> Unit) {
     }
 }
 
-private val LightDonutLuminances = listOf(0.032f, 0.072f, 0.128f, 0.198f, 0.278f)
-private val DarkDonutLuminances = listOf(0.760f, 0.560f, 0.390f, 0.265f, 0.175f)
-private val LightOtherColor = Color(0xFF6E7785)
-private val DarkOtherColor = Color(0xFF8E96A4)
+private val LightSharePalette = listOf(
+    Color(0xFF3482FF), // Miuix blue
+    Color(0xFF19A47B), // Emerald teal
+    Color(0xFFD97714), // Warm amber
+    Color(0xFFE85568), // Coral rose
+    Color(0xFF7864EC), // Soft violet
+    Color(0xFF7C8594), // Neutral slate for OTHER
+)
+
+private val DarkSharePalette = listOf(
+    Color(0xFF5A9CFF), // Miuix blue
+    Color(0xFF3ECF9E), // Mint teal
+    Color(0xFFF7B046), // Warm amber
+    Color(0xFFF47A86), // Coral rose
+    Color(0xFF9B8CFF), // Soft violet
+    Color(0xFF8E96A4), // Neutral slate for OTHER
+)
+
 private val MiuixDefaultLightPrimary = Color(0xFF3482FF)
 private val MiuixDefaultDarkPrimary = Color(0xFF277AF7)
 
-private fun colorAtLuminance(primary: Color, targetLuminance: Float): Color {
-    val clamped = targetLuminance.coerceIn(0f, 1f)
-    val primaryLum = primary.luminance()
-    if (primaryLum <= 0.001f || primaryLum >= 0.999f) {
-        return lerp(Color.Black, Color.White, clamped)
-    }
-    val (lowColor, highColor) = if (clamped <= primaryLum) {
-        Color.Black to primary
-    } else {
-        primary to Color.White
-    }
-    var low = 0f
-    var high = 1f
-    repeat(18) {
-        val mid = (low + high) * 0.5f
-        val candidate = lerp(lowColor, highColor, mid)
-        if (candidate.luminance() < clamped) low = mid else high = mid
-    }
-    return lerp(lowColor, highColor, (low + high) * 0.5f)
-}
-
 /**
- * Donut chart palette derived from the active Miuix primary color plus one neutral slate gray
- * for the trailing/OTHER slice. Every color preserves >= 3.0:1 contrast against Miuix Card
- * surfaces (#FFFFFF Light / #242424 Dark) and steps luminance monotonically across primary slices.
+ * Multi-hue categorical donut chart palette (5 distinct category colors + 1 trailing neutral
+ * slate gray for the OTHER slice). Every swatch preserves >= 3.0:1 contrast against Miuix Card
+ * surfaces (#FFFFFF Light / #242424 Dark).
  */
 internal fun sharePaletteColors(
     dark: Boolean,
-    primary: Color = if (dark) MiuixDefaultDarkPrimary else MiuixDefaultLightPrimary,
-): List<Color> {
-    val targets = if (dark) DarkDonutLuminances else LightDonutLuminances
-    val other = if (dark) DarkOtherColor else LightOtherColor
-    return targets.map { target -> colorAtLuminance(primary, target) } + other
-}
+    @Suppress("UNUSED_PARAMETER") primary: Color = if (dark) MiuixDefaultDarkPrimary else MiuixDefaultLightPrimary,
+): List<Color> = if (dark) DarkSharePalette else LightSharePalette
 
 @Composable
 internal fun rememberSharePalette(): List<Color> {
-    val primary = MiuixTheme.colorScheme.primary
     val dark = LocalCountDarkTheme.current
-    return remember(primary, dark) { sharePaletteColors(dark = dark, primary = primary) }
+    return remember(dark) { sharePaletteColors(dark = dark) }
 }
 
 /** Semantic income red meeting >= 4.5:1 contrast against both card and surface colors. */
