@@ -3,6 +3,7 @@ package dev.count.ledger.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -22,11 +23,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1233,6 +1239,15 @@ internal fun StatisticsMonthlyDetailScreen(
     val details = report.value?.takeIf { report.period == period && it.period == period }
     val error = report.error?.takeIf { report.period == period }
     val palette = rememberSharePalette()
+    val shares = (if (isExpense) details?.expenseShares else details?.incomeShares).orEmpty()
+    var selectedKey by rememberSaveable(period.routeKey, direction) { mutableStateOf<String?>(null) }
+    // Use the same null-category key as the ranking route, not a position that can change.
+    fun ShareSlice.key() = categoryId?.toString() ?: "unclassified"
+    val selectedShare = selectedKey?.let { key -> shares.indexOfFirst { it.key() == key }.takeIf { it >= 0 } }
+    // A returning screen can briefly be loading. Clear only after a successful report.
+    if (details != null && error == null && selectedKey != null && selectedShare == null) {
+        SideEffect { selectedKey = null }
+    }
     var billLimit by rememberSaveable(period.routeKey, direction) { mutableIntStateOf(50) }
 
     val entries = remember(details, isExpense) {
@@ -1332,7 +1347,6 @@ internal fun StatisticsMonthlyDetailScreen(
                 }
             }
             if (error == null && details != null) {
-                val shares = if (isExpense) details.expenseShares else details.incomeShares
                 val ranks = if (isExpense) details.expenseRanks else details.incomeRanks
                 val totalMinor = if (isExpense) details.expenseMinor else details.incomeMinor
                 if (shares.isNotEmpty()) {
@@ -1352,11 +1366,16 @@ internal fun StatisticsMonthlyDetailScreen(
                                     is StatisticsPeriod.Month -> "${period.yearMonth.monthValue}月${if (isExpense) "净支出" else "收入"}"
                                     is StatisticsPeriod.Year -> "${period.year}年${if (isExpense) "净支出" else "收入"}"
                                 }
+                                val selectedSlice = selectedShare?.let { shares.getOrNull(it) }
                                 DonutShareChart(
                                     slices = shares,
                                     palette = palette,
-                                    centerTitle = centerLabel,
-                                    centerAmount = statisticAmount(totalMinor, state),
+                                    centerTitle = selectedSlice?.name ?: centerLabel,
+                                    centerAmount = statisticAmount(selectedSlice?.amountMinor ?: totalMinor, state),
+                                    selectedIndex = selectedShare,
+                                    onSelect = { index ->
+                                        selectedKey = shares[index].key().takeUnless { it == selectedKey }
+                                    },
                                 )
                             }
                         }
@@ -2286,88 +2305,136 @@ private fun DonutShareChart(
     palette: List<Color>,
     centerTitle: String,
     centerAmount: String,
+    selectedIndex: Int?,
+    onSelect: (Int) -> Unit,
 ) {
-    Box(Modifier.size(188.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize().testTag("占比图")) {
-            val strokePx = 14.dp.toPx()
-            val diameter = size.minDimension - strokePx
-            val radius = diameter / 2f
-            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
-            val arcSize = Size(diameter, diameter)
-            if (slices.size == 1) {
-                drawArc(
-                    color = shareSliceColor(slices.single(), 0, palette),
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Butt),
-                )
-            } else {
-                val gapDegrees = Math.toDegrees((2.dp.toPx() / radius).toDouble()).coerceAtLeast(0.5)
-                val available = (360.0 - gapDegrees * slices.size).coerceAtLeast(1.0)
-                val sweeps = computeDonutSweepAngles(slices.map { it.amountMinor }, available)
-                var startAngle = -90f
-                slices.forEachIndexed { index, slice ->
-                    val sweep = sweeps[index]
-                    drawArc(
-                        color = shareSliceColor(slice, index, palette),
-                        startAngle = startAngle,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Butt),
-                    )
-                    startAngle += sweep + gapDegrees.toFloat()
-                }
+    val currentSelect by rememberUpdatedState(onSelect)
+    val selectedSlice = selectedIndex?.let { slices.getOrNull(it) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Include the outer touch margin in the canvas so it also works at the cardinal points.
+        val diameter = minOf(216.dp, maxWidth)
+        val density = LocalDensity.current
+        val tolerance = with(density) { 8.dp.toPx() }
+        val arcs = remember(slices, diameter, density, selectedIndex) {
+            with(density) {
+                donutArcs(slices.map { it.amountMinor }, diameter.roundToPx() / 2f - tolerance,
+                    stroke = 18.dp.toPx(), gap = 2.dp.toPx(), selectedIndex = selectedIndex, emphasis = 5.dp.toPx())
             }
         }
-        Column(
-            modifier = Modifier.widthIn(max = 132.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
-        ) {
-            Text(
-                text = centerTitle,
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = centerAmount,
-                style = MiuixTheme.textStyles.title3,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("占比中心金额"),
-            )
+        val columns = if (maxWidth >= 284.dp * density.fontScale.coerceAtLeast(1f) && slices.size > 1) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+            val clearRadius = arcs.minOfOrNull { it.outerRadius - it.stroke - tolerance } ?: 0f
+            DonutWithSummary(centerTitle, centerAmount, selectedSlice?.percentText, clearRadius) {
+                Canvas(
+                    Modifier.size(diameter).testTag("占比图").pointerInput(arcs, tolerance) {
+                        detectTapGestures { point ->
+                            arcs.sliceAt(point.x - size.width / 2f, point.y - size.height / 2f, tolerance)?.let(currentSelect)
+                        }
+                    },
+                ) {
+                    arcs.forEach { arc ->
+                        val radius = arc.outerRadius - arc.stroke / 2f
+                        drawArc(
+                            color = shareSliceColor(slices[arc.index], arc.index, palette),
+                            startAngle = arc.start - 90f,
+                            sweepAngle = arc.sweep,
+                            useCenter = false,
+                            topLeft = Offset(center.x - radius, center.y - radius),
+                            size = Size(radius * 2f, radius * 2f),
+                            style = Stroke(width = arc.stroke, cap = StrokeCap.Butt),
+                        )
+                    }
+                }
+            }
+            Column {
+                slices.indices.chunked(columns).forEach { indices ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+                        indices.forEach { index ->
+                            val slice = slices[index]
+                            val active = selectedIndex == index
+                            val tint = if (active) MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent
+                            Row(
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp)).background(tint)
+                                    .semantics { selected = active }
+                                    .clickable(role = Role.Button, onClickLabel = if (active) "恢复总额" else "查看分类占比") {
+                                        onSelect(index)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(Modifier.size(9.dp).clip(CircleShape).background(shareSliceColor(slice, index, palette)))
+                                Text(slice.name, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                                Text(slice.percentText, style = MiuixTheme.textStyles.footnote1)
+                            }
+                        }
+                        if (indices.size < columns) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
 }
 
-internal fun computeDonutSweepAngles(
-    amounts: List<Long>,
-    availableDegrees: Double,
-    minSweepDegrees: Double = 2.0,
-): List<Float> {
-    if (amounts.isEmpty()) return emptyList()
-    if (amounts.size == 1) return listOf(availableDegrees.toFloat())
-    val total = amounts.fold(0L) { acc, value -> Math.addExact(acc, value) }.toDouble()
-    if (total <= 0.0) return List(amounts.size) { 0f }
-    val floor = minSweepDegrees.coerceAtMost(availableDegrees / amounts.size)
-    val raw = amounts.map { amount -> availableDegrees * (amount.toDouble() / total) }
-    val small = raw.map { it < floor }
-    val smallCount = small.count { it }
-    if (smallCount == 0) return raw.map { it.toFloat() }
-    val largeTotal = amounts.zip(small)
-        .filterNot { it.second }
-        .fold(0L) { acc, pair -> Math.addExact(acc, pair.first) }
-        .toDouble()
-    val remaining = (availableDegrees - smallCount * floor).coerceAtLeast(0.0)
-    return amounts.mapIndexed { index, amount ->
-        if (small[index]) floor.toFloat()
-        else (remaining * (amount.toDouble() / largeTotal)).toFloat()
+@Composable
+private fun DonutWithSummary(
+    title: String,
+    amount: String,
+    percent: String?,
+    clearRadius: Float,
+    ring: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            ring()
+            Column(
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(title, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.Center)
+                Text(amount, style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center, modifier = Modifier.testTag("占比中心金额"))
+            }
+            Text(percent ?: "合计", style = MiuixTheme.textStyles.body2, textAlign = TextAlign.Center)
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val chart = children[0].measure(loose)
+        val caption = children[2].measure(loose)
+        val gap = 4.dp.roundToPx()
+        val width = constraints.maxWidth
+        val hole = (2 * (clearRadius - gap)).toInt().coerceAtLeast(0)
+        val extraHeight = if (percent != null) gap + caption.height else 0
+        val captionWidth = if (percent != null) caption.width else 0
+        val minWidth = maxOf(captionWidth, children[1].minIntrinsicWidth(Int.MAX_VALUE))
+        val centerWidth = donutSummaryWidth(hole, minWidth) {
+            children[1].minIntrinsicHeight(it) + extraHeight
+        }
+        val summary = children[1].measure(loose.copy(maxWidth = centerWidth ?: width))
+        val contentHeight = summary.height + extraHeight
+        val contentWidth = maxOf(summary.width, captionWidth)
+        val fits = kotlin.math.hypot(contentWidth.toFloat(), contentHeight.toFloat()) <= hole
+        val captionFits = kotlin.math.hypot(caption.width.toFloat(), caption.height.toFloat()) <= hole
+        val height = when {
+            fits -> chart.height
+            captionFits -> chart.height + gap + summary.height
+            else -> chart.height + gap + contentHeight
+        }
+        layout(width, height) {
+            chart.placeRelative((width - chart.width) / 2, 0)
+            val top = if (fits) (chart.height - contentHeight) / 2 else chart.height + gap
+            summary.placeRelative((width - summary.width) / 2, top)
+            if (!fits && captionFits) {
+                caption.placeRelative((width - caption.width) / 2, (chart.height - caption.height) / 2)
+            } else if (percent != null) {
+                caption.placeRelative((width - caption.width) / 2, top + summary.height + gap)
+            }
+        }
     }
 }
 
