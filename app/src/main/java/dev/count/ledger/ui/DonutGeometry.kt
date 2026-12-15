@@ -2,6 +2,7 @@ package dev.count.ledger.ui
 
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 /** Angles increase clockwise from twelve o'clock. Drawing and tapping use these same arcs. */
 internal data class DonutArc(
@@ -35,13 +36,29 @@ internal fun donutArcs(
     }
 }
 
-internal fun List<DonutArc>.sliceAt(dx: Float, dy: Float): Int? {
+// Expand radially only: the angular gap must not select either neighbor.
+internal fun List<DonutArc>.sliceAt(dx: Float, dy: Float, tolerance: Float = 0f): Int? {
     val distance = hypot(dx, dy)
     val angle = (Math.toDegrees(atan2(dx.toDouble(), -dy.toDouble())) + 360.0) % 360.0
     return firstOrNull { arc ->
-        distance > 0f && distance in (arc.outerRadius - arc.stroke)..arc.outerRadius &&
+        distance > 0f && distance in (arc.outerRadius - arc.stroke - tolerance)..(arc.outerRadius + tolerance) &&
             angle >= arc.start && angle < arc.start + arc.sweep
     }?.index
+}
+
+// Try the widest chord, then recalculate for the height of the wrapped text.
+// Return null when the safe center cannot fit the content; use full card width below instead.
+internal fun donutSummaryWidth(hole: Int, minWidth: Int, contentHeight: (Int) -> Int): Int? {
+    var width = hole
+    repeat(4) {
+        if (width <= 0 || width < minWidth) return null
+        val height = contentHeight(width)
+        if (height >= hole) return null
+        val chord = sqrt(hole.toDouble() * hole - height.toDouble() * height).toInt()
+        if (width <= chord) return width
+        width = chord
+    }
+    return null
 }
 
 internal fun computeDonutSweepAngles(
@@ -49,22 +66,20 @@ internal fun computeDonutSweepAngles(
     availableDegrees: Double,
     minSweepDegrees: Double = 2.0,
 ): List<Float> {
-    if (amounts.isEmpty()) return emptyList()
-    if (amounts.size == 1) return listOf(availableDegrees.toFloat())
-    val total = amounts.fold(0L) { acc, value -> Math.addExact(acc, value) }.toDouble()
-    if (total <= 0.0) return List(amounts.size) { 0f }
-    val floor = minSweepDegrees.coerceAtMost(availableDegrees / amounts.size)
-    val raw = amounts.map { amount -> availableDegrees * (amount.toDouble() / total) }
-    val small = raw.map { it < floor }
-    val smallCount = small.count { it }
-    if (smallCount == 0) return raw.map { it.toFloat() }
-    val largeTotal = amounts.zip(small)
-        .filterNot { it.second }
-        .fold(0L) { acc, pair -> Math.addExact(acc, pair.first) }
-        .toDouble()
-    val remaining = (availableDegrees - smallCount * floor).coerceAtLeast(0.0)
-    return amounts.mapIndexed { index, amount ->
-        if (small[index]) floor.toFloat()
-        else (remaining * (amount.toDouble() / largeTotal)).toFloat()
+    val positive = amounts.indices.filter { amounts[it] > 0L }
+    if (positive.isEmpty()) return List(amounts.size) { 0f }
+    val floor = minSweepDegrees.coerceAtMost(availableDegrees / positive.size)
+    var remainingAmount = positive.fold(0L) { total, index -> Math.addExact(total, amounts[index]) }
+    var remainingDegrees = availableDegrees
+    val sweeps = FloatArray(amounts.size)
+    // Reserving the minimum for a tiny slice can push the next one below the floor.
+    // Allocate smallest first, recalculating each share without changing display order.
+    for (index in positive.sortedBy { amounts[it] }) {
+        val amount = amounts[index]
+        val sweep = (remainingDegrees * (amount.toDouble() / remainingAmount)).coerceAtLeast(floor)
+        sweeps[index] = sweep.toFloat()
+        remainingDegrees -= sweep
+        remainingAmount = Math.subtractExact(remainingAmount, amount)
     }
+    return sweeps.toList()
 }

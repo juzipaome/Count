@@ -1240,7 +1240,14 @@ internal fun StatisticsMonthlyDetailScreen(
     val error = report.error?.takeIf { report.period == period }
     val palette = rememberSharePalette()
     val shares = (if (isExpense) details?.expenseShares else details?.incomeShares).orEmpty()
-    var selectedShare by remember(period.routeKey, direction, shares) { mutableStateOf<Int?>(null) }
+    var selectedKey by rememberSaveable(period.routeKey, direction) { mutableStateOf<String?>(null) }
+    // Use the same null-category key as the ranking route, not a position that can change.
+    fun ShareSlice.key() = categoryId?.toString() ?: "unclassified"
+    val selectedShare = selectedKey?.let { key -> shares.indexOfFirst { it.key() == key }.takeIf { it >= 0 } }
+    // A returning screen can briefly be loading. Clear only after a successful report.
+    if (details != null && error == null && selectedKey != null && selectedShare == null) {
+        SideEffect { selectedKey = null }
+    }
     var billLimit by rememberSaveable(period.routeKey, direction) { mutableIntStateOf(50) }
 
     val entries = remember(details, isExpense) {
@@ -1366,7 +1373,9 @@ internal fun StatisticsMonthlyDetailScreen(
                                     centerTitle = selectedSlice?.name ?: centerLabel,
                                     centerAmount = statisticAmount(selectedSlice?.amountMinor ?: totalMinor, state),
                                     selectedIndex = selectedShare,
-                                    onSelect = { index -> selectedShare = index.takeUnless { it == selectedShare } },
+                                    onSelect = { index ->
+                                        selectedKey = shares[index].key().takeUnless { it == selectedKey }
+                                    },
                                 )
                             }
                         }
@@ -2302,21 +2311,24 @@ private fun DonutShareChart(
     val currentSelect by rememberUpdatedState(onSelect)
     val selectedSlice = selectedIndex?.let { slices.getOrNull(it) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val diameter = minOf(188.dp, maxWidth)
+        // Include the outer touch margin in the canvas so it also works at the cardinal points.
+        val diameter = minOf(216.dp, maxWidth)
         val density = LocalDensity.current
+        val tolerance = with(density) { 8.dp.toPx() }
         val arcs = remember(slices, diameter, density, selectedIndex) {
             with(density) {
-                donutArcs(slices.map { it.amountMinor }, diameter.roundToPx() / 2f,
-                    stroke = 14.dp.toPx(), gap = 2.dp.toPx(), selectedIndex = selectedIndex, emphasis = 5.dp.toPx())
+                donutArcs(slices.map { it.amountMinor }, diameter.roundToPx() / 2f - tolerance,
+                    stroke = 18.dp.toPx(), gap = 2.dp.toPx(), selectedIndex = selectedIndex, emphasis = 5.dp.toPx())
             }
         }
         val columns = if (maxWidth >= 284.dp * density.fontScale.coerceAtLeast(1f) && slices.size > 1) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-            DonutWithSummary(centerTitle, centerAmount, selectedSlice?.percentText) {
+            val clearRadius = arcs.minOfOrNull { it.outerRadius - it.stroke - tolerance } ?: 0f
+            DonutWithSummary(centerTitle, centerAmount, selectedSlice?.percentText, clearRadius) {
                 Canvas(
-                    Modifier.size(diameter).testTag("占比图").pointerInput(arcs) {
+                    Modifier.size(diameter).testTag("占比图").pointerInput(arcs, tolerance) {
                         detectTapGestures { point ->
-                            arcs.sliceAt(point.x - size.width / 2f, point.y - size.height / 2f)?.let(currentSelect)
+                            arcs.sliceAt(point.x - size.width / 2f, point.y - size.height / 2f, tolerance)?.let(currentSelect)
                         }
                     },
                 ) {
@@ -2367,7 +2379,13 @@ private fun DonutShareChart(
 }
 
 @Composable
-private fun DonutWithSummary(title: String, amount: String, percent: String?, ring: @Composable () -> Unit) {
+private fun DonutWithSummary(
+    title: String,
+    amount: String,
+    percent: String?,
+    clearRadius: Float,
+    ring: @Composable () -> Unit,
+) {
     Layout(
         modifier = Modifier.fillMaxWidth(),
         content = {
@@ -2387,14 +2405,19 @@ private fun DonutWithSummary(title: String, amount: String, percent: String?, ri
     ) { children, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val chart = children[0].measure(loose)
-        val summary = children[1].measure(loose)
         val caption = children[2].measure(loose)
         val gap = 4.dp.roundToPx()
         val width = constraints.maxWidth
-        val contentHeight = summary.height + if (percent != null) gap + caption.height else 0
-        val contentWidth = maxOf(summary.width, if (percent != null) caption.width else 0)
-        // Check the actual text bounds against the hole, including the inward highlight.
-        val hole = chart.width - 2 * ((if (percent != null) 19.dp else 14.dp).roundToPx() + gap)
+        val hole = (2 * (clearRadius - gap)).toInt().coerceAtLeast(0)
+        val extraHeight = if (percent != null) gap + caption.height else 0
+        val captionWidth = if (percent != null) caption.width else 0
+        val minWidth = maxOf(captionWidth, children[1].minIntrinsicWidth(Int.MAX_VALUE))
+        val centerWidth = donutSummaryWidth(hole, minWidth) {
+            children[1].minIntrinsicHeight(it) + extraHeight
+        }
+        val summary = children[1].measure(loose.copy(maxWidth = centerWidth ?: width))
+        val contentHeight = summary.height + extraHeight
+        val contentWidth = maxOf(summary.width, captionWidth)
         val fits = kotlin.math.hypot(contentWidth.toFloat(), contentHeight.toFloat()) <= hole
         val captionFits = kotlin.math.hypot(caption.width.toFloat(), caption.height.toFloat()) <= hole
         val height = when {
