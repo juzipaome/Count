@@ -3110,6 +3110,7 @@ class RecognitionRepository(
             excludeFromStats = finalExcludeStats,
             excludeFromBudget = finalExcludeBudget,
             receiptParts = finalParts,
+            explicitAaEndExpenseIds = emptySet(),
             receiptExpenseId = finalReceiptExpenseId,
             receiptAllocatedMinor = finalReceiptAllocated,
             toAccountId = finalToAccountId,

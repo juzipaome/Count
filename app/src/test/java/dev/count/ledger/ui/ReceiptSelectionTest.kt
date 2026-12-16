@@ -104,6 +104,85 @@ class ReceiptSelectionTest {
         assertEquals(claim.copy(amountMinor = 650), claim.withAllocationInput("6.50", "REIMBURSEMENT", c, null))
     }
 
+    @Test fun explicitAaKeepOpenSurvivesReducingToOneAndRetypingFullAmount() {
+        val split = resolveReceiptSelection(listOf(1, 2), "AA_RECEIPT", options, emptyMap())!!.parts
+        assertTrue(split.first().endSettlement)
+        val manuallySet = split.map { if (it.expenseId == 1L) it.copy(endSettlement = false) else it }
+        val selected = resolveReceiptSelection(listOf(1), "AA_RECEIPT", options,
+            manuallySet.associateBy { it.expenseId })!!.parts
+        val choices = mapOf(1L to false).retainAaEndChoices(selected)
+        var part = selected.single()
+        assertFalse(part.endSettlement)
+        for (input in listOf("", "1", "10", "10.", "10.0", "10.00")) {
+            part = part.withAllocationInput(input, "AA_RECEIPT", a, choices[part.expenseId])
+        }
+        assertEquals(1000L, listOf(part).checkedTotal(1000))
+        assertEquals(a.transaction.version, part.expenseVersion)
+        assertFalse("Retyping the same amount must not end AA after the user switched it off", part.endSettlement)
+    }
+
+    @Test fun savingAndReopeningDraftKeepsExplicitAaChoiceThroughFurtherAmountEdits() {
+        val initial = AutomationDraftPayload(operationKey = "test", transactionType = "AA_RECEIPT",
+            amountMinor = 1800, accountId = 5, occurredAt = 1, utcOffsetMin = 480,
+            receiptParts = listOf(ReceiptPart(1, 1000, 9, false), ReceiptPart(2, 800, 9, true)))
+        fun reopen(payload: AutomationDraftPayload) = requireNotNull(AutomationDraftPayload.fromJsonOrNull(payload.toJson()))
+        val explicit = initial.withExplicitAaEndChoices(setOf(1, 2, 99))
+        val reopened = reopen(explicit)
+        assertEquals(explicit, reopened)
+        assertEquals(mapOf(1L to false, 2L to true), reopened.explicitAaEndChoices)
+        val collapsed = resolveReceiptSelection(listOf(1), "AA_RECEIPT", options,
+            reopened.receiptParts.associateBy { it.expenseId })!!.parts
+        val choices = reopened.explicitAaEndChoices.retainAaEndChoices(collapsed)
+        val savedAgain = reopen(reopened.copy(receiptParts = collapsed).withExplicitAaEndChoices(choices.keys))
+        val restored = savedAgain.receiptParts.single()
+        assertEquals(mapOf(1L to false), savedAgain.explicitAaEndChoices)
+        assertFalse(restored.withAllocationInput("", "AA_RECEIPT", a, savedAgain.explicitAaEndChoices[1])
+            .withAllocationInput("10.00", "AA_RECEIPT", a, savedAgain.explicitAaEndChoices[1]).endSettlement)
+
+        // Old drafts preserved the effective values, but contained no explicit-choice evidence.
+        assertFalse(initial.toJson().contains("explicit_aa_end_expense_ids"))
+        val legacy = reopen(initial)
+        assertEquals(initial.receiptParts, legacy.receiptParts)
+        assertTrue(legacy.explicitAaEndChoices.isEmpty())
+        val inferred = legacy.receiptParts.first()
+        assertTrue(inferred.withAllocationInput("", "AA_RECEIPT", a, legacy.explicitAaEndChoices[1])
+            .withAllocationInput("10.00", "AA_RECEIPT", a, legacy.explicitAaEndChoices[1]).endSettlement)
+
+        val direct = initial.copy(receiptParts = emptyList(), receiptExpenseId = 1, receiptAllocatedMinor = 1000,
+            receiptEndSuggested = true)
+        assertNull(reopen(direct).receiptEndOverride)
+        assertEquals(false, reopen(direct.copy(receiptEndSuggested = false)).receiptEndOverride)
+        assertTrue(reopen(explicit.copy(transactionType = "REFUND")).explicitAaEndChoices.isEmpty())
+        val damagedIds = initial.toJson().dropLast(1) + ",\"explicit_aa_end_expense_ids\":[2,99,\"invalid\"]}"
+        assertEquals(mapOf(2L to true), AutomationDraftPayload.fromJsonOrNull(damagedIds)?.explicitAaEndChoices)
+    }
+
+    @Test fun collapsedSplitStillSuggestsEndWhenNoExplicitChoiceButKeepsManualOnBelowThreshold() {
+        val parts = resolveReceiptSelection(listOf(1, 2), "AA_RECEIPT", options, emptyMap())!!.parts
+        val collapsed = resolveReceiptSelection(listOf(1), "AA_RECEIPT", options,
+            parts.associateBy { it.expenseId })!!.parts
+        val part = collapsed.single()
+        val inferred = emptyMap<Long, Boolean>().retainAaEndChoices(collapsed)
+        val manual = mapOf(1L to true).retainAaEndChoices(collapsed)
+        assertFalse(part.withAllocationInput("7", "AA_RECEIPT", a, inferred[1]).endSettlement)
+        assertTrue(part.withAllocationInput("7", "AA_RECEIPT", a, manual[1]).endSettlement)
+        assertTrue(part.withAllocationInput("7", "AA_RECEIPT", a, null)
+            .withAllocationInput("10", "AA_RECEIPT", a, inferred[1]).endSettlement)
+    }
+
+    @Test fun directChoiceGoesOnlyToItsOwnSplitAndRemovedChoicesDoNotLeakWhenReselected() {
+        val seed = ReceiptPart(1, 1000, 9, false)
+        val parts = resolveReceiptSelection(listOf(1, 2), "AA_RECEIPT", options, emptyMap(), seed)!!.parts
+        val choices = emptyMap<Long, Boolean>().retainAaEndChoices(parts, previousTarget = 1, previousTargetChoice = false)
+        assertEquals(mapOf(1L to false), choices)
+        assertTrue(emptyMap<Long, Boolean>().retainAaEndChoices(parts, previousTarget = 1).isEmpty())
+        val keepB = parts.filter { it.expenseId == 2L }
+        val afterRemove = (choices + (2L to true)).retainAaEndChoices(keepB)
+        assertEquals(mapOf(2L to true), afterRemove)
+        assertEquals(afterRemove, afterRemove.retainAaEndChoices(parts))
+        assertTrue(afterRemove.retainAaEndChoices(emptyList()).isEmpty())
+    }
+
     @Test fun managementRetainsVersionedRowsAndUsesPriorCapacity() {
         val closed = ReceiptPart(3, 500, 7)
         val retained = resolveReceiptSelection(listOf(3), "AA_RECEIPT", options,

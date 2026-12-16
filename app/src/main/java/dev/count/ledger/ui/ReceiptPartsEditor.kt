@@ -55,6 +55,19 @@ internal fun resolveReceiptSelection(
     return ReceiptSelection(parts = rows)
 }
 
+// A part's persisted endSettlement is the effective value, not proof the user chose it.
+internal fun Map<Long, Boolean>.retainAaEndChoices(
+    next: List<ReceiptPart>,
+    previousTarget: Long? = null,
+    previousTargetChoice: Boolean? = null,
+): Map<Long, Boolean> = buildMap {
+    for (part in next) {
+        val id = part.expenseId
+        val choice = if (id == previousTarget) previousTargetChoice else this@retainAaEndChoices[id]
+        if (choice != null) put(id, choice)
+    }
+}
+
 internal fun ReceiptPart.withAllocationInput(
     raw: String,
     type: String,
@@ -85,6 +98,8 @@ internal fun ReceiptPartsEditor(
     onSingle: (Long) -> Unit = {},
     managing: Boolean = false,
     onCommit: (() -> Unit)? = null,
+    aaEndChoices: Map<Long, Boolean> = emptyMap(),
+    onAaEndChoice: (Set<Long>, Boolean) -> Unit = { _, _ -> },
 ) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -144,6 +159,10 @@ internal fun ReceiptPartsEditor(
             onClick = ::pick,
         )
     }
+    fun chooseAaEnd(ids: Set<Long>, end: Boolean) {
+        onAaEndChoice(ids, end)
+        onChange(parts.map { if (it.expenseId in ids) it.copy(endSettlement = end) else it })
+    }
     if (showRows) {
         invalid?.let { Text(it, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(CountUiDefaults.RowPadding)) }
         if (parts.size > 1 && type in setOf("AA_RECEIPT", "REIMBURSEMENT")) {
@@ -156,8 +175,9 @@ internal fun ReceiptPartsEditor(
                         if (share && option.aaParticipants == null) return@map part
                         val amount = if (share) option.suggested(type, prior) else option.remaining(type, prior)
                         if (amount > 0 && amount != part.amountMinor) part.copy(amountMinor = amount,
-                            endSettlement = if (type == "AA_RECEIPT") option.suggestEnd(type, amount, prior)
-                                else part.endSettlement) else part
+                            endSettlement = if (type == "AA_RECEIPT") {
+                                aaEndChoices[part.expenseId] ?: option.suggestEnd(type, amount, prior)
+                            } else part.endSettlement) else part
                     })
                 }
                 if (type == "AA_RECEIPT") TextButton(text = "每笔一人份", enabled = !busy,
@@ -176,9 +196,7 @@ internal fun ReceiptPartsEditor(
                 endActions = {
                     if (openAa.size > 1) TextButton(text = if (all) "全部取消" else "全部结束", enabled = !busy,
                         onClick = {
-                            onChange(parts.map {
-                                if (byId[it.expenseId]?.aaStatus == "OPEN") it.copy(endSettlement = !all) else it
-                            })
+                            chooseAaEnd(openAa.map { it.expenseId }.toSet(), !all)
                         })
                 })
         }
@@ -201,7 +219,7 @@ internal fun ReceiptPartsEditor(
                             modifier = Modifier.padding(start = 8.dp).testTag("结束AA-${part.expenseId}")
                                 .semantics { contentDescription = "结束 AA · ${title(option)}" },
                             onCheckedChange = { checked ->
-                                onChange(parts.map { if (it.expenseId == part.expenseId) it.copy(endSettlement = checked) else it })
+                                chooseAaEnd(setOf(part.expenseId), checked)
                             })
                     } else FormChoiceChevron()
                 },
@@ -267,7 +285,7 @@ internal fun ReceiptPartsEditor(
             runCatching { others.fold(available) { value, other -> Money.subtract(value, other.amountMinor) } }.getOrNull()
         }
         val parsed = runCatching { Money.parse(input) }.getOrNull()
-        val end = endChoice ?: if (type == "AA_RECEIPT" && parsed != part.amountMinor)
+        val end = endChoice ?: aaEndChoices[id] ?: if (type == "AA_RECEIPT" && parsed != part.amountMinor)
             option?.suggestEnd(type, parsed ?: 0L, prior) == true else part.endSettlement
         val maxReimbursement = if (type == "REIMBURSEMENT" && option != null) Money.add(option.availableMinor, prior) else null
         val problem = when {
@@ -316,6 +334,7 @@ internal fun ReceiptPartsEditor(
                     TextButton(text = "确定", modifier = Modifier.weight(1f),
                         enabled = option != null && problem == null && !busy, colors = ButtonDefaults.textButtonColorsPrimary(),
                         onClick = {
+                            if (type == "AA_RECEIPT") endChoice?.let { onAaEndChoice(setOf(id), it) }
                             onChange(parts.map { if (it.expenseId == id) it.copy(amountMinor = requireNotNull(parsed), endSettlement = end) else it })
                             editVisible = false
                         })
