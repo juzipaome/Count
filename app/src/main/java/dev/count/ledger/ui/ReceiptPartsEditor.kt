@@ -6,8 +6,10 @@ import androidx.compose.foundation.verticalScroll
 import dev.count.ledger.core.AaSplit
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -17,6 +19,67 @@ import dev.count.ledger.core.Money
 import dev.count.ledger.data.*
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+// A direct link uses the normal optional amount. A previously split row must keep its
+// version even when it is the only one left, so the repository can reject stale edits.
+internal data class ReceiptSelection(
+    val targetId: Long? = null,
+    val parts: List<ReceiptPart> = emptyList(),
+)
+
+internal fun List<Long>.toggleExpense(id: Long?): List<Long> = when {
+    id == null -> emptyList()
+    id in this -> this - id
+    else -> this + id
+}
+
+internal fun resolveReceiptSelection(
+    selected: List<Long>,
+    type: String,
+    options: Map<Long, ReceiptExpenseOption>,
+    current: Map<Long, ReceiptPart>,
+    seed: ReceiptPart? = null,
+    baseline: Map<Long, Long> = emptyMap(),
+    managing: Boolean = false,
+): ReceiptSelection? {
+    if (selected.distinct().size != selected.size) return null
+    val rows = selected.map { id ->
+        val option = options[id] ?: return null
+        if (!option.isSelectableFor(type) && id !in baseline) return null
+        if (!managing && selected.size == 1 && id !in current) return ReceiptSelection(targetId = id)
+        current[id] ?: seed?.takeIf { it.expenseId == id } ?: run {
+            val prior = baseline[id] ?: 0L
+            val amount = option.suggested(type, prior)
+            ReceiptPart(id, amount, option.transaction.version, option.suggestEnd(type, amount, prior))
+        }
+    }
+    return ReceiptSelection(parts = rows)
+}
+
+// A part's persisted endSettlement is the effective value, not proof the user chose it.
+internal fun Map<Long, Boolean>.retainAaEndChoices(
+    next: List<ReceiptPart>,
+    previousTarget: Long? = null,
+    previousTargetChoice: Boolean? = null,
+): Map<Long, Boolean> = buildMap {
+    for (part in next) {
+        val id = part.expenseId
+        val choice = if (id == previousTarget) previousTargetChoice else this@retainAaEndChoices[id]
+        if (choice != null) put(id, choice)
+    }
+}
+
+internal fun ReceiptPart.withAllocationInput(
+    raw: String,
+    type: String,
+    option: ReceiptExpenseOption?,
+    endOverride: Boolean?,
+): ReceiptPart {
+    val amount = runCatching { Money.parse(raw) }.getOrNull()?.takeIf { it > 0L } ?: 0L
+    val end = endOverride ?: if (type == "AA_RECEIPT" && amount != amountMinor)
+        option?.suggestEnd(type, amount) == true else endSettlement
+    return copy(amountMinor = amount, endSettlement = end)
+}
 
 // Shared by new receipts and management. Picker changes stay local until confirmation.
 @Composable
@@ -30,16 +93,24 @@ internal fun ReceiptPartsEditor(
     baseline: List<ReceiptPart> = emptyList(),
     income: Long = 0L,
     seed: ReceiptPart? = null,
+    targetId: Long? = null,
+    entrySummary: String? = null,
+    loading: Boolean = false,
+    onSingle: (Long) -> Unit = {},
     managing: Boolean = false,
     onCommit: (() -> Unit)? = null,
+    aaEndChoices: Map<Long, Boolean> = emptyMap(),
+    onAaEndChoice: (Set<Long>, Boolean) -> Unit = { _, _ -> },
 ) {
     val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val byId = remember(options) { options.associateBy { it.transaction.id } }
     val original = remember(baseline) { baseline.associate { it.expenseId to it.amountMinor } }
     val current = parts.associateBy { it.expenseId }
     val selectable = remember(options, type, original) {
         options.filter { it.isSelectableFor(type) || it.transaction.id in original }
     }
+    val selectableIds = remember(selectable) { selectable.mapTo(mutableSetOf()) { it.transaction.id } }
     var picking by rememberSaveable { mutableStateOf(false) }
     var selection by rememberSaveable { mutableStateOf(listOf<Long>()) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -58,20 +129,43 @@ internal fun ReceiptPartsEditor(
         parts.any { byId[it.expenseId] == null } -> "消费不可用，请重新选择"
         else -> null
     }
-    fun row(option: ReceiptExpenseOption, amount: Long) =
-        ReceiptPart(option.transaction.id, amount, option.transaction.version,
-            option.suggestEnd(type, amount, original[option.transaction.id] ?: 0L))
     fun title(option: ReceiptExpenseOption) = expensePrimaryTitle(option.transaction.merchant, option.categoryName)
-    val showRows = managing || parts.isNotEmpty()
-    if (showRows) {
-        val summary = listOfNotNull(
-            "实收 ${received?.let(Money::format) ?: "待填写"}",
-            if (income > 0) "已归类 ${Money.format(income)}" else null,
-            "已分配 ${total?.let(Money::format) ?: "超出范围"}",
-            left?.takeIf { it >= 0 }?.let { "剩余 ${Money.format(it)}" },
-        ).joinToString(" · ")
+    val showRows = managing || parts.size > 1
+    fun pick() {
+        focus.clearFocus()
+        keyboard?.hide()
+        selection = parts.map { it.expenseId }.ifEmpty { listOfNotNull(targetId) }
+        query = ""
+        picking = true
+    }
+    val summary = if (showRows) listOfNotNull(
+        "实收 ${received?.let(Money::format) ?: "待填写"}",
+        if (income > 0) "已归类 ${Money.format(income)}" else null,
+        "已分配 ${total?.let(Money::format) ?: "超出范围"}",
+        left?.takeIf { it >= 0 }?.let { "剩余 ${Money.format(it)}" },
+    ).joinToString(" · ") else entrySummary
+    if (managing) {
         BasicComponent(title = "分配到消费（${parts.size} 笔）", summary = summary,
             insideMargin = CountUiDefaults.RowPadding)
+    } else {
+        BasicComponent(
+            title = "关联原消费",
+            summary = summary,
+            modifier = Modifier.testTag("关联原消费"),
+            enabled = !busy,
+            insideMargin = CountUiDefaults.RowPadding,
+            endActions = {
+                if (showRows) Text("已选 ${parts.size} 笔", color = MiuixTheme.colorScheme.primary)
+                FormChoiceChevron()
+            },
+            onClick = ::pick,
+        )
+    }
+    fun chooseAaEnd(ids: Set<Long>, end: Boolean) {
+        onAaEndChoice(ids, end)
+        onChange(parts.map { if (it.expenseId in ids) it.copy(endSettlement = end) else it })
+    }
+    if (showRows) {
         invalid?.let { Text(it, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(CountUiDefaults.RowPadding)) }
         if (parts.size > 1 && type in setOf("AA_RECEIPT", "REIMBURSEMENT")) {
             Row(Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset),
@@ -83,8 +177,9 @@ internal fun ReceiptPartsEditor(
                         if (share && option.aaParticipants == null) return@map part
                         val amount = if (share) option.suggested(type, prior) else option.remaining(type, prior)
                         if (amount > 0 && amount != part.amountMinor) part.copy(amountMinor = amount,
-                            endSettlement = if (type == "AA_RECEIPT") option.suggestEnd(type, amount, prior)
-                                else part.endSettlement) else part
+                            endSettlement = if (type == "AA_RECEIPT") {
+                                aaEndChoices[part.expenseId] ?: option.suggestEnd(type, amount, prior)
+                            } else part.endSettlement) else part
                     })
                 }
                 if (type == "AA_RECEIPT") TextButton(text = "每笔一人份", enabled = !busy,
@@ -103,9 +198,7 @@ internal fun ReceiptPartsEditor(
                 endActions = {
                     if (openAa.size > 1) TextButton(text = if (all) "全部取消" else "全部结束", enabled = !busy,
                         onClick = {
-                            onChange(parts.map {
-                                if (byId[it.expenseId]?.aaStatus == "OPEN") it.copy(endSettlement = !all) else it
-                            })
+                            chooseAaEnd(openAa.map { it.expenseId }.toSet(), !all)
                         })
                 })
         }
@@ -128,7 +221,7 @@ internal fun ReceiptPartsEditor(
                             modifier = Modifier.padding(start = 8.dp).testTag("结束AA-${part.expenseId}")
                                 .semantics { contentDescription = "结束 AA · ${title(option)}" },
                             onCheckedChange = { checked ->
-                                onChange(parts.map { if (it.expenseId == part.expenseId) it.copy(endSettlement = checked) else it })
+                                chooseAaEnd(setOf(part.expenseId), checked)
                             })
                     } else FormChoiceChevron()
                 },
@@ -143,18 +236,12 @@ internal fun ReceiptPartsEditor(
             )
         }
     }
-    BasicComponent(
-        title = if (showRows) "添加或移除消费" else "多笔分配",
-        summary = if (!showRows && type == "AA_RECEIPT") "多选消费，按每笔一人份预填" else null,
-        enabled = !busy && selectable.isNotEmpty(),
+    if (managing) BasicComponent(
+        title = "添加或移除消费",
+        enabled = !busy && (selectable.isNotEmpty() || parts.isNotEmpty()),
         insideMargin = CountUiDefaults.RowPadding,
         endActions = { FormChoiceChevron() },
-        onClick = {
-            focus.clearFocus()
-            selection = (parts.map { it.expenseId } + listOfNotNull(seed?.expenseId)).distinct()
-            query = ""
-            picking = true
-        },
+        onClick = ::pick,
     )
     if (onCommit != null) Box(Modifier.padding(CountUiDefaults.CardPadding)) {
         TextButton(text = "保存全部分配", modifier = Modifier.fillMaxWidth(), enabled = !busy && invalid == null &&
@@ -162,25 +249,35 @@ internal fun ReceiptPartsEditor(
             colors = ButtonDefaults.textButtonColorsPrimary(), onClick = onCommit)
     }
 
-    CountGlassBottomSheet(show = picking, title = "选择消费", onDismissRequest = { picking = false }) {
+    CountGlassBottomSheet(show = picking, title = if (managing) "选择消费" else "关联原消费",
+        onDismissRequest = { picking = false }) {
         Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-            LinkedExpensePickerList(options = selectable, receiptType = type, selectedId = null,
-                selectedIds = selection.toSet(), hidden = false, query = query, onQueryChange = { query = it },
-                onSelect = { id ->
-                    if (id != null) selection = if (id in selection) selection - id else selection + id
-                }, listMaxHeight = 300.dp)
+            Box(Modifier.weight(1f, fill = false)) {
+                LinkedExpensePickerList(options = selectable, receiptType = type, selectedId = selection.firstOrNull(),
+                    selectedIds = selection.toSet(), hidden = false, query = query, onQueryChange = { query = it },
+                    allowNone = !managing, loading = loading,
+                    onSelect = { id -> selection = selection.toggleExpense(id) }, listMaxHeight = 300.dp)
+            }
+            val unavailable = !loading && selection.any { it !in selectableIds }
+            if (unavailable) Row(
+                Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset),
+                horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("有消费已不可用，移除后可继续选择",
+                    modifier = Modifier.weight(1f), color = MiuixTheme.colorScheme.error)
+                TextButton(text = "移除不可用", onClick = { selection = selection.filter { it in selectableIds } })
+            }
             Row(Modifier.padding(horizontal = CountUiDefaults.CardInset),
                 horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                 TextButton(text = "取消", modifier = Modifier.weight(1f), onClick = { picking = false })
                 TextButton(text = "确定（${selection.size}）", modifier = Modifier.weight(1f),
-                    enabled = !busy && (showRows || selection.isNotEmpty()),
+                    enabled = !busy && !loading && !unavailable,
                     colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
-                        val next = selection.map { id ->
-                            current[id] ?: seed?.takeIf { it.expenseId == id } ?: byId[id]?.let {
-                                row(it, it.suggested(type, original[id] ?: 0L))
-                            } ?: return@TextButton
-                        }
-                        onChange(next)
+                        val next = resolveReceiptSelection(selection, type, byId, current, seed, original, managing)
+                            ?: return@TextButton
+                        if (next.targetId != null) onSingle(next.targetId)
+                        else if (targetId != null || parts != next.parts) onChange(next.parts)
                         picking = false
                     })
             }
@@ -197,7 +294,7 @@ internal fun ReceiptPartsEditor(
             runCatching { others.fold(available) { value, other -> Money.subtract(value, other.amountMinor) } }.getOrNull()
         }
         val parsed = runCatching { Money.parse(input) }.getOrNull()
-        val end = endChoice ?: if (type == "AA_RECEIPT" && parsed != part.amountMinor)
+        val end = endChoice ?: aaEndChoices[id] ?: if (type == "AA_RECEIPT" && parsed != part.amountMinor)
             option?.suggestEnd(type, parsed ?: 0L, prior) == true else part.endSettlement
         val maxReimbursement = if (type == "REIMBURSEMENT" && option != null) Money.add(option.availableMinor, prior) else null
         val problem = when {
@@ -246,6 +343,7 @@ internal fun ReceiptPartsEditor(
                     TextButton(text = "确定", modifier = Modifier.weight(1f),
                         enabled = option != null && problem == null && !busy, colors = ButtonDefaults.textButtonColorsPrimary(),
                         onClick = {
+                            if (type == "AA_RECEIPT") endChoice?.let { onAaEndChoice(setOf(id), it) }
                             onChange(parts.map { if (it.expenseId == id) it.copy(amountMinor = requireNotNull(parsed), endSettlement = end) else it })
                             editVisible = false
                         })
