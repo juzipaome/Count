@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import dev.count.ledger.core.AaSplit
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -109,6 +110,7 @@ internal fun ReceiptPartsEditor(
     val selectable = remember(options, type, original) {
         options.filter { it.isSelectableFor(type) || it.transaction.id in original }
     }
+    val selectableIds = remember(selectable) { selectable.mapTo(mutableSetOf()) { it.transaction.id } }
     var picking by rememberSaveable { mutableStateOf(false) }
     var selection by rememberSaveable { mutableStateOf(listOf<Long>()) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -236,7 +238,7 @@ internal fun ReceiptPartsEditor(
     }
     if (managing) BasicComponent(
         title = "添加或移除消费",
-        enabled = !busy && selectable.isNotEmpty(),
+        enabled = !busy && (selectable.isNotEmpty() || parts.isNotEmpty()),
         insideMargin = CountUiDefaults.RowPadding,
         endActions = { FormChoiceChevron() },
         onClick = ::pick,
@@ -256,9 +258,16 @@ internal fun ReceiptPartsEditor(
                     allowNone = !managing, loading = loading,
                     onSelect = { id -> selection = selection.toggleExpense(id) }, listMaxHeight = 300.dp)
             }
-            val unavailable = !loading && selection.any { it !in byId }
-            if (unavailable) Text("有消费已不可用，请先清空选择再重选",
-                modifier = Modifier.padding(horizontal = CountUiDefaults.CardInset), color = MiuixTheme.colorScheme.error)
+            val unavailable = !loading && selection.any { it !in selectableIds }
+            if (unavailable) Row(
+                Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset),
+                horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("有消费已不可用，移除后可继续选择",
+                    modifier = Modifier.weight(1f), color = MiuixTheme.colorScheme.error)
+                TextButton(text = "移除不可用", onClick = { selection = selection.filter { it in selectableIds } })
+            }
             Row(Modifier.padding(horizontal = CountUiDefaults.CardInset),
                 horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                 TextButton(text = "取消", modifier = Modifier.weight(1f), onClick = { picking = false })

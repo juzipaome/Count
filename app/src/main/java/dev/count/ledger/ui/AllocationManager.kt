@@ -60,6 +60,9 @@ internal fun AllocationManagerPage(
     val links = receipt.links.filter { it.linkState == "ACTIVE" && !it.expenseDeleted && !it.receiptDeleted }
     val baseline = links.map { ReceiptPart(it.expenseId, it.amountMinor, it.expenseVersion) }
     var batch by rememberSaveable(transaction.id, transaction.version) { mutableStateOf<List<ReceiptPart>?>(null) }
+    var aaEndChoices by rememberSaveable(transaction.id, transaction.version) {
+        mutableStateOf<Map<Long, Boolean>>(emptyMap())
+    }
     val candidates = receipt.links.filter { it.linkState in setOf("CONFLICT", "SUSPENDED") }
     var sheet by remember(transaction.id) { mutableStateOf(false) }
     var fromId by remember(transaction.id) { mutableStateOf<Long?>(null) }
@@ -104,9 +107,23 @@ internal fun AllocationManagerPage(
                 Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     ReceiptPartsEditor(transaction.type, transaction.settlementMinor,
                         expenseOptions.filterNot { option -> candidates.any { it.expenseId == option.transaction.id } },
-                        pending, busy, { batch = it }, baseline, receipt.receiptIncome?.amountMinor ?: 0L,
-                        managing = true, onCommit = { onBatch(baseline, pending) { batch = null } })
-                    TextButton(text = "取消编辑", enabled = !busy, onClick = { batch = null },
+                        pending, busy, { next ->
+                            aaEndChoices = aaEndChoices.retainAaEndChoices(next)
+                            batch = next
+                        }, baseline, receipt.receiptIncome?.amountMinor ?: 0L,
+                        managing = true,
+                        onCommit = {
+                            onBatch(baseline, pending) {
+                                batch = null
+                                aaEndChoices = emptyMap()
+                            }
+                        },
+                        aaEndChoices = aaEndChoices,
+                        onAaEndChoice = { ids, end -> aaEndChoices = aaEndChoices + ids.associateWith { end } })
+                    TextButton(text = "取消编辑", enabled = !busy, onClick = {
+                        batch = null
+                        aaEndChoices = emptyMap()
+                    },
                         modifier = Modifier.fillMaxWidth().padding(CountUiDefaults.RowPadding))
                 }
             }
@@ -121,7 +138,10 @@ internal fun AllocationManagerPage(
                 DetailRow("剩余可分配", receipt.unallocatedMinor?.let(::amount) ?: "余额未知")
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 BasicComponent(title = "批量分配", insideMargin = CountUiDefaults.RowPadding,
-                    enabled = !busy, endActions = { FormChoiceChevron() }, onClick = { batch = baseline })
+                    enabled = !busy, endActions = { FormChoiceChevron() }, onClick = {
+                        aaEndChoices = emptyMap()
+                        batch = baseline
+                    })
             }
         }
         if (candidates.isNotEmpty()) item {
