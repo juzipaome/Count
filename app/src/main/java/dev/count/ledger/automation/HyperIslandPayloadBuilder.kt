@@ -27,7 +27,12 @@ object HyperIslandPayloadBuilder {
     private const val PRIMARY_TITLE_DARK = "#FFFFFF"
 
     fun buildDraftFocusParamJson(alert: AutomationDraftAlert, isUpdate: Boolean = false): String {
-        val primaryButtonTitle = if (alert.canQuickConfirm) "直接入账" else "去核对入账"
+        val secondaryButtonTitle = if (alert.isSuspectedDuplicate) "是同一笔" else "忽略"
+        val primaryButtonTitle = when {
+            alert.isSuspectedDuplicate -> "去核对"
+            alert.canQuickConfirm -> "直接入账"
+            else -> "去核对入账"
+        }
         val primaryActionKey = if (alert.canQuickConfirm) ACTION_KEY_PRIMARY else ACTION_KEY_REVIEW
         return buildFocusJson(
             ticker = alert.focusTitle(),
@@ -38,6 +43,7 @@ object HyperIslandPayloadBuilder {
             highlightColorHex = alert.islandHighlightColorHex(),
             islandFirstFloat = !isUpdate,
             islandTimeoutSecs = DRAFT_ISLAND_TIMEOUT_SECS,
+            secondaryButtonTitle = secondaryButtonTitle,
             primaryButtonTitle = primaryButtonTitle,
             primaryActionKey = primaryActionKey,
         )
@@ -82,6 +88,7 @@ object HyperIslandPayloadBuilder {
         highlightColorHex: String,
         islandFirstFloat: Boolean,
         islandTimeoutSecs: Int,
+        secondaryButtonTitle: String = "忽略",
         primaryButtonTitle: String?,
         primaryActionKey: String?,
     ): String {
@@ -152,7 +159,7 @@ object HyperIslandPayloadBuilder {
                     arrayProp("textButton") {
                         itemObj {
                             intProp("type", 1)
-                            strProp("actionTitle", "忽略")
+                            strProp("actionTitle", secondaryButtonTitle)
                             strProp("actionBgColor", LATER_BG_LIGHT)
                             strProp("actionBgColorDark", LATER_BG_DARK)
                             strProp("actionTitleColor", LATER_TITLE_LIGHT)

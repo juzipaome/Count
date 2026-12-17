@@ -217,8 +217,11 @@ class MeituanBackfillTest {
                 assertFalse(same(draft.copy(merchant = "不同商户")))
                 assertFalse(same(draft.copy(amountMinor = 1235)))
                 assertFalse(same(draft.copy(pageType = WeChatPaymentParser.PAGE_PAYMENT_SUCCESS)))
-                assertFalse(same(draft, saved.copy(editedFields = setOf(DraftFieldKeys.AMOUNT))))
-                assertFalse(same(draft.copy(tradeId = "new-order")))
+                // C4: User edits to display fields (AMOUNT/ACCOUNT/MERCHANT/NOTE) do NOT break observed-fact matching
+                assertTrue(same(draft, saved.copy(editedFields = setOf(DraftFieldKeys.AMOUNT, DraftFieldKeys.ACCOUNT, DraftFieldKeys.MERCHANT))))
+                // C4: Unique posted ID-less record allows silent binding when the same history detail reveals a tradeId
+                assertTrue(same(draft.copy(tradeId = "new-order")))
+                // Conflicting existing tradeId still strictly rejected
                 assertFalse(same(draft.copy(tradeId = "new-order"), saved.copy(tradeId = "other-order")))
             }
         }
@@ -281,7 +284,8 @@ class MeituanBackfillTest {
         )
         val next = first.copy(tradeId = "202611081111111111", platformTradeIds = listOf("202611081111111111"))
         assertTrue(RecognitionIdentityHelpers.sameHistoryEvidence(draft, next, emptyList(), AutomationPlatform.MEITUAN, posted = false))
-        assertFalse(RecognitionIdentityHelpers.sameHistoryEvidence(draft, next, emptyList(), AutomationPlatform.MEITUAN, posted = true))
+        // C4: Already-posted ID-less task can also silently bind a newly revealed tradeId on exact same history evidence
+        assertTrue(RecognitionIdentityHelpers.sameHistoryEvidence(draft, next, emptyList(), AutomationPlatform.MEITUAN, posted = true))
         assertEquals(null, draft.mergeDuplicateObservation(first).tradeId)
         assertFalse(RecognitionIdentityHelpers.sameHistoryEvidence(
             draft, next.copy(evidenceLines = listOf("不同页面")), emptyList(), AutomationPlatform.MEITUAN, posted = false))

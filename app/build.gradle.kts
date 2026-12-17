@@ -11,12 +11,19 @@ plugins {
 
 val buildInstant = Date()
 val buildTime: String = SimpleDateFormat("yyyy-MM-dd HH:mm").format(buildInstant)
+val buildStamp: String = SimpleDateFormat("MMdd.HHmm").format(buildInstant)
 val sourceRevision: String = runCatching {
     providers.exec {
         workingDir(rootProject.projectDir)
         commandLine("git", "rev-parse", "--short=8", "HEAD")
     }.standardOutput.asText.get().trim().ifEmpty { "unknown" }
 }.getOrDefault("unknown")
+val isWorkingTreeDirty: Boolean = runCatching {
+    providers.exec {
+        workingDir(rootProject.projectDir)
+        commandLine("git", "status", "--porcelain")
+    }.standardOutput.asText.get().trim().isNotEmpty()
+}.getOrDefault(false)
 
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
@@ -47,8 +54,8 @@ android {
         applicationId = "dev.count.ledger"
         minSdk = 30
         targetSdk = 36
-        versionCode = 47
-        versionName = "0.10.7-schema12"
+        versionCode = 48
+        versionName = "0.10.8-schema13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
@@ -73,13 +80,16 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            versionNameSuffix = "-debug.$buildStamp"
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            if (isWorkingTreeDirty) {
+                versionNameSuffix = "-dev.$buildStamp"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

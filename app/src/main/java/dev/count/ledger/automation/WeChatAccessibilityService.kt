@@ -51,6 +51,8 @@ class WeChatAccessibilityService : AccessibilityService() {
     private data class PendingCheckoutHint(
         val amountMinor: Long,
         val expiresAtMs: Long,
+        val recordedAtMs: Long = 0L,
+        val fromPaymentSuccess: Boolean = false,
     )
 
     private data class TreeCaptureResult(
@@ -136,6 +138,9 @@ class WeChatAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var debounceBurstStartedAtMs: Long = 0L
+
+    @Volatile
+    private var pendingTrailingContentChange: Boolean = false
 
     @Volatile
     private var nresSettleStartedAtMs: Long = 0L
@@ -387,9 +392,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                             }
                         }
                         val backfillReason = (result as? IngestResult.CreatedDraft)?.backfillReason
-                        if (backfillReason != null) {
-                            AutomationDebugLog.recordBackfill(backfillReason)
-                        } else if (AutomationDebugLog.isCaptureActive(applicationContext)) {
+                        if (AutomationDebugLog.isCaptureActive(applicationContext)) {
                             val summary = when (result) {
                                 is IngestResult.CreatedDraft -> {
                                     val sign = if (
@@ -398,7 +401,9 @@ class WeChatAccessibilityService : AccessibilityService() {
                                     ) "+" else "-"
                                     val amountPart = result.amountMinor?.let { "${sign}¥${Money.format(it)}" }
                                         ?: result.amountStatus.name
-                                    "已生成草稿 [${result.transactionType}/${result.sceneTag ?: result.pageType}] · ${result.merchant ?: "商户未知"} · $amountPart · 账户:${result.matchedAccountName ?: "待选"}"
+                                    val dupPart = if (result.isSuspectedDuplicate) " · 疑似重复" else ""
+                                    val reasonPart = backfillReason?.let { " · ${it.summaryFor(platform)}" }.orEmpty()
+                                    "已生成草稿 [${result.transactionType}/${result.sceneTag ?: result.pageType}] · ${result.merchant ?: "商户未知"} · $amountPart · 账户:${result.matchedAccountName ?: "待选"}$dupPart$reasonPart"
                                 }
                                 is IngestResult.MergedDuplicate -> when (result.existingState) {
                                     RecognitionRepository.STATE_SAVED -> "已跳过·该笔已入账 (task=${result.taskId.take(8)})"
@@ -427,11 +432,19 @@ class WeChatAccessibilityService : AccessibilityService() {
                                 platform?.let { p ->
                                     if (result.pageType == WeChatPaymentParser.PAGE_PAYMENT_SUCCESS) {
                                         recentLocationCheckoutAt.remove(p)
-                                    }
-                                    pendingCheckoutHints.remove(p)
-                                    if (result.pageType == WeChatPaymentParser.PAGE_PAYMENT_SUCCESS) {
+                                        val nowMs = System.currentTimeMillis()
+                                        if (result.amountMinor != null && result.amountStatus == AmountExtractionStatus.EXACT) {
+                                            pendingCheckoutHints[p] = PendingCheckoutHint(
+                                                amountMinor = result.amountMinor,
+                                                expiresAtMs = nowMs + AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS,
+                                                recordedAtMs = nowMs,
+                                                fromPaymentSuccess = true,
+                                            )
+                                        }
+                                        checkoutSessionArmedUntil[p] = nowMs + AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
                                         capturedInCurrentSession[p] = true
                                     } else {
+                                        pendingCheckoutHints.remove(p)
                                         checkoutSessionArmedUntil[p] = System.currentTimeMillis() +
                                             AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
                                         capturedInCurrentSession.remove(p)
@@ -452,6 +465,14 @@ class WeChatAccessibilityService : AccessibilityService() {
                                     if (isCheckoutArmed(p, currentMs)) {
                                         checkoutSessionArmedUntil[p] = currentMs +
                                             AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
+                                    }
+                                    pendingCheckoutHints[p]?.let { existingHint ->
+                                        if (existingHint.fromPaymentSuccess) {
+                                            pendingCheckoutHints[p] = existingHint.copy(
+                                                expiresAtMs = currentMs + AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS,
+                                                recordedAtMs = currentMs,
+                                            )
+                                        }
                                     }
                                 }
                                 result.updatedAlert?.let { updated ->
@@ -561,8 +582,17 @@ class WeChatAccessibilityService : AccessibilityService() {
                         recentLocationCheckoutAt[platform] = now
                         debounceJob?.cancel()
                         checkoutSessionArmedUntil[platform] = now + AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
-                        capturedInCurrentSession.remove(platform)
-                        pendingCheckoutHints.remove(platform)
+                        val existingHint = pendingCheckoutHints[platform]
+                        // Closing HybridCashierActivity briefly pops back to the underlying OrderConfirmActivity
+                        // before launching WMOrderDetailActivity; keep the just-paid session hint intact across that transit.
+                        val isImmediatePostPaymentTransit = capturedInCurrentSession[platform] == true &&
+                            existingHint != null &&
+                            existingHint.fromPaymentSuccess &&
+                            (now - existingHint.recordedAtMs) <= 15_000L
+                        if (!isImmediatePostPaymentTransit) {
+                            capturedInCurrentSession.remove(platform)
+                            pendingCheckoutHints.remove(platform)
+                        }
                         recordSkippedWindowClass(pkg, eventClass, "已就绪·等待支付结果页")
                         return
                     }
@@ -655,8 +685,10 @@ class WeChatAccessibilityService : AccessibilityService() {
             burstStart > 0L &&
             (now - burstStart) >= MAX_DEBOUNCE_WAIT_MS
         ) {
+            pendingTrailingContentChange = true
             return
         }
+        pendingTrailingContentChange = false
         if (burstStart == 0L || isNavTrigger) {
             debounceBurstStartedAtMs = now
         }
@@ -751,10 +783,17 @@ class WeChatAccessibilityService : AccessibilityService() {
                                     !hasDiscountLoaded &&
                                     nresSettleStartedAtMs > 0L &&
                                     (nowMs - nresSettleStartedAtMs) < NRES_SETTLE_WAIT_MS
+                                val awaitingHistoryDetailTradeId =
+                                    preview.draft.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL &&
+                                        preview.draft.tradeId.isNullOrBlank() &&
+                                        (passNumber == 1 || cap.lines.any {
+                                            it == "加载中" || it.equals("progressBar", ignoreCase = true)
+                                        })
                                 val isComplete = preview.draft.amountStatus == AmountExtractionStatus.EXACT &&
                                     !preview.draft.merchant.isNullOrBlank() &&
                                     !awaitingNResChannel &&
-                                    !awaitingNResDiscountSettle
+                                    !awaitingNResDiscountSettle &&
+                                    !awaitingHistoryDetailTradeId
                                 // Only the initial pass and its immediate, identical retry may cross a second.
                                 val observation = if (platform == AutomationPlatform.MEITUAN && passNumber <= 2 &&
                                     !isNResPage && historyDetailEnabled && currentCoroutineContext().isActive &&
@@ -849,6 +888,10 @@ class WeChatAccessibilityService : AccessibilityService() {
                 val trackedForRetry = lastActivityByPackage[pkg].orEmpty()
                 val allowExtraWebPass = trackedForRetry.contains("AppBrandPlugin", ignoreCase = true) ||
                     trackedForRetry.contains("WebView", ignoreCase = true) ||
+                    trackedForRetry.contains("WebActivity", ignoreCase = true) ||
+                    trackedForRetry.contains("EHContainer", ignoreCase = true) ||
+                    trackedForRetry.contains("BulletContainer", ignoreCase = true) ||
+                    trackedForRetry.contains("NewPageActivity", ignoreCase = true) ||
                     trackedForRetry.contains("NResPage", ignoreCase = true) ||
                     trackedForRetry.contains("XRiver", ignoreCase = true)
                 if (runPass(canRetryFurther = true, forceRetryOnListOrEmpty = isNavTrigger)) {
@@ -863,6 +906,11 @@ class WeChatAccessibilityService : AccessibilityService() {
                             }
                         }
                     }
+                }
+                if (pendingTrailingContentChange && currentPackageName == pkg) {
+                    pendingTrailingContentChange = false
+                    delay(NAV_FAST_PROBE_DELAY_MS)
+                    runPass(canRetryFurther = false, forceRetryOnListOrEmpty = false)
                 }
                 completedNormally = true
                 debounceBurstStartedAtMs = 0L
@@ -997,6 +1045,10 @@ class WeChatAccessibilityService : AccessibilityService() {
         if (lines.any { it.equals("progressBar", ignoreCase = true) }) return true
         if (capture.webViewCount > 0 && capture.maxWebViewChildren == 0) return true
         if ((displayClass?.contains("WebView", ignoreCase = true) == true ||
+                displayClass?.contains("WebActivity", ignoreCase = true) == true ||
+                displayClass?.contains("EHContainer", ignoreCase = true) == true ||
+                displayClass?.contains("BulletContainer", ignoreCase = true) == true ||
+                displayClass?.contains("NewPageActivity", ignoreCase = true) == true ||
                 displayClass?.contains("AppBrandPlugin", ignoreCase = true) == true) &&
             lines.size < 8
         ) {

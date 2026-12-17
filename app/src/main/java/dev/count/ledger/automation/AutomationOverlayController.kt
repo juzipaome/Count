@@ -744,10 +744,15 @@ class AutomationOverlayController(private val appContext: Context) {
 
     private fun refreshPrimaryButton(binding: OverlaySheetBinding) {
         if (binding.isConfirming) return
+        binding.laterBtn.text = if (binding.alert.isSuspectedDuplicate) "是同一笔" else "忽略"
         binding.primaryBtn.apply {
             isEnabled = true
             alpha = 1f
-            text = if (canQuickConfirmNow(binding)) "直接入账" else "去核对入账"
+            text = when {
+                binding.alert.isSuspectedDuplicate -> "去核对"
+                canQuickConfirmNow(binding) -> "直接入账"
+                else -> "去核对入账"
+            }
         }
     }
 
@@ -793,7 +798,11 @@ class AutomationOverlayController(private val appContext: Context) {
         }
         binding.laterBtn.setOnClickListener {
             if (binding.isDismissing || binding.isConfirming) return@setOnClickListener
-            performIgnoreDraft(binding)
+            if (binding.alert.isSuspectedDuplicate) {
+                performResolveSameDraft(binding)
+            } else {
+                performIgnoreDraft(binding)
+            }
         }
         binding.primaryBtn.setOnClickListener {
             if (binding.isDismissing || binding.isConfirming) return@setOnClickListener
@@ -904,6 +913,35 @@ class AutomationOverlayController(private val appContext: Context) {
                     (expectedLedgerId == null || app.currentLedgerInstanceId == expectedLedgerId)
                 ) {
                     runCatching { app.repository.recognition.dismissDraftIfPending(taskId) }
+                }
+            } finally {
+                app.writeGate.exitWrite()
+            }
+        }
+    }
+
+    private fun performResolveSameDraft(binding: OverlaySheetBinding) {
+        val taskId = binding.taskId
+        val expectedDbGen = binding.dbGeneration
+        val expectedLedgerId = binding.ledgerInstanceId
+        dismissAnimatedInternal(binding)
+        AutomationIslandNotifier.cancelForTask(appContext, taskId, expectedLedgerId)
+        val app = appContext as? LedgerApplication ?: return
+        if (app.isRestoreInProgress ||
+            app.databaseGeneration.value != expectedDbGen ||
+            (expectedLedgerId != null && app.currentLedgerInstanceId != expectedLedgerId)
+        ) {
+            return
+        }
+        actionScope.launch {
+            if (!app.writeGate.tryEnterWrite()) {
+                return@launch
+            }
+            try {
+                if (app.databaseGeneration.value == expectedDbGen &&
+                    (expectedLedgerId == null || app.currentLedgerInstanceId == expectedLedgerId)
+                ) {
+                    runCatching { app.repository.recognition.resolveSuspectedDuplicateAsSame(taskId) }
                 }
             } finally {
                 app.writeGate.exitWrite()

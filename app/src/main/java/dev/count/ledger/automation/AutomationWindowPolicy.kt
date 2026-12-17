@@ -193,12 +193,20 @@ object AutomationWindowPolicy {
         "com.jingdong.app.mall.pay.PaySuccessActivity",
         "com.jd.lib.cashier.CashierPaySuccessActivity",
         "com.jd.lib.bill.BillDetailActivity",
+        "com.jingdong.app.mall.WebActivity",
+    )
+    private val jdDirectPrefixes = listOf(
+        "com.jd.lib.bill.",
+        "com.jingdong.common.web.",
+        "com.jd.jrapp.",
+    )
+    private val jdDirectSimpleHints = listOf(
+        "BillDetail", "TradeDetail", "PayDetail", "WalletDetail",
     )
     private val jdArmedContainerPrefixes = listOf(
         "com.jd.lib.cashier.",
         "com.jingdong.common.cashier.",
         "com.jingdong.app.mall.pay.",
-        "com.jd.lib.bill.",
         "com.alipay.android.msp.",
     )
     private val jdArmSimpleHints = listOf(
@@ -212,6 +220,7 @@ object AutomationWindowPolicy {
     private val jdBlockedSimpleHints = listOf(
         "MainFrame", "HomeActivity", "Splash", "Welcome", "Search", "Cart",
         "GoodsDetail", "ProductDetail", "OrderList", "Live", "Video", "Setting",
+        "MessageCenter", "Chat", "ImActivity",
     )
     private val jdArmedContainerHints = listOf(
         "Cashier", "WebActivity", "CommonWebActivity", "WebView", "Hybrid", "Manto", "ContainerActivity", "OrderDetail", "IndexActivity",
@@ -233,6 +242,9 @@ object AutomationWindowPolicy {
     )
     private val commerceEarlyAbortMarkers = setOf(
         "全部订单", "我的订单", "购物车", "加入购物车", "选规格", "发弹幕", "说点什么...",
+    )
+    private val jdEarlyAbortMarkers = commerceEarlyAbortMarkers + setOf(
+        "收支统计", "收支明细", "月度账单", "账单筛选", "账单统计",
     )
     private val pinduoduoEarlyAbortMarkers = setOf(
         "发起拼单", "单独购买", "一键拼单", "加入收藏", "商品评价",
@@ -417,6 +429,14 @@ object AutomationWindowPolicy {
         if (jdBlockedSimpleHints.any { simple.contains(it, ignoreCase = true) }) {
             return ActivityAccessDecision.BLOCK
         }
+        if (jdDirectPrefixes.any { name.startsWith(it) }) {
+            return ActivityAccessDecision.ALLOW_DIRECT
+        }
+        if ((name.startsWith("com.jingdong.") || name.startsWith("com.jd.")) &&
+            jdDirectSimpleHints.any { simple.contains(it, ignoreCase = true) }
+        ) {
+            return ActivityAccessDecision.ALLOW_DIRECT
+        }
         if (jdArmSimpleHints.any { simple.contains(it, ignoreCase = true) }) {
             return ActivityAccessDecision.ARM_CHECKOUT_ONLY
         }
@@ -460,7 +480,10 @@ object AutomationWindowPolicy {
         if (evaluate(platform, name) != ActivityAccessDecision.ALLOW_DIRECT) return false
         return name in douyinDirectExact ||
             name in pinduoduoDirectExact ||
+            name in jdDirectExact ||
             name.startsWith("com.xunmeng.pinduoduo.wallet.") ||
+            name.startsWith("com.jingdong.common.web.") ||
+            name.startsWith("com.jd.lib.bill.") ||
             name.contains("BillDetail", ignoreCase = true) ||
             name.contains("TradeDetail", ignoreCase = true) ||
             name.contains("PayDetail", ignoreCase = true) ||
@@ -477,8 +500,8 @@ object AutomationWindowPolicy {
         AutomationPlatform.MEITUAN -> meituanEarlyAbortMarkers
         AutomationPlatform.TAOBAO,
         AutomationPlatform.DOUYIN,
-        AutomationPlatform.JD,
         -> commerceEarlyAbortMarkers
+        AutomationPlatform.JD -> jdEarlyAbortMarkers
         AutomationPlatform.PINDUODUO -> pinduoduoEarlyAbortMarkers
     }
 

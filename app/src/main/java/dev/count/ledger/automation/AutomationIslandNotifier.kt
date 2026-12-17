@@ -39,6 +39,7 @@ object AutomationIslandNotifier {
     private const val REQUEST_CODE_PRIMARY = 3
     private const val REQUEST_CODE_OPEN_TRANSACTION = 4
     private const val REQUEST_CODE_REVIEW = 5
+    private const val REQUEST_CODE_RESOLVE_SAME = 6
     private const val EXTRA_REQUEST_PROMOTED_ONGOING_KEY = "android.requestPromotedOngoing"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -112,12 +113,21 @@ object AutomationIslandNotifier {
             createOpenDraftIntent(appContext, alert.taskId, effectiveLedgerId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val laterIntent = PendingIntent.getBroadcast(
-            appContext,
-            requestCodeFor(effectiveLedgerId, alert.taskId, REQUEST_CODE_LATER),
-            createLaterIntent(appContext, alert.taskId, effectiveLedgerId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val laterIntent = if (alert.isSuspectedDuplicate) {
+            PendingIntent.getBroadcast(
+                appContext,
+                requestCodeFor(effectiveLedgerId, alert.taskId, REQUEST_CODE_RESOLVE_SAME),
+                createResolveSameIntent(appContext, alert.taskId, effectiveLedgerId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            PendingIntent.getBroadcast(
+                appContext,
+                requestCodeFor(effectiveLedgerId, alert.taskId, REQUEST_CODE_LATER),
+                createLaterIntent(appContext, alert.taskId, effectiveLedgerId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
         val primaryActionKey = if (alert.canQuickConfirm) {
             HyperIslandPayloadBuilder.ACTION_KEY_PRIMARY
         } else {
@@ -143,8 +153,13 @@ object AutomationIslandNotifier {
             appContext,
             android.R.drawable.screen_background_light_transparent,
         )
-        val laterAction = Notification.Action.Builder(transparentIcon, "忽略", laterIntent).build()
-        val primaryTitle = if (alert.canQuickConfirm) "直接入账" else "去核对入账"
+        val laterTitle = if (alert.isSuspectedDuplicate) "是同一笔" else "忽略"
+        val laterAction = Notification.Action.Builder(transparentIcon, laterTitle, laterIntent).build()
+        val primaryTitle = when {
+            alert.isSuspectedDuplicate -> "去核对"
+            alert.canQuickConfirm -> "直接入账"
+            else -> "去核对入账"
+        }
         val primaryAction = Notification.Action.Builder(transparentIcon, primaryTitle, primaryIntent).build()
 
         val accentColor = ContextCompat.getColor(appContext, R.color.notification_accent)
@@ -394,6 +409,19 @@ object AutomationIslandNotifier {
         Intent(context, AutomationAlertActionReceiver::class.java).apply {
             action = AutomationAlertActionReceiver.ACTION_LATER
             data = buildActionUri("later", ledgerInstanceId, taskId)
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            putExtra(AutomationAlertActionReceiver.EXTRA_TASK_ID, taskId)
+            putExtra(AutomationAlertActionReceiver.EXTRA_LEDGER_INSTANCE_ID, ledgerInstanceId)
+        }
+
+    internal fun createResolveSameIntent(
+        context: Context,
+        taskId: String,
+        ledgerInstanceId: String,
+    ): Intent =
+        Intent(context, AutomationAlertActionReceiver::class.java).apply {
+            action = AutomationAlertActionReceiver.ACTION_RESOLVE_SAME
+            data = buildActionUri("resolve_same", ledgerInstanceId, taskId)
             addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             putExtra(AutomationAlertActionReceiver.EXTRA_TASK_ID, taskId)
             putExtra(AutomationAlertActionReceiver.EXTRA_LEDGER_INSTANCE_ID, ledgerInstanceId)

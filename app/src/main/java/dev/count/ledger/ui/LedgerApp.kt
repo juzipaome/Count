@@ -1494,6 +1494,16 @@ private fun LedgerContent(
                                     )
                                 }
                             },
+                            onResolveSameDraft = { task ->
+                                model.resolveSuspectedDuplicateDraft(task.id) {
+                                    AutomationAlertDispatcher.dismissForTask(
+                                        context.applicationContext,
+                                        task.id,
+                                        activeLedgerId,
+                                    )
+                                    showMessage("已绑定单号并归并为同一笔")
+                                }
+                            },
                             selectionMode = draftSelection.active,
                             selectedIds = draftSelection.selectedKeys,
                             onToggleSelection = { draftSelection.toggle(it) },
@@ -1607,6 +1617,18 @@ private fun LedgerContent(
                                 },
                                 automationDraft = currentTask,
                                 registerDraftReader = { draftReader.value = it },
+                                onResolveSameDraft = {
+                                    model.resolveSuspectedDuplicateDraft(currentTask.id) {
+                                        finishedAction = true
+                                        AutomationAlertDispatcher.dismissForTask(
+                                            context.applicationContext,
+                                            currentTask.id,
+                                            activeLedgerId,
+                                        )
+                                        popBack()
+                                        showMessage("已绑定单号并归并为同一笔")
+                                    }
+                                },
                             )
                         }
                     }

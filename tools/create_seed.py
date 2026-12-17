@@ -37,7 +37,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    for version in range(1, 13):
+    for version in range(1, 14):
         sql = (ASSETS / 'p1.sql').read_text(encoding='utf-8')
         if version >= 2:
             sql += '\n' + (ASSETS / '1_2.sql').read_text(encoding='utf-8')
@@ -61,6 +61,8 @@ def main():
             sql += '\n' + (ASSETS / '10_11.sql').read_text(encoding='utf-8')
         if version >= 12:
             sql += '\n' + (ASSETS / '11_12.sql').read_text(encoding='utf-8')
+        if version >= 13:
+            sql += '\n' + (ASSETS / '12_13.sql').read_text(encoding='utf-8')
         if version >= 2:
             sql += f'\nPRAGMA user_version={version};'
         with closing(sqlite3.connect(':memory:')) as connection:
@@ -87,7 +89,7 @@ def main():
                         assert normalize(actual) == normalize(expected_view), view['viewName']
                 print(f'Schema {version} SQL/seed/Room match; keys, indexes, views, guards and empty data verified.')
             else:
-                if target.exists() and version < 12:
+                if target.exists() and version < 13:
                     print(f'Preserved historical {target}')
                 else:
                     if target.exists():

@@ -144,6 +144,7 @@ internal fun ExpenseEditor(
     onManageConversion: () -> Unit = {},
     automationDraft: RecognitionTask? = null,
     registerDraftReader: (() -> AutomationDraftPayload) -> Unit = {},
+    onResolveSameDraft: (() -> Unit)? = null,
     initialDate: LocalDate? = null,
     onManageAllocations: ((Long) -> Unit)? = null,
 ) {
@@ -958,8 +959,10 @@ internal fun ExpenseEditor(
                 AmountExtractionStatus.MISSING -> "未识别到金额，请补充"
                 else -> null
             }
+            val advisoryText = initialDraftPayload?.advisoryNotice?.takeIf { it.isNotBlank() }
+            val displayBannerTitle = note.trim().ifBlank { merchant.ifBlank { draftBannerTitle.substringBefore("草稿") } }
             val details = listOfNotNull(
-                draftBannerTitle, merchant.takeIf { it.isNotBlank() }, bannerSummary, draftDetailText.takeIf { it.isNotBlank() },
+                draftBannerTitle, displayBannerTitle.takeIf { it.isNotBlank() }, bannerSummary, draftDetailText.takeIf { it.isNotBlank() },
             ).joinToString("\n")
             Card(modifier = Modifier.fillMaxWidth().testTag("自动草稿识别提示"), insideMargin = PaddingValues(0.dp)) {
                 BasicComponent(
@@ -969,14 +972,24 @@ internal fun ExpenseEditor(
                     },
                 ) {
                     Text(
-                        merchant.ifBlank { draftBannerTitle.substringBefore("草稿") },
+                        if (advisoryText != null) "疑似重复 · 待核对" else displayBannerTitle,
                         style = MiuixTheme.textStyles.main, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        amountWarning ?: "$platformShort · 未入账" +
-                            if (initialDraftPayload?.advisoryNotice.isNullOrBlank()) "" else " · 请查看识别提示",
+                        amountWarning ?: advisoryText ?: ("$platformShort · 未入账"),
                         style = MiuixTheme.textStyles.body2,
                         color = if (amountWarning != null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                if (advisoryText != null && onResolveSameDraft != null) {
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "是同一笔（绑定单号并跳过）",
+                        summary = "若下方保存按钮为另一笔独立交易可正常保存；确认是同一笔点击此处即可静默归并",
+                        modifier = Modifier.testTag("确认是同一笔"),
+                        enabled = !busy,
+                        onClick = onResolveSameDraft,
                     )
                 }
             }
@@ -1238,7 +1251,7 @@ internal fun ExpenseEditor(
                     if (type == "EXPENSE") {
                         FormText(discount, { discount = it }, "优惠金额（可选）", KeyboardType.Decimal)
                     }
-                    if (supportsBillLocation && (isAutomationDraft || !original?.merchant.isNullOrBlank())) {
+                    if (supportsBillLocation && !original?.merchant.isNullOrBlank()) {
                         SmallTitle("商户与地点")
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
@@ -1250,7 +1263,7 @@ internal fun ExpenseEditor(
                     } else if (supportsBillLocation) {
                         BillLocationField(visiblePlace, busy, model) { userPlace = it }
                     }
-                    if (type == "EXPENSE" && (isAutomationDraft || editing?.items?.isNotEmpty() == true)) {
+                    if (type == "EXPENSE" && !isAutomationDraft && editing?.items?.isNotEmpty() == true) {
                         SmallTitle("商品")
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             productNames.forEachIndexed { index, name ->

@@ -530,6 +530,31 @@ object WeChatAccountMatcher {
         }
     }
 
+    // Positive channel corroboration for unique same-amount backfill: matches either an exact wallet/credit channel
+    // or the same bank + compatible debit/credit polarity with non-conflicting tail4 (e.g. "工商银行储蓄卡(****)" vs "工商银行储蓄卡(1234)").
+    internal fun sameKnownChannelOrBank(
+        hintA: String?,
+        hintB: String?,
+        tail4B: String? = null,
+        platform: AutomationPlatform,
+    ): Boolean {
+        if (sameKnownChannel(hintA, hintB, platform)) return true
+        val a = parseChannelSignature(hintA, null, platform)
+        val b = parseChannelSignature(hintB, tail4B, platform)
+        if (a.sourceKind != ChannelSourceKind.BANK_CARD || b.sourceKind != ChannelSourceKind.BANK_CARD) {
+            return false
+        }
+        if (a.bankId == null || b.bankId == null || a.bankId != b.bankId) return false
+        if (a.polarity != CardPolarity.UNKNOWN &&
+            b.polarity != CardPolarity.UNKNOWN &&
+            a.polarity != b.polarity
+        ) {
+            return false
+        }
+        if (a.tail4 != null && b.tail4 != null && a.tail4 != b.tail4) return false
+        return true
+    }
+
     internal fun channelsConflict(
         hintA: String?,
         tail4A: String?,

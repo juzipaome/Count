@@ -3,6 +3,7 @@ package dev.count.ledger.data
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
@@ -134,6 +135,121 @@ interface RecognitionDao {
     @Insert
     suspend fun insertIdentity(identity: RecognitionIdentity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCandidateIndex(entry: RecognitionCandidateIndex)
+
+    @Query("DELETE FROM recognition_candidate_index WHERE task_id = :taskId")
+    suspend fun deleteCandidateIndexForTask(taskId: String)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAliasIndex(entry: RecognitionAliasIndex)
+
+    @Query("DELETE FROM recognition_alias_index WHERE task_id = :taskId")
+    suspend fun deleteAliasesForTask(taskId: String)
+
+    @Query("SELECT * FROM recognition_alias_index WHERE task_id = :taskId")
+    suspend fun aliasesForTask(taskId: String): List<RecognitionAliasIndex>
+
+    @Query("DELETE FROM recognition_task WHERE id = :taskId")
+    suspend fun deleteTaskById(taskId: String)
+
+    @Query("""SELECT DISTINCT rt.* FROM recognition_alias_index rai
+        JOIN recognition_task rt ON rt.id = rai.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rai.namespace = :namespace
+          AND rai.alias_kind IN (:kinds)
+          AND rai.alias_value IN (:values)
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun findLiveTasksByAliases(
+        namespace: String,
+        kinds: List<String>,
+        values: List<String>,
+    ): List<RecognitionTask>
+
+    @Query("""SELECT rt.* FROM recognition_candidate_index rci
+        JOIN recognition_task rt ON rt.id = rci.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rci.namespace = :namespace
+          AND rci.synthetic_key = :syntheticKey
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun findLiveTasksBySyntheticKey(
+        namespace: String,
+        syntheticKey: String,
+    ): List<RecognitionTask>
+
+    @Query("""SELECT rt.* FROM recognition_candidate_index rci
+        JOIN recognition_task rt ON rt.id = rci.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rci.namespace = :namespace
+          AND rci.tx_type = :txType
+          AND rci.observed_amount_minor = :amountMinor
+          AND rci.observed_time_ms BETWEEN :fromTimeMs AND :toTimeMs
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun findLiveTasksByTimeAndAmount(
+        namespace: String,
+        txType: String,
+        amountMinor: Long,
+        fromTimeMs: Long,
+        toTimeMs: Long,
+    ): List<RecognitionTask>
+
+    @Query("""SELECT rt.* FROM recognition_candidate_index rci
+        JOIN recognition_task rt ON rt.id = rci.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rci.namespace = :namespace
+          AND rci.tx_type = :txType
+          AND (rci.observed_amount_minor = :amountMinor OR rci.observed_original_minor = :amountMinor)
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun findLiveTasksByAmountOrOriginal(
+        namespace: String,
+        txType: String,
+        amountMinor: Long,
+    ): List<RecognitionTask>
+
+    @Query("""SELECT rt.* FROM recognition_candidate_index rci
+        JOIN recognition_task rt ON rt.id = rci.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rci.namespace = :namespace
+          AND rci.tx_type = :txType
+          AND rci.observed_original_minor = :originalAmountMinor
+          AND rt.state = 'NEEDS_REVIEW'
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun findPendingTasksByOriginalAmount(
+        namespace: String,
+        txType: String,
+        originalAmountMinor: Long,
+    ): List<RecognitionTask>
+
+    @Query("""SELECT rt.* FROM recognition_candidate_index rci
+        JOIN recognition_task rt ON rt.id = rci.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rci.tx_type = :txType
+          AND rci.observed_amount_minor = :amountMinor
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rt.capture_at DESC, rt.created_at DESC""")
+    suspend fun findLiveTasksAcrossPlatformsByAmount(
+        txType: String,
+        amountMinor: Long,
+    ): List<RecognitionTask>
+
+    @Query("""SELECT rt.* FROM recognition_candidate_index rci
+        JOIN recognition_task rt ON rt.id = rci.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rci.namespace = :namespace
+          AND rci.tx_type = :txType
+          AND (rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0))
+        ORDER BY rci.capture_at DESC
+        LIMIT :limit""")
+    suspend fun findRecentLiveCandidatesForNamespace(
+        namespace: String,
+        txType: String,
+        limit: Int = 32,
+    ): List<RecognitionTask>
+
     @Query("""UPDATE recognition_task
         SET parsed_json = :parsedJson, extracted_text = :extractedText,
             updated_at = :updatedAt, version = :nextVersion
@@ -245,7 +361,22 @@ interface RecognitionDao {
         FROM recognition_identity ri
         JOIN recognition_task rt ON rt.id = ri.task_id
         LEFT JOIN business_transaction bt ON bt.id = COALESCE(ri.transaction_id, rt.saved_transaction_id)
-        WHERE ri.identity_kind IN ('TRADE_ID', 'MERCHANT_ORDER_NO', 'REFUND_TRADE_ID', 'REFUND_FALLBACK_ALIAS')""")
+        WHERE ri.identity_kind IN ('TRADE_ID', 'MERCHANT_ORDER_NO', 'REFUND_TRADE_ID', 'REFUND_FALLBACK_ALIAS')
+        UNION ALL
+        SELECT rai.namespace, rai.alias_kind AS identity_kind, rai.alias_value AS identity_value,
+        rt.state AS task_state,
+        rt.saved_transaction_id AS transaction_id,
+        bt.is_deleted AS transaction_deleted,
+        rt.parsed_json AS task_parsed_json,
+        bt.settlement_minor AS tx_settlement_minor,
+        typeof(bt.settlement_minor) AS tx_settlement_type,
+        bt.occurred_at AS tx_occurred_at,
+        rt.extracted_text AS task_extracted_text,
+        rt.source_package AS task_source_package
+        FROM recognition_alias_index rai
+        JOIN recognition_task rt ON rt.id = rai.task_id
+        LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+        WHERE rai.alias_kind IN ('MERCHANT_ORDER_NO', 'REFUND_FALLBACK_ALIAS')""")
     suspend fun allTradeIdentities(): List<TradeIdentityState>
 
     @Query("""SELECT rt.id AS task_id, rt.source_package, rt.state AS task_state, rt.parsed_json,

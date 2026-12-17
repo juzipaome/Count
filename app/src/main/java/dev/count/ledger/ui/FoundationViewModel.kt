@@ -897,6 +897,9 @@ class FoundationViewModel(
     fun dismissAutomationDraft(taskId: String, version: Long, done: () -> Unit = {}) = action(done) {
         repository.recognition.dismissDraft(taskId, version)
     }
+    fun resolveSuspectedDuplicateDraft(taskId: String, done: () -> Unit = {}) = action(done) {
+        repository.recognition.resolveSuspectedDuplicateAsSame(taskId)
+    }
     fun dismissAutomationDraftBatch(items: List<Pair<String, Long>>, done: () -> Unit = {}) = action(done) {
         repository.recognition.dismissDraftBatch(items)
     }

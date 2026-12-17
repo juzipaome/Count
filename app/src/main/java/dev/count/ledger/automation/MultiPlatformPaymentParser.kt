@@ -102,7 +102,7 @@ object MultiPlatformPaymentParser {
     )
 
     private val meituanPaidStatusMarkers = listOf(
-        "已完成", "商家已接单", "备餐中", "骑手已接单", "配送中", "已送达",
+        "已完成", "商家已接单", "商家正在备餐", "餐品制作中", "备餐中", "骑手已接单", "配送中", "已送达",
         "待使用", "已使用", "已支付", "支付成功", "付款成功", "已取餐", "待自取",
         "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成", "等待骑手接单",
         "骑手正在赶往", "等待配送", "预计送达",
@@ -126,8 +126,9 @@ object MultiPlatformPaymentParser {
 
     private val inProgressLiveOrderMarkers = listOf(
         "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成", "商家已接单",
-        "备餐中", "等待骑手接单", "等待配送", "预计送达",
+        "商家正在备餐", "餐品制作中", "备餐中", "等待骑手接单", "等待配送", "预计送达",
         "买家已付款", "等待卖家发货", "待发货", "已支付",
+        "正在出库", "等待出库", "等待收货",
     )
     private val settledOldOrderMarkers = listOf(
         "已完成", "已送达", "已使用", "已签收", "确认收货", "交易成功",
@@ -207,7 +208,12 @@ object MultiPlatformPaymentParser {
         "收款商户", "商户名称", "店铺名称", "商家名称", "收款商家", "付款商家", "交易对方", "店铺", "商户", "商家", "收款方",
     )
     private val noteLabels = listOf("付款备注", "转账说明", "收款备注", "商品说明", "备注")
-    private val itemOrderLabels = listOf("商品订单", "商品名称", "购买商品", "订单商品", "商品详情", "商品信息")
+    private val itemOrderLabels = listOf("商品订单", "商品名称", "购买商品", "订单商品", "商品详情", "商品信息", "订单详情", "服务详情", "商品费用")
+    private val itemCountSummaryNoiseRegex = Regex("""^(?:共\s*\d+\s*(?:笔订单|件商品|件|项|种|份)|[xX×*]\s*\d+|\d+\s*件|[xX×*¥￥])$""")
+    private val itemBareNumberNoiseRegex = Regex("""^[+-]?\d+(?:\.\d{1,2})?$""")
+    private val itemSpecPortionNoiseRegex = Regex(
+        """^\d+(?:\.\d+)?\s*(?:个|人份|份|杯|碗|串|盒|袋|瓶|罐|克|千克|毫升|升|斤|两|片|根|块|条|只|支|包|组|套|g|kg|ml|l|L)(?:$|[,，、\s/＋+（(].*)""",
+    )
 
     private val promoAnchorNoiseMarkers = listOf("领券", "领取", "下单返", "返现", "抽奖", "满减")
 
@@ -235,6 +241,7 @@ object MultiPlatformPaymentParser {
         "交易完成", "支付完成", "扣款成功",
         "美团", "美团外卖", "美团支付", "淘宝", "淘宝网", "天猫", "抖音", "抖音支付", "抖音商城",
         "拼多多", "多多支付", "拼多多支付", "拼多多平台商户", "拼多多商城",
+        "京东", "京东商城",
         "完成", "返回", "关闭", "确定", "取消", "返回商家", "返回商户", "返回首页", "回首页", "回到首页",
         "查看订单", "查看订单详情", "继续购物", "再来一单", "返回直播间", "找人代付", "去评价", "邀请好友拼单", "去分享", "去拼单",
         "查看物流", "修改地址", "联系商家", "联系客服", "分享给好友", "邀请好友",
@@ -910,8 +917,13 @@ object MultiPlatformPaymentParser {
             joined.contains("交易金额")
         val isPaymentVoucher = lines.any { it.contains("支付凭据") || it.contains("支付凭证") }
         val isVoucherSettled = isPaymentVoucher && (hasWalletBillMetadata || hasWalletBillAttrs)
+        val hasWalletExclusiveSignals = hasPositiveHeader || hasNegativeHeader ||
+            joined.contains("交易单号") || joined.contains("支付流水号") ||
+            joined.contains("支付机构流水号") || joined.contains("商户单号") ||
+            joined.contains("商户订单号") || joined.contains("当前状态") || joined.contains("交易状态")
+        val hasTopOrderDetailTitle = lines.take(3).any(::isOrderDetailTitleLine) && !hasWalletExclusiveSignals
         val hasWalletBillStructure = (hasWalletBillTitle && (hasWalletBillMetadata || hasWalletBillAttrs || hasPositiveHeader || hasNegativeHeader)) ||
-            (hasWalletBillMetadata && hasWalletBillAttrs && (hasPositiveHeader || hasNegativeHeader) && !lines.any(::isOrderDetailTitleLine))
+            (hasWalletBillMetadata && hasWalletBillAttrs && (hasPositiveHeader || hasNegativeHeader) && !hasTopOrderDetailTitle)
         if (hasWalletBillStructure) {
             if (!allowHistoryDetail) {
                 return WeChatParseOutcome.Ignored("history_detail_disabled")
@@ -1476,17 +1488,65 @@ object MultiPlatformPaymentParser {
             }
             return cleaned
         }
+        fun isItemSectionBoundary(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return false
+            if (trimmed in addressSectionHeaders || trimmed in addressSectionEndMarkers) return true
+            if (orderTotalLabels.any { trimmed == it || trimmed.startsWith("$it:") || trimmed.startsWith("$it：") || trimmed.startsWith("$it ") }) return true
+            if (isMetadataLine(trimmed)) return true
+            if (trimmed in setOf(
+                    "账单服务", "对此订单有疑问", "对该账单发起投诉", "对账单有疑问联系客服",
+                    "申请电子回单", "申请电子凭证", "在此商户的交易", "往来记录",
+                    "联系商家", "致电商家", "联系骑手", "申请售后", "再来一单", "查看物流",
+                    "剩余商品", "打包费", "用户配送费", "配送费", "餐盒费", "准时宝", "放心吃",
+                ) ||
+                trimmed.startsWith("已享") ||
+                trimmed.startsWith("本单成长值")
+            ) return true
+            return false
+        }
+        fun isSkippableItemNoise(raw: String): Boolean {
+            val cleaned = WeChatPaymentParser.maskSensitiveCards(raw).trim()
+            if (cleaned.isEmpty()) return true
+            if (cleaned == merchant || cleaned in setOf(
+                    "收藏", "展开", "收起", "进商家粉丝群", "进店逛逛", "去评价",
+                    "免配送费", "白金会员免费", "商家赠送",
+                )
+            ) return true
+            if (itemCountSummaryNoiseRegex.matches(cleaned)) return true
+            if (itemBareNumberNoiseRegex.matches(cleaned)) return true
+            if (itemSpecPortionNoiseRegex.matches(cleaned)) return true
+            if (orderDetailStatusNoiseRegex.matches(cleaned)) return true
+            if (WeChatPaymentParser.isDiscountLine(cleaned) || commerceExtraDiscountKeywords.any { cleaned.contains(it) }) return true
+            if (WeChatPaymentParser.amountLineNoiseRegex.matches(cleaned) ||
+                WeChatPaymentParser.currencyAmountRegex.matches(cleaned) ||
+                WeChatPaymentParser.yuanAmountRegex.matches(cleaned) ||
+                isBareActualPaidLine(cleaned)
+            ) return true
+            return false
+        }
         for (label in itemOrderLabels) {
             for (i in lines.indices) {
                 val line = lines[i]
+                // Skip "订单详情" when it is the very top page title of an order detail page rather than an item block header.
+                if (label == "订单详情" && i == 0 && lines.any { it == "商品费用" || it == "订单信息" }) continue
                 if (line == label || line.startsWith("$label:") || line.startsWith("$label：")) {
                     val inline = line.removePrefix(label).trimStart(':', '：', ' ')
-                    val inlineItem = sanitizeItem(inline)
+                    val inlineItem = sanitizeItem(inline)?.takeUnless(::isSkippableItemNoise)
                     if (inlineItem != null) {
                         results.add(inlineItem)
                     } else {
-                        val next = lines.getOrNull(i + 1)?.trim().orEmpty()
-                        sanitizeItem(next)?.let { results.add(it) }
+                        val scanEnd = minOf(i + 35, lines.size)
+                        for (j in (i + 1) until scanEnd) {
+                            val candidate = lines[j].trim()
+                            if (candidate.isEmpty()) continue
+                            if (candidate in itemOrderLabels) break
+                            if (isItemSectionBoundary(candidate)) break
+                            if (isSkippableItemNoise(candidate)) continue
+                            sanitizeItem(candidate)?.let { item ->
+                                if (results.size < 8) results.add(item)
+                            }
+                        }
                     }
                 }
             }

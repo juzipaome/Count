@@ -650,14 +650,18 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val affectedExpenses = dao.affectedExpenseIds(id)
         dao.suspendAllocations(id)
         check(dao.softDelete(id, expectedVersion, Math.addExact(expectedVersion, 1), now) == 1) { "账单已更新，请重新打开" }
-        if (transaction.source == "AUTOMATION") {
+        run {
             val recognitionDao = database.recognition()
             recognitionDao.tasksForTransaction(id)
                 .filter { it.state == "SAVED" }
                 .forEach { task ->
-                    val snapshottedIdentities = recognitionDao.identitiesForTask(task.id)
-                        .filter { it.identityKind != RecognitionRepository.IDENTITY_CAPTURE_EVENT }
-                        .map { LinkedRecognitionIdentity(it.namespace, it.identityKind, it.identityValue) }
+                    val snapshottedIdentities = (
+                        recognitionDao.identitiesForTask(task.id)
+                            .filter { it.identityKind != RecognitionRepository.IDENTITY_CAPTURE_EVENT }
+                            .map { LinkedRecognitionIdentity(it.namespace, it.identityKind, it.identityValue) } +
+                            recognitionDao.aliasesForTask(task.id)
+                                .map { LinkedRecognitionIdentity(it.namespace, it.aliasKind, it.aliasValue) }
+                        ).distinct()
                     val currentPayload = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
                     val updatedCount = if (currentPayload != null && snapshottedIdentities.isNotEmpty()) {
                         recognitionDao.updateTaskLifecycleStateWithPayload(
@@ -681,6 +685,8 @@ class LedgerRepository(private val database: LedgerDatabase) {
                     }
                     check(updatedCount == 1) { "识别任务状态已变化，请重试" }
                     recognitionDao.deleteIdentitiesForTask(task.id)
+                    recognitionDao.deleteAliasesForTask(task.id)
+                    recognitionDao.deleteCandidateIndexForTask(task.id)
                 }
         }
         accounts.forEach { requireNotNull(dao.balanceSource(it)).balance(Long.MAX_VALUE) }
@@ -743,7 +749,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
                 transaction.occurredAt, openings[accountId])
         }
         check(dao.restore(id, expectedVersion, Math.addExact(expectedVersion, 1), now) == 1) { "账单已更新，请重新打开" }
-        if (transaction.source == "AUTOMATION") {
+        run {
             val recognitionDao = database.recognition()
             recognitionDao.tasksForTransaction(id)
                 .filter { it.state == "DELETED" }
@@ -786,20 +792,38 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val observedType = payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType
         if (AutomationDraftPayload.isReceiptType(observedType)) return
         val recognitionDao = database.recognition()
-        suspend fun index(namespace: String, kind: String, value: String) {
-            if (recognitionDao.findIdentity(namespace, kind, value) == null) {
-                recognitionDao.insertIdentity(
-                    RecognitionIdentity(namespace, kind, value, taskId, transactionId),
-                )
+        suspend fun indexPrimary(namespace: String, value: String) {
+            val cleanNs = namespace.trim().uppercase().takeIf { it.isNotEmpty() } ?: return
+            val cleanVal = value.trim().takeIf { it.isNotEmpty() } ?: return
+            val existing = recognitionDao.findIdentity(cleanNs, RecognitionRepository.IDENTITY_TRADE_ID, cleanVal)
+            if (existing != null) {
+                val owner = recognitionDao.taskById(existing.taskId)
+                if (owner == null || owner.state == RecognitionRepository.STATE_DELETED || owner.state == RecognitionRepository.STATE_DISMISSED) {
+                    recognitionDao.deleteIdentitiesForTask(existing.taskId)
+                    recognitionDao.deleteAliasesForTask(existing.taskId)
+                    recognitionDao.deleteCandidateIndexForTask(existing.taskId)
+                } else {
+                    return
+                }
             }
+            recognitionDao.insertIdentity(
+                RecognitionIdentity(cleanNs, RecognitionRepository.IDENTITY_TRADE_ID, cleanVal, taskId, transactionId),
+            )
         }
         for ((namespace, tradeId) in payload.scopedPlatformTradeIds) {
-            index(namespace, RecognitionRepository.IDENTITY_TRADE_ID, tradeId)
+            indexPrimary(namespace, tradeId)
         }
         for ((namespace, orderNo) in payload.scopedMerchantOrderNos) {
-            if (ImportOperationKeys.isWalletNamespace(namespace)) {
-                index(namespace, RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO, orderNo)
-            }
+            val cleanNs = namespace.trim().uppercase().takeIf { it.isNotEmpty() } ?: continue
+            val cleanOrder = orderNo.trim().takeIf { it.isNotEmpty() } ?: continue
+            recognitionDao.insertAliasIndex(
+                RecognitionAliasIndex(
+                    namespace = cleanNs,
+                    aliasKind = RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO,
+                    aliasValue = cleanOrder,
+                    taskId = taskId,
+                ),
+            )
         }
     }
 
@@ -812,14 +836,37 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val namespace = AutomationPlatform.fromPackage(task.sourcePackage)?.id
             ?: RecognitionRepository.NAMESPACE_WECHAT
         suspend fun insertIfAbsent(targetNamespace: String, kind: String, value: String?) {
-            val normalizedNamespace = targetNamespace.trim().takeIf { it.isNotEmpty() } ?: return
+            val normalizedNamespace = targetNamespace.trim().uppercase().takeIf { it.isNotEmpty() } ?: return
             val normalizedKind = kind.trim().takeIf { it.isNotEmpty() } ?: return
             val normalized = value?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (normalizedKind in setOf(
+                    RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO,
+                    RecognitionRepository.IDENTITY_REFUND_FALLBACK_ALIAS,
+                    RecognitionRepository.ALIAS_REFUND_ORIGIN_TRADE_ID,
+                )
+            ) {
+                recognitionDao.insertAliasIndex(
+                    RecognitionAliasIndex(
+                        namespace = normalizedNamespace,
+                        aliasKind = normalizedKind,
+                        aliasValue = normalized,
+                        taskId = task.id,
+                    ),
+                )
+                return
+            }
+            if (normalizedKind != RecognitionRepository.IDENTITY_TRADE_ID &&
+                normalizedKind != RecognitionRepository.IDENTITY_REFUND_TRADE_ID
+            ) {
+                return
+            }
             val existing = recognitionDao.findIdentity(normalizedNamespace, normalizedKind, normalized)
             if (existing != null) {
                 val owner = recognitionDao.taskById(existing.taskId)
                 if (owner == null || owner.state == RecognitionRepository.STATE_DELETED || owner.state == RecognitionRepository.STATE_DISMISSED) {
                     recognitionDao.deleteIdentitiesForTask(existing.taskId)
+                    recognitionDao.deleteAliasesForTask(existing.taskId)
+                    recognitionDao.deleteCandidateIndexForTask(existing.taskId)
                 } else {
                     return
                 }
@@ -910,30 +957,26 @@ class LedgerRepository(private val database: LedgerDatabase) {
             insertIfAbsent(namespace, tradeIdentityKind, normalizedTradeId)
         }
         indexScopedNonRefundIdentities(task.id, liftTaskTradeIds(task, payload), transactionId)
-        val normalizedSyntheticKey = payload.syntheticDedupKey?.trim()?.takeIf { it.isNotEmpty() }
-        val hasRecordedSynthetic = payload.linkedIdentities.any { linked ->
-            linked.identityKind == RecognitionRepository.IDENTITY_SYNTHETIC_DETAIL &&
-                (linked.namespace == namespace || (normalizedSyntheticKey != null && linked.identityValue == normalizedSyntheticKey))
-        }
-        if (!hasRecordedSynthetic && normalizedSyntheticKey != null) {
-            insertIfAbsent(namespace, RecognitionRepository.IDENTITY_SYNTHETIC_DETAIL, normalizedSyntheticKey)
-        }
-        val observedAmount = payload.observedAmountMinor
-        val observedAt = payload.observedOccurredAt
-        if (allowExactTimeKey &&
-            observedTxType != null &&
-            observedAt != null &&
-            observedAmount != null
-        ) {
-            val exactKey = "$observedTxType:${observedAt / 1000L}:$observedAmount"
-            val hasRecordedExact = payload.linkedIdentities.any { linked ->
-                linked.identityKind == RecognitionRepository.IDENTITY_EXACT_TIME_AMOUNT &&
-                    (linked.namespace == namespace || linked.identityValue == exactKey)
-            }
-            if (!hasRecordedExact) {
-                insertIfAbsent(namespace, RecognitionRepository.IDENTITY_EXACT_TIME_AMOUNT, exactKey)
-            }
-        }
+        val candTxType = payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType
+        val obsAmt = payload.observedAmountMinor
+        val obsDisc = payload.discountMinor.coerceAtLeast(0L)
+        val obsOrig = if (obsAmt != null) {
+            if (obsDisc > 0L) runCatching { Math.addExact(obsAmt, obsDisc) }.getOrNull() ?: obsAmt else obsAmt
+        } else null
+        recognitionDao.upsertCandidateIndex(
+            RecognitionCandidateIndex(
+                taskId = task.id,
+                namespace = namespace,
+                txType = candTxType,
+                observedAmountMinor = obsAmt,
+                observedOriginalMinor = obsOrig,
+                observedTimeMs = payload.observedOccurredAt,
+                timeHasSeconds = payload.hasExactObservedTimeSeconds,
+                captureAt = task.captureAt,
+                normalizedMerchant = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(payload.observedMerchant),
+                syntheticKey = payload.syntheticDedupKey?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
     }
 
     suspend fun batchPermanentDeleteImpact(ids: List<Long>): BatchPermanentDeleteImpact = database.withTransaction {
@@ -989,10 +1032,13 @@ class LedgerRepository(private val database: LedgerDatabase) {
         if (transaction.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")) {
             check(affectedReceipts.isEmpty()) { "到账仍有关联候选，请先明确处理分配" }
         }
-        if (transaction.source == "AUTOMATION") {
+        run {
             val recognitionDao = database.recognition()
             recognitionDao.tasksForTransaction(id).forEach { task ->
                 recognitionDao.deleteIdentitiesForTask(task.id)
+                recognitionDao.deleteAliasesForTask(task.id)
+                recognitionDao.deleteCandidateIndexForTask(task.id)
+                recognitionDao.deleteTaskById(task.id)
             }
         }
         check(dao.permanentlyDelete(id, expectedVersion) == 1) { "账单已更新，请重新打开" }

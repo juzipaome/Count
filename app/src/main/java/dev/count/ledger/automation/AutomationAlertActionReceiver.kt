@@ -25,7 +25,50 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
             ?: return
         when (intent.action) {
             ACTION_LATER -> handleIgnoreDraft(appContext, taskId, expectedLedgerId)
+            ACTION_RESOLVE_SAME -> handleResolveSameDraft(appContext, taskId, expectedLedgerId)
             ACTION_QUICK_CONFIRM -> handleQuickConfirm(appContext, taskId, expectedLedgerId)
+        }
+    }
+
+    private fun handleResolveSameDraft(appContext: Context, taskId: String, expectedLedgerId: String) {
+        val app = appContext as? LedgerApplication
+        if (app == null || app.isRestoreInProgress) {
+            AutomationIslandNotifier.cancelForTask(appContext, taskId, expectedLedgerId)
+            return
+        }
+        val pendingResult: PendingResult? = goAsync()
+        receiverScope.launch {
+            try {
+                executeResolveSameDraft(app, taskId, expectedLedgerId)
+            } finally {
+                pendingResult?.finish()
+            }
+        }
+    }
+
+    internal suspend fun executeResolveSameDraft(
+        app: LedgerApplication,
+        taskId: String,
+        expectedLedgerId: String,
+    ) {
+        if (!app.writeGate.tryEnterWrite()) {
+            AutomationIslandNotifier.cancelForTask(app, taskId, expectedLedgerId)
+            return
+        }
+        try {
+            val repoResult = app.openRepositoryResult()
+            if (app.currentLedgerInstanceId != expectedLedgerId) {
+                AutomationIslandNotifier.cancelForTask(app, taskId, expectedLedgerId)
+                return
+            }
+            repoResult.getOrNull()?.recognition?.resolveSuspectedDuplicateAsSame(taskId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Still cancel the island notification if lookup fails.
+        } finally {
+            AutomationIslandNotifier.cancelForTask(app, taskId, expectedLedgerId)
+            app.writeGate.exitWrite()
         }
     }
 
@@ -233,6 +276,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_LATER = "dev.count.ledger.action.AUTOMATION_ALERT_LATER"
+        const val ACTION_RESOLVE_SAME = "dev.count.ledger.action.AUTOMATION_ALERT_RESOLVE_SAME"
         const val ACTION_QUICK_CONFIRM = "dev.count.ledger.action.AUTOMATION_ALERT_QUICK_CONFIRM"
         const val EXTRA_TASK_ID = "dev.count.ledger.extra.ALERT_TASK_ID"
         const val EXTRA_LEDGER_INSTANCE_ID = "dev.count.ledger.extra.ALERT_LEDGER_INSTANCE_ID"

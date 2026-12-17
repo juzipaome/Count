@@ -659,6 +659,7 @@ internal fun AutomationDraftsPage(
     busy: Boolean,
     onOpenDraft: (String) -> Unit,
     onDismissDraft: (RecognitionTask) -> Unit,
+    onResolveSameDraft: ((RecognitionTask) -> Unit)? = null,
     selectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onToggleSelection: ((String) -> Unit)? = null,
@@ -794,6 +795,10 @@ internal fun AutomationDraftsPage(
                     },
                 )
                 .testTag("草稿条目-${task.id}")
+            val hasAdvisory = !payload?.advisoryNotice.isNullOrBlank()
+            val cleanTitle = payload?.note?.takeIf { it.isNotBlank() }
+                ?: dev.count.ledger.automation.AutomationNoteSynthesizer.cleanSpecificMerchant(payload?.merchant)
+                ?: payload?.merchant
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -802,13 +807,14 @@ internal fun AutomationDraftsPage(
             ) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = payload?.merchant ?: when {
+                    title = cleanTitle ?: when {
                         txType == WeChatPaymentParser.TX_TYPE_INCOME -> "${platformShort}收入（待补全来源）"
                         txType == AutomationDraftPayload.TX_TYPE_TRANSFER -> "${platformShort}转账（待核对）"
                         isReceiptTx -> "${platformShort}${txTypeLabel}（待补全商户）"
-                        else -> "${platformShort}支付消费（待补全商户）"
+                        else -> "${platformShort}支付消费（待补全备注）"
                     },
                     summary = buildString {
+                        if (hasAdvisory) append("疑似重复 · 待核对 · ")
                         append(statusParts.joinToString(" · "))
                         payload?.advisoryNotice?.takeIf { it.isNotBlank() }?.let {
                             append("\n")
@@ -842,10 +848,20 @@ internal fun AutomationDraftsPage(
                     },
                 )
                 if (!selectionMode) {
+                    if (hasAdvisory && onResolveSameDraft != null) {
+                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        BasicComponent(
+                            insideMargin = CountUiDefaults.RowPadding,
+                            title = "是同一笔（绑定单号并跳过）",
+                            modifier = Modifier.testTag("是同一笔-${task.id}"),
+                            enabled = !busy,
+                            onClick = { onResolveSameDraft(task) },
+                        )
+                    }
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = "忽略草稿",
+                        title = if (hasAdvisory) "是另一笔（点上方核对入账） / 忽略此条" else "忽略草稿",
                         modifier = Modifier.testTag("忽略草稿-${task.id}"),
                         enabled = !busy,
                         onClick = { pendingDismiss = task },

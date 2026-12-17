@@ -23,17 +23,21 @@ data class AutomationDraftAlert(
     val matchedCategoryId: Long? = null,
     val matchedCategoryName: String? = null,
     val accountSuggestedByMemory: Boolean = false,
+    val isSuspectedDuplicate: Boolean = false,
+    val advisoryNotice: String? = null,
 ) {
     private val platform: AutomationPlatform
         get() = AutomationPlatform.fromPackage(sourcePackage) ?: AutomationPlatform.WECHAT
 
     val canQuickConfirm: Boolean
-        get() = canQuickConfirmWith(matchedAccountId, matchedCategoryId) &&
+        get() = !isSuspectedDuplicate &&
+            canQuickConfirmWith(matchedAccountId, matchedCategoryId) &&
             !matchedAccountName.isNullOrBlank()
 
     fun canQuickConfirmWith(accountId: Long?, categoryId: Long?): Boolean =
-        (transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE ||
-            transactionType == WeChatPaymentParser.TX_TYPE_INCOME) &&
+        !isSuspectedDuplicate &&
+            (transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE ||
+                transactionType == WeChatPaymentParser.TX_TYPE_INCOME) &&
             amountMinor != null &&
             amountMinor > 0L &&
             amountStatus == AmountExtractionStatus.EXACT &&
@@ -96,6 +100,7 @@ data class AutomationDraftAlert(
     }
 
     fun bigIslandRightText(): String = when {
+        isSuspectedDuplicate -> "疑似重复"
         amountMinor != null && amountMinor > 0L -> signedAmountText()
         amountStatus == AmountExtractionStatus.AMBIGUOUS -> "待核对"
         else -> "待补全"
@@ -104,6 +109,13 @@ data class AutomationDraftAlert(
     fun focusTitle(): String {
         val trimmedMerchant = merchant?.trim()?.takeIf { it.isNotEmpty() }
         val amountText = signedAmountText()
+        if (isSuspectedDuplicate) {
+            return if (trimmedMerchant != null) {
+                "疑似重复 · ${truncateVisualText(trimmedMerchant, maxVisualUnits = 12)} $amountText"
+            } else {
+                "疑似重复 · 待核对 · $amountText"
+            }
+        }
         return if (trimmedMerchant != null) {
             "${truncateVisualText(trimmedMerchant, maxVisualUnits = 16)} · $amountText"
         } else {
@@ -112,6 +124,10 @@ data class AutomationDraftAlert(
     }
 
     fun focusContent(): String {
+        if (isSuspectedDuplicate) {
+            return advisoryNotice?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "${platform.shortName} · 疑似与已有记录重复，请核对是否为同一笔"
+        }
         val accountName = matchedAccountName?.trim()?.takeIf { it.isNotEmpty() }
         val categoryName = matchedCategoryName?.trim()?.takeIf { it.isNotEmpty() }
             ?.takeIf {
@@ -145,7 +161,7 @@ data class AutomationDraftAlert(
     }
 
     fun amountSemanticRole(): AlertAmountRole = when {
-        amountMinor == null || amountMinor <= 0L -> AlertAmountRole.NEEDS_REVIEW
+        isSuspectedDuplicate || amountMinor == null || amountMinor <= 0L -> AlertAmountRole.NEEDS_REVIEW
         transactionType == WeChatPaymentParser.TX_TYPE_INCOME -> AlertAmountRole.INCOME
         transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE -> AlertAmountRole.EXPENSE
         else -> AlertAmountRole.REFUND
@@ -174,7 +190,8 @@ data class AutomationDraftAlert(
         return bigIslandRightText()
     }
 
-    fun liveUpdateSubText(): String = "${platform.shortName} · 自动记账"
+    fun liveUpdateSubText(): String =
+        if (isSuspectedDuplicate) "${platform.shortName} · 疑似重复" else "${platform.shortName} · 自动记账"
 
     fun overlayPrimaryTitle(): String =
         merchant?.trim()?.takeIf { it.isNotEmpty() } ?: badgeTitle()
@@ -188,6 +205,7 @@ data class AutomationDraftAlert(
             else -> platform.shortName
         }
         return when {
+            isSuspectedDuplicate -> "$platformLabel · 疑似重复 · 请核对"
             canQuickConfirm && accountName != null -> "$platformLabel · $accountName"
             accountName != null -> "$platformLabel · $accountName · 需核对"
             transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER || receiptLabel != null ->
@@ -207,6 +225,9 @@ data class AutomationDraftAlert(
     }
 
     fun overlayHeaderHint(): String = when {
+        isSuspectedDuplicate ->
+            advisoryNotice?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "${platform.shortName} · 疑似重复 · 请确认是否为同一笔"
         transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER ->
             "${platform.shortName}转账 · 点此核对转入账户"
         AutomationDraftPayload.isReceiptType(transactionType) ->

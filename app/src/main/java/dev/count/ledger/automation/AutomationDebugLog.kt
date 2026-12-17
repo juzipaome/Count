@@ -27,6 +27,10 @@ enum class HistoryBackfillReason(val label: String) {
     ;
 
     val summary: String get() = "美团历史账单未合并：$label"
+
+    fun summaryFor(platform: AutomationPlatform?): String =
+        if (platform == null || platform == AutomationPlatform.MEITUAN) summary
+        else "${platform.shortName}历史账单未合并：$label"
 }
 
 data class DebugCaptureRecord(
@@ -74,7 +78,7 @@ object AutomationDebugLog {
     }
 
     @Synchronized
-    internal fun recordBackfill(reason: HistoryBackfillReason) {
+    internal fun recordBackfill(reason: HistoryBackfillReason, platform: AutomationPlatform? = null) {
         if (!BuildConfig.DEBUG && !_captureOptIn.value) return
         // Do not retain even the original capture timestamp or snapshot for this event.
         appendRecord(DebugCaptureRecord(
@@ -83,7 +87,8 @@ object AutomationDebugLog {
             rootClassName = null,
             lineCount = 0,
             previewLines = emptyList(),
-            outcomeSummary = reason.summary,
+            outcomeSummary = reason.summaryFor(platform),
+            packageName = platform?.primaryPackage,
             backfillReason = reason,
         ))
     }
@@ -149,7 +154,10 @@ object AutomationDebugLog {
         if (items.isEmpty()) return "暂无自动记账事件诊断记录"
         val zone = ZoneId.systemDefault()
         return items.joinToString("\n---\n") { item ->
-            item.backfillReason?.let { return@joinToString it.summary }
+            item.backfillReason?.let { reason ->
+                val p = AutomationPlatform.fromPackage(item.packageName)
+                return@joinToString reason.summaryFor(p)
+            }
             if (!includeTextLines) return@joinToString structureOnly(item)
             val time = Instant.ofEpochMilli(item.timestampMs).atZone(zone).toLocalTime().format(formatter)
             val platformPrefix = AutomationPlatform.fromPackage(item.packageName)?.shortName?.let { "[$it] " } ?: ""

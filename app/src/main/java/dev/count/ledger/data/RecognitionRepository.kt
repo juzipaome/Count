@@ -5,7 +5,9 @@ import dev.count.ledger.core.Money
 import dev.count.ledger.automation.AmountExtractionStatus
 import dev.count.ledger.automation.AutomationDraftAlert
 import dev.count.ledger.automation.AutomationDraftPayload
+import dev.count.ledger.automation.AutomationNoteSynthesizer
 import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.automation.AutomationWindowPolicy
 import dev.count.ledger.automation.DraftFieldKeys
 import dev.count.ledger.automation.HistoryBackfillReason
 import dev.count.ledger.automation.MeituanRetryObservation
@@ -50,6 +52,8 @@ sealed interface IngestResult {
         val matchedCategoryName: String? = null,
         val accountSuggestedByMemory: Boolean = false,
         val backfillReason: HistoryBackfillReason? = null,
+        val isSuspectedDuplicate: Boolean = false,
+        val advisoryNotice: String? = null,
     ) : IngestResult {
         fun toAlert(): AutomationDraftAlert = AutomationDraftAlert(
             taskId = taskId,
@@ -65,6 +69,8 @@ sealed interface IngestResult {
             matchedCategoryId = matchedCategoryId,
             matchedCategoryName = matchedCategoryName,
             accountSuggestedByMemory = accountSuggestedByMemory,
+            isSuspectedDuplicate = isSuspectedDuplicate,
+            advisoryNotice = advisoryNotice,
         )
     }
     data class MergedDuplicate(
@@ -231,7 +237,7 @@ class RecognitionRepository(
             } else {
                 emptyList()
             }
-            val nonRefundMerchantOrderNos = if (!isRefundParsed && platform.isWallet) parsedMerchantNos else emptyList()
+            val nonRefundMerchantOrderNos = if (!isRefundParsed) parsedMerchantNos else emptyList()
             val lookupAliasTradeIds = (secondaryTradeIds + fallbackAliasTradeIds).distinct()
             val allTradeIds = listOfNotNull(primaryTradeId) + secondaryTradeIds
             val allMatchableTradeIds = (allTradeIds + fallbackAliasTradeIds).distinct()
@@ -401,7 +407,11 @@ class RecognitionRepository(
                                     "已存在同号的退款别名，已保留草稿请核对是否重复"
                                 }
                             }
-                            dao.activeTasks().firstOrNull { candidate ->
+                            dao.findLiveTasksByAliases(
+                                namespace = namespace,
+                                kinds = listOf(ALIAS_REFUND_ORIGIN_TRADE_ID, IDENTITY_REFUND_FALLBACK_ALIAS),
+                                values = listOf(primaryTradeId),
+                            ).firstOrNull { candidate ->
                                 candidate.id != rawPrimaryTask?.id &&
                                     AutomationPlatform.fromPackage(candidate.sourcePackage) == platform &&
                                     run {
@@ -432,25 +442,14 @@ class RecognitionRepository(
                             NonRefundIdentityMatch.PLATFORM_EXACT -> rawPrimaryTask
                             NonRefundIdentityMatch.MERCHANT_ONLY_IGNORE -> {
                                 dao.deleteIdentityForTask(rawPrimaryTask.id, namespace, IDENTITY_TRADE_ID, primaryTradeId)
-                                var existingMerch = dao.findIdentity(namespace, IDENTITY_MERCHANT_ORDER_NO, primaryTradeId)
-                                if (existingMerch != null) {
-                                    val merchOwner = dao.taskById(existingMerch.taskId)
-                                    if (merchOwner == null || isInactiveState(merchOwner.state)) {
-                                        dao.deleteIdentitiesForTask(existingMerch.taskId)
-                                        existingMerch = null
-                                    }
-                                }
-                                if (existingMerch == null) {
-                                    dao.insertIdentity(
-                                        RecognitionIdentity(
-                                            namespace = namespace,
-                                            identityKind = IDENTITY_MERCHANT_ORDER_NO,
-                                            identityValue = primaryTradeId,
-                                            taskId = rawPrimaryTask.id,
-                                            transactionId = rawPrimaryTask.savedTransactionId,
-                                        ),
-                                    )
-                                }
+                                dao.insertAliasIndex(
+                                    RecognitionAliasIndex(
+                                        namespace = namespace,
+                                        aliasKind = IDENTITY_MERCHANT_ORDER_NO,
+                                        aliasValue = primaryTradeId,
+                                        taskId = rawPrimaryTask.id,
+                                    ),
+                                )
                                 null
                             }
                             NonRefundIdentityMatch.UNTYPED_AMBIGUOUS -> {
@@ -458,7 +457,11 @@ class RecognitionRepository(
                                     if (aliasTaskTimeMissingAdvisory == null) {
                                         aliasTaskTimeMissingAdvisory = "已存在旧版自动记账同单号记录，因缺少单号类型标签，已保留草稿请核对是否重复"
                                     }
-                                    dao.activeTasks().firstOrNull { candidate ->
+                                    dao.findLiveTasksByAliases(
+                                        namespace = namespace,
+                                        kinds = listOf(IDENTITY_MERCHANT_ORDER_NO),
+                                        values = listOf(primaryTradeId),
+                                    ).firstOrNull { candidate ->
                                         candidate.id != rawPrimaryTask.id &&
                                             AutomationPlatform.fromPackage(candidate.sourcePackage) == platform &&
                                             run {
@@ -543,6 +546,13 @@ class RecognitionRepository(
                     }
                 }
                 if (!isRefundParsed && nonRefundMerchantOrderNos.isNotEmpty()) {
+                    for (task in dao.findLiveTasksByAliases(
+                        namespace = namespace,
+                        kinds = listOf(IDENTITY_MERCHANT_ORDER_NO),
+                        values = nonRefundMerchantOrderNos,
+                    )) {
+                        candidateTasksById[task.id] = task
+                    }
                     for (merchantOrder in nonRefundMerchantOrderNos) {
                         dao.findIdentity(namespace, IDENTITY_MERCHANT_ORDER_NO, merchantOrder)
                             ?.let { resolveLiveOrCleanDeletedIdentity(it) }
@@ -565,36 +575,24 @@ class RecognitionRepository(
                             }
                             ?.let { candidateTasksById[it.id] = it }
                     }
-                    val merchantOrderSet = nonRefundMerchantOrderNos.toSet()
-                    for (task in dao.activeTasks()) {
-                        if (AutomationPlatform.fromPackage(task.sourcePackage) != platform) continue
-                        if (task.id in candidateTasksById) continue
-                        val cp = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText) ?: continue
-                        val cpType = cp.observedTransactionType?.ifBlank { null } ?: cp.transactionType
-                        if (AutomationDraftPayload.isReceiptType(cpType)) continue
-                        val (_, merchIds) = ImportOperationKeys.extractNamespaceTypedTradeIds(
-                            payload = cp,
-                            extractedText = task.extractedText,
-                            targetNamespace = namespace,
-                            taskSourcePackage = task.sourcePackage,
-                        )
-                        if (merchIds.any { it in merchantOrderSet }) {
-                            candidateTasksById[task.id] = task
-                        }
-                    }
                 }
                 if (isRefundParsed) {
-                    for (task in dao.activeTasks()) {
-                        if (AutomationPlatform.fromPackage(task.sourcePackage) != platform) continue
-                        if (task.id in candidateTasksById) continue
-                        val candidatePayload = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
-                            ?: continue
-                        val payloadObservedType = candidatePayload.observedTransactionType?.ifBlank { null }
-                            ?: candidatePayload.transactionType
-                        if (!AutomationDraftPayload.isReceiptType(payloadObservedType)) continue
-                        val (platformIds, fallbackIds) = extractRoleScopedRefundIds(task, candidatePayload, namespace)
-                        if (platformIds.any { it in platformAliasSet } || fallbackIds.any { it in fallbackAliasSet }) {
-                            candidateTasksById[task.id] = task
+                    val refundAliasLookupValues = (platformAliasSet + fallbackAliasSet).toList()
+                    if (refundAliasLookupValues.isNotEmpty()) {
+                        for (task in dao.findLiveTasksByAliases(
+                            namespace = namespace,
+                            kinds = listOf(ALIAS_REFUND_ORIGIN_TRADE_ID, IDENTITY_REFUND_FALLBACK_ALIAS),
+                            values = refundAliasLookupValues,
+                        )) {
+                            val candidatePayload = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
+                                ?: continue
+                            val payloadObservedType = candidatePayload.observedTransactionType?.ifBlank { null }
+                                ?: candidatePayload.transactionType
+                            if (!AutomationDraftPayload.isReceiptType(payloadObservedType)) continue
+                            val (platformIds, fallbackIds) = extractRoleScopedRefundIds(task, candidatePayload, namespace)
+                            if (platformIds.any { it in platformAliasSet } || fallbackIds.any { it in fallbackAliasSet }) {
+                                candidateTasksById[task.id] = task
+                            }
                         }
                     }
                 }
@@ -655,32 +653,34 @@ class RecognitionRepository(
             }
 
             if (!aliasMatchTieDetected && parsed.syntheticDedupKey != null) {
-                val existingSynthetic = dao.findIdentity(
-                    namespace,
-                    IDENTITY_SYNTHETIC_DETAIL,
-                    parsed.syntheticDedupKey,
-                )
-                val existingTask = existingSynthetic?.let { resolveLiveOrCleanDeletedIdentity(it) }
-                    ?.takeIf { candidate ->
-                        if (candidate.id == unresolvedRefundPrimaryOwnerId) return@takeIf false
-                        val payload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
-                            ?: return@takeIf false
-                        if ((payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType) != parsed.transactionType) {
-                            return@takeIf false
-                        }
-                        // A group collection summary can recur even with the same initiator.
-                        if (candidate.state != STATE_NEEDS_REVIEW ||
-                            abs(candidate.captureAt - snapshot.capturedAtEpochMs) > SHORT_WINDOW_MS ||
-                            !RecognitionIdentityHelpers.sameObservedPartyAndType(payload, parsed)
-                        ) return@takeIf false
-                        if (isRefundParsed) {
-                            canMergeAliasWithTask(candidate)
-                        } else {
-                            compareNonRefundIdentityRoles(
-                                candidate, payload, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds,
-                            ) != false
-                        }
+                val syntheticCandidates = LinkedHashMap<String, RecognitionTask>()
+                for (t in dao.findLiveTasksBySyntheticKey(namespace, parsed.syntheticDedupKey)) {
+                    syntheticCandidates[t.id] = t
+                }
+                dao.findIdentity(namespace, IDENTITY_SYNTHETIC_DETAIL, parsed.syntheticDedupKey)
+                    ?.let { resolveLiveOrCleanDeletedIdentity(it) }
+                    ?.let { syntheticCandidates.putIfAbsent(it.id, it) }
+                val existingTask = syntheticCandidates.values.firstOrNull { candidate ->
+                    if (candidate.id == unresolvedRefundPrimaryOwnerId) return@firstOrNull false
+                    val payload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
+                        ?: return@firstOrNull false
+                    if ((payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType) != parsed.transactionType) {
+                        return@firstOrNull false
                     }
+                    // Group collection summary cards without explicit time remain scoped to pending review;
+                    // evidenced transfer/red-packet/history synthetic keys match across both NEEDS_REVIEW and SAVED without 20s cutoff.
+                    if (!parsed.timeEvidenced && parsed.sceneTag == "群收款" && candidate.state != STATE_NEEDS_REVIEW) {
+                        return@firstOrNull false
+                    }
+                    if (!RecognitionIdentityHelpers.sameObservedPartyAndType(payload, parsed)) return@firstOrNull false
+                    if (isRefundParsed) {
+                        canMergeAliasWithTask(candidate)
+                    } else {
+                        compareNonRefundIdentityRoles(
+                            candidate, payload, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds,
+                        ) != false
+                    }
+                }
                 if (existingTask != null) {
                     val targetTask = if (isRefundParsed) {
                         cleanupLegacyFallbackIdentitiesForTask(existingTask, namespace)
@@ -712,7 +712,7 @@ class RecognitionRepository(
                         merchantOrderNos = nonRefundMerchantOrderNos,
                         scopedPlatformIds = currentScopedPlatformIds,
                         scopedMerchantIds = currentScopedMerchantNos,
-                        syntheticDedupKey = null,
+                        syntheticDedupKey = parsed.syntheticDedupKey,
                         exactTimeAmountKey = exactTimeAmountKey,
                         promotedPrimaryRefundTradeId = primaryTradeId.takeIf { isRefundParsed },
                         promotedPlatformTradeId = rawPrimary.takeIf { nonRefundPrimaryIsPlatform },
@@ -737,18 +737,30 @@ class RecognitionRepository(
                 }
             }
 
-            // Only pending history rows for this platform, never a full-ledger scan.
-            val pendingMinute = if (isHistoryDetailParsed && parsed.timeEvidenced && parsed.amountMinor != null) {
-                dao.pendingHistory(platform.packages.toList(), snapshot.capturedAtEpochMs - SHORT_WINDOW_MS,
-                    snapshot.capturedAtEpochMs).mapNotNull { task ->
+            // Indexed same-minute lookup via recognition_candidate_index (no 20s capture window limit, no full-ledger scan).
+            val minuteStartMs = (parsed.occurredAtEpochMs / 60_000L) * 60_000L
+            val minuteEndMs = minuteStartMs + 59_999L
+            val liveMinuteCandidates = if (isHistoryDetailParsed && parsed.timeEvidenced && parsed.amountMinor != null) {
+                dao.findLiveTasksByTimeAndAmount(
+                    namespace = namespace,
+                    txType = parsed.transactionType,
+                    amountMinor = parsed.amountMinor,
+                    fromTimeMs = minuteStartMs,
+                    toTimeMs = minuteEndMs,
+                ).mapNotNull { task ->
                     val p = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
                         ?: return@mapNotNull null
-                    if (RecognitionIdentityHelpers.sameHistoryMinute(p, parsed)) task to p else null
+                    task to p
                 }
             } else emptyList()
+            val pendingMinute = liveMinuteCandidates.filter { (task, p) ->
+                task.state == STATE_NEEDS_REVIEW &&
+                    task.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL &&
+                    RecognitionIdentityHelpers.sameHistoryMinute(p, parsed)
+            }
 
-            // A later reopen can outlive the short callback window. Never attach
-            // order-time identities, modify posted bills, or match a payment-success task here.
+            // Reopening a history detail at any later time (or silently binding a newly revealed trade ID onto an
+            // already-saved ID-less record) uses observed facts without tx.version or manual-account edit locks.
             if (isHistoryDetailParsed && parsed.transactionType == TX_EXPENSE &&
                 !aliasMatchTieDetected && !exactTimeAmountKeyCollided && identityConflictAdvisory == null &&
                 aliasTaskTimeMissingAdvisory == null && aliasImportedTimeMissingAdvisory == null &&
@@ -756,40 +768,36 @@ class RecognitionRepository(
                 parsed.amountStatus == AmountExtractionStatus.EXACT && parsed.amountMinor != null &&
                 RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsed.merchant) != null
             ) {
-                val packages = platform.packages.toList()
-                val posted = dao.savedHistoryAt(packages, parsed.occurredAtEpochMs,
-                    parsed.amountMinor, parsed.merchant.orEmpty().trim())
-                val pending = pendingMinute.filter { (_, p) ->
+                val exactObservedMatches = liveMinuteCandidates.filter { (_, p) ->
                     p.observedOccurredAt == parsed.occurredAtEpochMs &&
-                        p.observedTimeHasSeconds == parsed.timeHasSeconds && p.observedMerchant?.trim() == parsed.merchant?.trim()
+                        p.observedTimeHasSeconds == parsed.timeHasSeconds &&
+                        RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(p.observedMerchant, parsed.merchant) &&
+                        RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(p.observedMerchant) != null
                 }
-                if (posted.size + pending.size > 1) {
+                if (exactObservedMatches.size > 1) {
                     aliasMatchTieDetected = true
                     historyBackfillAdvisory = "存在多笔相同时间、金额和商家的历史账单，请核对是否重复"
-                }
-                val task = posted.singleOrNull()?.takeIf { pending.isEmpty() }
-                val candidate = pending.singleOrNull()?.takeIf { posted.isEmpty() }
-                if (candidate != null && candidate.first.captureAt <= snapshot.capturedAtEpochMs) {
-                    val (draft, p) = candidate
+                } else if (exactObservedMatches.size == 1) {
+                    val (matchedTask, matchedPayload) = exactObservedMatches.single()
+                    val isPosted = matchedTask.state == STATE_SAVED
+                    val taskIdentityKinds = dao.identitiesForTask(matchedTask.id).map { it.identityKind } +
+                        dao.aliasesForTask(matchedTask.id).map { it.aliasKind }
                     if (RecognitionIdentityHelpers.sameHistoryEvidence(
-                            p, parsed, dao.identitiesForTask(draft.id).map { it.identityKind }, platform, posted = false,
+                            matchedPayload, parsed, taskIdentityKinds, platform, posted = isPosted,
                         )
                     ) {
-                        when (val merge = mergeMatchedTaskInTransaction(ctx, draft,
-                            SavedMatchSource.ALIAS_OR_OTHER, exactTimeAmountKeyForSupplemental = exactTimeAmountKey)) {
+                        when (
+                            val merge = mergeMatchedTaskInTransaction(
+                                ctx = ctx,
+                                targetTask = matchedTask,
+                                matchSource = SavedMatchSource.HISTORY_BACKFILL,
+                                exactTimeAmountKeyForSupplemental = exactTimeAmountKey,
+                            )
+                        ) {
                             is SavedOrDraftMergeOutcome.Merged -> return@withTransaction merge.result
                             is SavedOrDraftMergeOutcome.Conflict -> identityConflictAdvisory = merge.advisory
                         }
                     }
-                }
-                if (task != null && task.baseTransactionVersion != null && task.savedTransactionId != null) {
-                    val tx = database.ledger().liveTransaction(task.savedTransactionId)?.checked()
-                    val saved = AutomationDraftPayload.fromJsonOrNull(task.parsedJson, task.extractedText)
-                    if (tx != null && tx.version == task.baseTransactionVersion && saved != null &&
-                        tx.timePrecision == (if (parsed.timeHasSeconds) "EXACT" else "MINUTE") &&
-                        RecognitionIdentityHelpers.sameHistoryEvidence(saved, parsed,
-                            dao.identitiesForTask(task.id).map { it.identityKind }, platform, posted = true)
-                    ) return@withTransaction IngestResult.MergedDuplicate(task.id, STATE_SAVED)
                 }
             }
 
@@ -808,12 +816,54 @@ class RecognitionRepository(
                 }
             }
 
+            // Live checkout session enrichment: brief PAYMENT_SUCCESS -> live delivery/commerce order detail
+            // (with checkoutAmountHintMinor carried from the same payment session, no 20s cutoff).
+            if (!aliasMatchTieDetected &&
+                identityConflictAdvisory == null &&
+                parsed.pageType == PAGE_PAYMENT_SUCCESS &&
+                parsed.transactionType == TX_EXPENSE &&
+                parsed.amountMinor != null &&
+                snapshot.checkoutAmountHintMinor != null &&
+                snapshot.checkoutAmountHintMinor == parsed.amountMinor
+            ) {
+                val sessionCandidates = dao.findLiveTasksByAmountOrOriginal(namespace, TX_EXPENSE, parsed.amountMinor)
+                    .filter { existing ->
+                        if ((existing.state != STATE_NEEDS_REVIEW && existing.state != STATE_SAVED) ||
+                            existing.pageType != PAGE_PAYMENT_SUCCESS
+                        ) return@filter false
+                        if (abs(snapshot.capturedAtEpochMs - existing.captureAt) > AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS) return@filter false
+                        val ep = AutomationDraftPayload.fromJsonOrNull(existing.parsedJson, existing.extractedText) ?: return@filter false
+                        if (compareNonRefundIdentityRoles(existing, ep, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds) == false) {
+                            return@filter false
+                        }
+                        if (WeChatAccountMatcher.channelsConflict(ep.paymentChannelHint, null, parsed.paymentChannelHint, parsed.ephemeralCardTail4, platform)) {
+                            return@filter false
+                        }
+                        RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(ep.observedMerchant, parsed.merchant)
+                    }
+                if (sessionCandidates.size == 1) {
+                    when (
+                        val mergeOutcome = mergeMatchedTaskInTransaction(
+                            ctx = ctx,
+                            targetTask = sessionCandidates.single(),
+                            matchSource = SavedMatchSource.ALIAS_OR_OTHER,
+                            preferMoreSpecificMerchant = true,
+                            exactTimeAmountKeyForSupplemental = exactTimeAmountKey.takeUnless { exactTimeAmountKeyCollided },
+                        )
+                    ) {
+                        is SavedOrDraftMergeOutcome.Merged -> return@withTransaction mergeOutcome.result
+                        is SavedOrDraftMergeOutcome.Conflict -> identityConflictAdvisory = mergeOutcome.advisory
+                    }
+                }
+            }
+
             if (!aliasMatchTieDetected && identityConflictAdvisory == null) {
-                val windowFrom = snapshot.capturedAtEpochMs - SHORT_WINDOW_MS
-                val windowTo = snapshot.capturedAtEpochMs + SHORT_WINDOW_MS
-                val recentInWindow = dao.recentTasksAcrossPackages(windowFrom, windowTo)
-                    .filter { AutomationPlatform.fromPackage(it.sourcePackage) == platform }
-                val recentMatches = recentInWindow.filter { recent ->
+                val candidatePool = if (parsed.amountMinor != null) {
+                    dao.findLiveTasksByAmountOrOriginal(namespace, parsed.transactionType, parsed.amountMinor)
+                } else {
+                    dao.findRecentLiveCandidatesForNamespace(namespace, parsed.transactionType)
+                }
+                val recentMatches = candidatePool.filter { recent ->
                     recent.id != unresolvedRefundPrimaryOwnerId && !isInactiveState(recent.state) && isSameUnidentifiedCallback(
                         existing = recent,
                         existingPayload = AutomationDraftPayload.fromJsonOrNull(recent.parsedJson, recent.extractedText),
@@ -877,39 +927,38 @@ class RecognitionRepository(
                 }
             }
 
+            // Delayed discount settlement refinement (no 5s limit, no prior non-blank merchant requirement).
             if (identityConflictAdvisory == null &&
                 parsed.pageType == PAGE_PAYMENT_SUCCESS &&
                 parsed.transactionType == TX_EXPENSE &&
                 parsed.amountMinor != null &&
-                parsed.discountMinor > 0L &&
-                !parsed.merchant.isNullOrBlank()
+                parsed.discountMinor > 0L
             ) {
                 val expectedOriginalAmount = runCatching { Math.addExact(parsed.amountMinor, parsed.discountMinor) }.getOrNull()
                 if (expectedOriginalAmount != null) {
-                    val refineFrom = snapshot.capturedAtEpochMs - DISCOUNT_SETTLE_REFINE_WINDOW_MS
-                    val refineTo = snapshot.capturedAtEpochMs + DISCOUNT_SETTLE_REFINE_WINDOW_MS
-                    val incomingMerchantNorm = parsed.merchant.trim()
-                    val samePkgCandidates = dao.recentTasksAcrossPackages(refineFrom, refineTo)
-                    for (existing in samePkgCandidates) {
-                        if (existing.state != STATE_NEEDS_REVIEW ||
-                            existing.sourcePackage != snapshot.packageName ||
-                            existing.pageType != PAGE_PAYMENT_SUCCESS
-                        ) {
-                            continue
-                        }
-                        val existingPayload = AutomationDraftPayload.fromJsonOrNull(existing.parsedJson, existing.extractedText) ?: continue
+                    val samePlatformCandidates = dao.findPendingTasksByOriginalAmount(
+                        namespace = namespace,
+                        txType = TX_EXPENSE,
+                        originalAmountMinor = expectedOriginalAmount,
+                    ).filter { existing ->
+                        if (existing.state != STATE_NEEDS_REVIEW || existing.pageType != PAGE_PAYMENT_SUCCESS) return@filter false
+                        val existingPayload = AutomationDraftPayload.fromJsonOrNull(existing.parsedJson, existing.extractedText)
+                            ?: return@filter false
                         if (compareNonRefundIdentityRoles(
                                 existing, existingPayload, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds,
                             ) == false
-                        ) continue
-                        val existingMerchantNorm = existingPayload.merchant?.trim()
-                        if (existingPayload.observedTransactionType != TX_EXPENSE ||
-                            existingPayload.discountMinor > 0L ||
-                            existingPayload.observedAmountMinor != expectedOriginalAmount ||
-                            !existingMerchantNorm.equals(incomingMerchantNorm, ignoreCase = true)
-                        ) {
-                            continue
-                        }
+                        ) return@filter false
+                        if (WeChatAccountMatcher.channelsConflict(
+                                existingPayload.paymentChannelHint, null, parsed.paymentChannelHint, parsed.ephemeralCardTail4, platform,
+                            )
+                        ) return@filter false
+                        existingPayload.observedTransactionType == TX_EXPENSE &&
+                            existingPayload.discountMinor <= 0L &&
+                            existingPayload.observedAmountMinor == expectedOriginalAmount &&
+                            RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(existingPayload.observedMerchant, parsed.merchant)
+                    }
+                    if (samePlatformCandidates.size == 1) {
+                        val existing = samePlatformCandidates.single()
                         val updatedAlert = mergeObservationIntoTask(
                             existing = existing,
                             parsed = parsed,
@@ -917,6 +966,7 @@ class RecognitionRepository(
                             now = now,
                             matchedAccountId = matchedAccount?.id,
                             activeAccounts = activeAccounts,
+                            preferMoreSpecificMerchant = true,
                             existingNamespace = namespace,
                             incomingNamespace = namespace,
                             allowDiscountAmountRefinement = true,
@@ -943,9 +993,7 @@ class RecognitionRepository(
 
             var hasUnlinkedCrossPlatformCandidate = false
             if (identityConflictAdvisory == null && parsed.pageType == PAGE_PAYMENT_SUCCESS && parsed.amountMinor != null) {
-                val crossFrom = snapshot.capturedAtEpochMs - CROSS_PLATFORM_DEDUP_WINDOW_MS
-                val crossTo = snapshot.capturedAtEpochMs + CROSS_PLATFORM_DEDUP_WINDOW_MS
-                val crossCandidates = dao.recentTasksAcrossPackages(crossFrom, crossTo)
+                val crossCandidates = dao.findLiveTasksAcrossPlatformsByAmount(parsed.transactionType, parsed.amountMinor)
                 for (existing in crossCandidates) {
                     if (isInactiveState(existing.state) || existing.pageType != PAGE_PAYMENT_SUCCESS) continue
                     val existingPlatform = AutomationPlatform.fromPackage(existing.sourcePackage) ?: continue
@@ -954,8 +1002,11 @@ class RecognitionRepository(
                     val existingObservedTxType = existingPayload.observedTransactionType?.ifBlank { null }
                     val existingAmount = existingPayload.observedAmountMinor
                     if (existingObservedTxType == null || existingObservedTxType != parsed.transactionType || existingAmount != parsed.amountMinor) continue
+                    val sameSharedTradeId = existingPayload.tradeId != null && parsed.tradeId != null && existingPayload.tradeId == parsed.tradeId
+                    val withinCheckoutSession = abs(existing.captureAt - snapshot.capturedAtEpochMs) <= AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
+                    if (!sameSharedTradeId && !withinCheckoutSession) continue
                     if (!hasCrossPlatformLinkEvidence(existingPlatform, existingPayload, existing.extractedText, platform, parsed)) {
-                        hasUnlinkedCrossPlatformCandidate = true
+                        if (withinCheckoutSession) hasUnlinkedCrossPlatformCandidate = true
                         continue
                     }
                     val updatedAlert = if (existing.state == STATE_NEEDS_REVIEW) {
@@ -1043,18 +1094,7 @@ class RecognitionRepository(
             val initialAccountSuggestedByMemory = matchedAccount == null && memorySuggestion.fallbackAccountId != null
             val initialCategoryId = memorySuggestion.categoryId
             val initialCategorySuggestedByMemory = initialCategoryId != null
-            val initialNote: String?
-            val initialNoteAutoGenerated: Boolean
-            val initialNoteSuggestedByMemory: Boolean
-            if (parsed.note.isNullOrBlank() && memorySuggestion.recommendedNote != null) {
-                initialNote = memorySuggestion.recommendedNote
-                initialNoteAutoGenerated = false
-                initialNoteSuggestedByMemory = true
-            } else {
-                initialNote = parsed.note
-                initialNoteAutoGenerated = parsed.noteAutoGenerated && !parsed.note.isNullOrBlank()
-                initialNoteSuggestedByMemory = false
-            }
+            // Memory rules only match category and fallback account; never overwrite or inject note (C8).
             val initialTagNames = if (foundation.isAutoChannelTagEnabledNow()) {
                 listOf(platform.shortName)
             } else {
@@ -1086,11 +1126,9 @@ class RecognitionRepository(
             ).copy(
                 toAccountId = matchedToAccount?.id,
                 categoryId = initialCategoryId,
-                note = initialNote,
-                noteAutoGenerated = initialNoteAutoGenerated,
                 accountSuggestedByMemory = initialAccountSuggestedByMemory,
                 categorySuggestedByMemory = initialCategorySuggestedByMemory,
-                noteSuggestedByMemory = initialNoteSuggestedByMemory,
+                noteSuggestedByMemory = false,
                 tagNames = initialTagNames,
                 meituanRetryObservedAt = if (platform == AutomationPlatform.MEITUAN && allowHistoryDetail &&
                     parsed.pageType == WeChatPaymentParser.PAGE_PAYMENT_SUCCESS && parsed.transactionType == TX_EXPENSE &&
@@ -1098,26 +1136,25 @@ class RecognitionRepository(
                     snapshot.checkoutAmountHintMinor == null && snapshot.detailMerchantHint == null
                 ) MeituanRetryObservation.validFirstTime(snapshot.meituanRetryObservedAt, snapshot.capturedAtEpochMs) else null,
             ).withLinkedIdentities(initialIdentities)
-            dao.insertTask(
-                RecognitionTask(
-                    id = taskId,
-                    sourcePackage = snapshot.packageName,
-                    pageType = parsed.pageType,
-                    state = STATE_NEEDS_REVIEW,
-                    captureAt = snapshot.capturedAtEpochMs,
-                    extractedText = normalizedEvidence.ifBlank { null },
-                    parsedJson = payload.toJson(),
-                    createdAt = now,
-                    updatedAt = now,
-                ),
+            val createdTask = RecognitionTask(
+                id = taskId,
+                sourcePackage = snapshot.packageName,
+                pageType = parsed.pageType,
+                state = STATE_NEEDS_REVIEW,
+                captureAt = snapshot.capturedAtEpochMs,
+                extractedText = normalizedEvidence.ifBlank { null },
+                parsedJson = payload.toJson(),
+                createdAt = now,
+                updatedAt = now,
             )
-            var wrotePrimaryIdentity = false
+            dao.insertTask(createdTask)
+            syncCandidateAndAliasIndexes(createdTask, payload, namespace)
             if (primaryTradeId != null) {
                 var existingPrimaryRow = dao.findIdentity(namespace, tradeIdentityKind, primaryTradeId)
                 if (existingPrimaryRow != null) {
                     val owner = dao.taskById(existingPrimaryRow.taskId)
                     if (owner == null || isInactiveState(owner.state)) {
-                        dao.deleteIdentitiesForTask(existingPrimaryRow.taskId)
+                        clearTaskIndexes(existingPrimaryRow.taskId)
                         existingPrimaryRow = null
                     }
                 }
@@ -1130,23 +1167,7 @@ class RecognitionRepository(
                             taskId = taskId,
                         ),
                     )
-                    wrotePrimaryIdentity = true
                 }
-            }
-            if (!wrotePrimaryIdentity &&
-                secondaryTradeIds.isEmpty() &&
-                fallbackAliasTradeIds.isEmpty() &&
-                nonRefundMerchantOrderNos.isEmpty() &&
-                parsed.syntheticDedupKey == null
-            ) {
-                dao.insertIdentity(
-                    RecognitionIdentity(
-                        namespace = namespace,
-                        identityKind = IDENTITY_CAPTURE_EVENT,
-                        identityValue = "${snapshot.capturedAtEpochMs}:$taskId",
-                        taskId = taskId,
-                    ),
-                )
             }
             ensureSupplementalIdentities(
                 namespace = namespace,
@@ -1163,7 +1184,7 @@ class RecognitionRepository(
             )
             IngestResult.CreatedDraft(
                 taskId = taskId,
-                merchant = parsed.merchant,
+                merchant = AutomationNoteSynthesizer.cleanSpecificMerchant(parsed.merchant) ?: payload.note ?: parsed.merchant,
                 amountMinor = parsed.amountMinor,
                 amountStatus = parsed.amountStatus,
                 pageType = parsed.pageType,
@@ -1184,6 +1205,8 @@ class RecognitionRepository(
                         backfillReason ?: HistoryBackfillReason.INSUFFICIENT_EVIDENCE
                     }
                 } else null,
+                isSuspectedDuplicate = !advisory.isNullOrBlank(),
+                advisoryNotice = advisory,
             )
         }.also { result ->
             val justObservedCheckout = snapshot.liveCheckoutAt?.let {
@@ -1206,10 +1229,86 @@ class RecognitionRepository(
     private fun isInactiveState(state: String): Boolean =
         state == STATE_DELETED || state == STATE_DISMISSED
 
+    private suspend fun clearTaskIndexes(taskId: String) {
+        dao.deleteIdentitiesForTask(taskId)
+        dao.deleteAliasesForTask(taskId)
+        dao.deleteCandidateIndexForTask(taskId)
+    }
+
+    private suspend fun syncCandidateAndAliasIndexes(
+        task: RecognitionTask,
+        payload: AutomationDraftPayload,
+        fallbackNamespace: String? = null,
+    ) {
+        if (isInactiveState(task.state)) {
+            clearTaskIndexes(task.id)
+            return
+        }
+        val ns = (AutomationPlatform.fromPackage(task.sourcePackage)?.id ?: fallbackNamespace ?: NAMESPACE_WECHAT)
+            .trim()
+            .uppercase()
+        val txType = payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType
+        val obsAmt = payload.observedAmountMinor
+        val obsDisc = payload.discountMinor.coerceAtLeast(0L)
+        val obsOrig = if (obsAmt != null) {
+            if (obsDisc > 0L) runCatching { Math.addExact(obsAmt, obsDisc) }.getOrNull() ?: obsAmt else obsAmt
+        } else null
+        dao.upsertCandidateIndex(
+            RecognitionCandidateIndex(
+                taskId = task.id,
+                namespace = ns,
+                txType = txType,
+                observedAmountMinor = obsAmt,
+                observedOriginalMinor = obsOrig,
+                observedTimeMs = payload.observedOccurredAt,
+                timeHasSeconds = payload.hasExactObservedTimeSeconds,
+                captureAt = task.captureAt,
+                normalizedMerchant = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(payload.observedMerchant),
+                syntheticKey = payload.syntheticDedupKey?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
+        if (AutomationDraftPayload.isReceiptType(txType)) {
+            val (platIds, fallbackIds) = extractRoleScopedRefundIds(task, payload, ns)
+            val primaryRef = payload.tradeId?.trim()?.takeIf { payload.tradeIdIsPrimaryRefundId && it.isNotEmpty() }
+            for (pid in platIds) {
+                val clean = pid.trim()
+                if (clean.isNotEmpty() && clean != primaryRef) {
+                    dao.insertAliasIndex(RecognitionAliasIndex(ns, ALIAS_REFUND_ORIGIN_TRADE_ID, clean, task.id))
+                }
+            }
+            for (fid in fallbackIds) {
+                val clean = fid.trim()
+                if (clean.isNotEmpty()) {
+                    dao.insertAliasIndex(RecognitionAliasIndex(ns, IDENTITY_REFUND_FALLBACK_ALIAS, clean, task.id))
+                }
+            }
+        } else {
+            val (_, merchIds) = ImportOperationKeys.extractNamespaceTypedTradeIds(
+                payload = payload,
+                extractedText = task.extractedText,
+                targetNamespace = ns,
+                taskSourcePackage = task.sourcePackage,
+            )
+            for (mid in merchIds) {
+                val clean = mid.trim()
+                if (clean.isNotEmpty()) {
+                    dao.insertAliasIndex(RecognitionAliasIndex(ns, IDENTITY_MERCHANT_ORDER_NO, clean, task.id))
+                }
+            }
+            for (scoped in payload.scopedMerchantOrderNos) {
+                val cleanNs = scoped.namespace.trim().uppercase()
+                val cleanVal = scoped.value.trim()
+                if (cleanNs.isNotEmpty() && cleanVal.isNotEmpty()) {
+                    dao.insertAliasIndex(RecognitionAliasIndex(cleanNs, IDENTITY_MERCHANT_ORDER_NO, cleanVal, task.id))
+                }
+            }
+        }
+    }
+
     private suspend fun resolveLiveOrCleanDeletedIdentity(identity: RecognitionIdentity): RecognitionTask? {
         val task = dao.taskById(identity.taskId)
         if (task == null || isInactiveState(task.state)) {
-            dao.deleteIdentitiesForTask(identity.taskId)
+            clearTaskIndexes(identity.taskId)
             return null
         }
         return task
@@ -1249,32 +1348,14 @@ class RecognitionRepository(
         if (derivedOfRaw != null && derivedOfRaw != rawFallback) {
             dao.deleteIdentityForTask(task.id, namespace, IDENTITY_REFUND_TRADE_ID, derivedOfRaw)
         }
-        val existingFallback = dao.findIdentity(namespace, IDENTITY_REFUND_FALLBACK_ALIAS, rawFallback)
-        if (existingFallback != null) {
-            val existingOwner = dao.taskById(existingFallback.taskId)
-            if (existingOwner == null || isInactiveState(existingOwner.state)) {
-                dao.deleteIdentitiesForTask(existingFallback.taskId)
-                dao.insertIdentity(
-                    RecognitionIdentity(
-                        namespace = namespace,
-                        identityKind = IDENTITY_REFUND_FALLBACK_ALIAS,
-                        identityValue = rawFallback,
-                        taskId = task.id,
-                        transactionId = task.savedTransactionId,
-                    ),
-                )
-            }
-        } else {
-            dao.insertIdentity(
-                RecognitionIdentity(
-                    namespace = namespace,
-                    identityKind = IDENTITY_REFUND_FALLBACK_ALIAS,
-                    identityValue = rawFallback,
-                    taskId = task.id,
-                    transactionId = task.savedTransactionId,
-                ),
-            )
-        }
+        dao.insertAliasIndex(
+            RecognitionAliasIndex(
+                namespace = namespace.uppercase(),
+                aliasKind = IDENTITY_REFUND_FALLBACK_ALIAS,
+                aliasValue = rawFallback,
+                taskId = task.id,
+            ),
+        )
         val upperNs = namespace.uppercase()
         val rebuiltLinked = buildList {
             for (item in payload.linkedIdentities) {
@@ -1830,29 +1911,21 @@ class RecognitionRepository(
         if (pkExactTask != null) {
             exactCandidatesById[pkExactTask.id] = pkExactTask
         }
-        if (isRefundParsed) {
+        if (parsed.amountMinor != null) {
             val exactSec = parsed.occurredAtEpochMs / 1000L
-            for (activeTask in dao.activeTasks()) {
-                if (AutomationPlatform.fromPackage(activeTask.sourcePackage) != platform) continue
-                if (activeTask.id in exactCandidatesById) continue
-                val p = AutomationDraftPayload.fromJsonOrNull(activeTask.parsedJson, activeTask.extractedText)
-                    ?: continue
-                val pObservedType = p.observedTransactionType?.ifBlank { null } ?: p.transactionType
-                if (!AutomationDraftPayload.isReceiptType(pObservedType)) continue
-                val hasLinkedExact = p.linkedIdentities.any {
-                    it.namespace.equals(namespace, ignoreCase = true) &&
-                        it.identityKind == IDENTITY_EXACT_TIME_AMOUNT &&
-                        it.identityValue == exactTimeAmountKey
-                }
-                val hasObservedExact = p.hasTrustedRefundTime &&
-                    p.observedOccurredAt != null &&
-                    (p.observedOccurredAt / 1000L) == exactSec &&
-                    p.observedAmountMinor == parsed.amountMinor
-                if (hasLinkedExact || hasObservedExact) {
-                    exactCandidatesById[activeTask.id] = activeTask
-                }
+            val secStart = exactSec * 1000L
+            val secEnd = secStart + 999L
+            for (indexedTask in dao.findLiveTasksByTimeAndAmount(
+                namespace = namespace,
+                txType = parsed.transactionType,
+                amountMinor = parsed.amountMinor,
+                fromTimeMs = secStart,
+                toTimeMs = secEnd,
+            )) {
+                exactCandidatesById.putIfAbsent(indexedTask.id, indexedTask)
             }
         }
+        val hadAnyRawExactCandidate = exactCandidatesById.isNotEmpty()
         val compatibleExactMatches = exactCandidatesById.values.filter { candidate ->
             if (candidate.id == unresolvedRefundPrimaryOwnerId) return@filter false
             val existingPayload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
@@ -1887,7 +1960,7 @@ class RecognitionRepository(
                 )
             }
         }
-        val collided = pkExactTask != null && compatibleExactMatches.isEmpty()
+        val collided = hadAnyRawExactCandidate && compatibleExactMatches.isEmpty()
         if (compatibleExactMatches.size > 1 && isRefundParsed) {
             return ExactTimeMatchOutcome.Continue(
                 collided = collided,
@@ -1963,6 +2036,9 @@ class RecognitionRepository(
             fromCaptureAt = windowFrom,
             toCaptureAt = windowTo,
         )
+        if (windowCandidates.isEmpty()) {
+            return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = null, reason = null)
+        }
 
         suspend fun eligiblePayload(candidate: RecognitionTask): AutomationDraftPayload? {
             if (candidate.id == unresolvedRefundPrimaryOwnerId || candidate.captureAt > ctx.snapshot.capturedAtEpochMs) {
@@ -1982,8 +2058,9 @@ class RecognitionRepository(
                 )
             ) return null
             val identities = dao.identitiesForTask(candidate.id)
+            val aliases = dao.aliasesForTask(candidate.id)
             return payload.takeIf {
-                RecognitionIdentityHelpers.isUnboundPaymentSuccessCandidate(candidate, it, identities)
+                RecognitionIdentityHelpers.isUnboundPaymentSuccessCandidate(candidate, it, identities, aliases)
             }
         }
 
@@ -1996,7 +2073,14 @@ class RecognitionRepository(
             val outerMerchantless = ArrayList<RecognitionTask>()
             val originalPriceMatches = ArrayList<RecognitionTask>()
             val conflictingMerchantMatches = ArrayList<RecognitionTask>()
+            var sameAmountOrOriginalWindowCount = 0
             for (candidate in windowCandidates) {
+                val rawPayload = AutomationDraftPayload.fromJsonOrNull(candidate.parsedJson, candidate.extractedText)
+                if (rawPayload != null &&
+                    RecognitionIdentityHelpers.matchesHistoryBackfillAmount(rawPayload, parsed.amountMinor, expectedOriginalAmount)
+                ) {
+                    sameAmountOrOriginalWindowCount++
+                }
                 val candidatePayload = eligiblePayload(candidate) ?: continue
                 val merchantMatch = RecognitionIdentityHelpers.classifyHistoryBackfillMerchant(
                     existingObserved = candidatePayload.observedMerchant,
@@ -2033,16 +2117,44 @@ class RecognitionRepository(
                         originalPriceMatches.add(candidate)
                 }
             }
-            val uniqueMatchedTarget = if (!isOrderOrCreationLabel &&
+            val uniqueMerchantlessBackfillTarget = if (
+                corroboratedMeituanTarget == null &&
+                innerMerchantless.size == 1 &&
+                sameAmountOrOriginalWindowCount == 1 &&
+                !exactTimeAmountKeyCollided &&
+                innerMerchantMatched.isEmpty() &&
+                outerMerchantMatched.isEmpty() &&
+                outerMerchantless.isEmpty() &&
+                originalPriceMatches.isEmpty() &&
+                conflictingMerchantMatches.isEmpty() &&
+                RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsed.merchant) != null
+            ) {
+                val singleCandidate = innerMerchantless.single()
+                val singlePayload = AutomationDraftPayload.fromJsonOrNull(singleCandidate.parsedJson, singleCandidate.extractedText)
+                singleCandidate.takeIf {
+                    singlePayload != null &&
+                        DraftFieldKeys.MERCHANT !in singlePayload.editedFields &&
+                        WeChatAccountMatcher.sameKnownChannelOrBank(
+                            hintA = singlePayload.paymentChannelHint,
+                            hintB = parsed.paymentChannelHint,
+                            tail4B = parsed.ephemeralCardTail4,
+                            platform = ctx.platform,
+                        )
+                }
+            } else {
+                null
+            }
+            val uniqueMatchedTarget = if (
                 innerMerchantMatched.size == 1 &&
                 outerMerchantMatched.isEmpty() &&
                 innerMerchantless.isEmpty() &&
                 outerMerchantless.isEmpty() &&
-                originalPriceMatches.isEmpty()
+                originalPriceMatches.isEmpty() &&
+                conflictingMerchantMatches.isEmpty()
             ) {
                 innerMerchantMatched.single()
             } else {
-                corroboratedMeituanTarget
+                corroboratedMeituanTarget ?: uniqueMerchantlessBackfillTarget
             }
             if (uniqueMatchedTarget != null) {
                 return when (
@@ -2079,13 +2191,13 @@ class RecognitionRepository(
                 else -> null
             }
             val reason = when {
-                isOrderOrCreationLabel -> HistoryBackfillReason.ORDER_TIME
                 totalCompatibleEqual >= 2 || (totalCompatibleEqual > 0 && originalPriceMatches.isNotEmpty()) ->
                     HistoryBackfillReason.MULTIPLE_RESULTS
-                merchantlessBlocker != null -> merchantlessBlocker
                 originalPriceMatches.isNotEmpty() -> HistoryBackfillReason.ORIGINAL_PRICE
                 outerMerchantMatched.isNotEmpty() || outerMerchantless.isNotEmpty() -> HistoryBackfillReason.OUTSIDE_WINDOW
                 conflictingMerchantMatches.isNotEmpty() -> HistoryBackfillReason.MERCHANT_DIFFERENT
+                merchantlessBlocker != null -> merchantlessBlocker
+                isOrderOrCreationLabel -> HistoryBackfillReason.ORDER_TIME
                 else -> HistoryBackfillReason.NO_ELIGIBLE_RESULT
             }
             return HistoryBackfillOutcome.Continue(conflictAdvisory = null, backfillAdvisory = advisory, reason = reason)
@@ -2093,7 +2205,13 @@ class RecognitionRepository(
             val hasMinuteCandidate = windowCandidates.any { eligiblePayload(it) != null }
             return HistoryBackfillOutcome.Continue(
                 conflictAdvisory = null,
-                reason = if (isOrderOrCreationLabel) HistoryBackfillReason.ORDER_TIME else HistoryBackfillReason.MINUTE_ONLY,
+                reason = if (!hasMinuteCandidate) {
+                    null
+                } else if (isOrderOrCreationLabel) {
+                    HistoryBackfillReason.ORDER_TIME
+                } else {
+                    HistoryBackfillReason.MINUTE_ONLY
+                },
                 backfillAdvisory = if (hasMinuteCandidate) {
                     "支付分钟内存在同金额支付记录，因时间仅精确到分钟，已保留草稿请核对是否重复"
                 } else {
@@ -2129,29 +2247,18 @@ class RecognitionRepository(
         )
         if (classifyNonRefundTradeIdentity(state) == NonRefundIdentityMatch.MERCHANT_ONLY_IGNORE) {
             dao.deleteIdentityForTask(owner.id, namespace, IDENTITY_TRADE_ID, tradeId)
-            var existingMerch = dao.findIdentity(namespace, IDENTITY_MERCHANT_ORDER_NO, tradeId)
-            if (existingMerch != null) {
-                val merchOwner = dao.taskById(existingMerch.taskId)
-                if (merchOwner == null || isInactiveState(merchOwner.state)) {
-                    dao.deleteIdentitiesForTask(existingMerch.taskId)
-                    existingMerch = null
-                }
-            }
-            if (existingMerch == null) {
-                dao.insertIdentity(
-                    RecognitionIdentity(
-                        namespace = namespace,
-                        identityKind = IDENTITY_MERCHANT_ORDER_NO,
-                        identityValue = tradeId,
-                        taskId = owner.id,
-                        transactionId = owner.savedTransactionId,
-                    ),
-                )
-            }
+            dao.insertAliasIndex(
+                RecognitionAliasIndex(
+                    namespace = namespace.uppercase(),
+                    aliasKind = IDENTITY_MERCHANT_ORDER_NO,
+                    aliasValue = tradeId,
+                    taskId = owner.id,
+                ),
+            )
             existing = dao.findIdentity(namespace, IDENTITY_TRADE_ID, tradeId) ?: return false
             val refreshedOwner = dao.taskById(existing.taskId)
             if (refreshedOwner == null || isInactiveState(refreshedOwner.state)) {
-                dao.deleteIdentitiesForTask(existing.taskId)
+                clearTaskIndexes(existing.taskId)
                 return false
             }
             return refreshedOwner.id != targetTaskId
@@ -2193,8 +2300,6 @@ class RecognitionRepository(
         val samePlatform = existingNamespace.equals(incomingNamespace, ignoreCase = true)
         val ledgerDao = database.ledger()
         val savedTx = ledgerDao.liveTransaction(savedTxId)?.checked()
-        val payloadObservedType = currentPayload?.observedTransactionType?.ifBlank { null }
-            ?: currentPayload?.transactionType
 
         val confidenceOk = when (matchSource) {
             SavedMatchSource.OFFICIAL_TRADE_ID -> nonRefundPrimaryIsPlatform && primaryTradeId != null
@@ -2209,168 +2314,38 @@ class RecognitionRepository(
             SavedMatchSource.ALIAS_OR_OTHER -> false
         }
 
-        val bodyEligible = samePlatform &&
-            parsed.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL &&
-            parsed.transactionType == TX_EXPENSE &&
-            parsed.amountMinor != null &&
-            currentPayload != null &&
-            payloadObservedType == TX_EXPENSE &&
-            latestTask.baseTransactionVersion != null &&
-            savedTx != null &&
-            savedTx.source == SOURCE_AUTOMATION &&
-            savedTx.type == TX_EXPENSE &&
-            savedTx.version == latestTask.baseTransactionVersion &&
-            savedTx.settlementMinor == parsed.amountMinor &&
-            confidenceOk
-
-        var bodyChanged = false
-        var nextBaseTxVersion: Long? = null
-        if (bodyEligible) {
-            val tx = savedTx
-            val payload = currentPayload
-            val nextNote = if (DraftFieldKeys.NOTE !in payload.editedFields &&
-                tx.note.isNullOrBlank() &&
-                !parsed.note.isNullOrBlank() &&
-                !parsed.noteAutoGenerated
-            ) {
-                parsed.note.trim().takeIf { it.isNotEmpty() } ?: tx.note
-            } else {
-                tx.note
-            }
-
-            val existingItems = ledgerDao.items(tx.id)
-            val parsedItemNames = parsed.itemNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            val canEnrichItems = DraftFieldKeys.ITEMS !in payload.editedFields &&
-                existingItems.isEmpty() &&
-                parsedItemNames.isNotEmpty()
-
-            val incomingDiscount = parsed.discountMinor.coerceAtLeast(0L)
-            val nextDiscountMinor = if (DraftFieldKeys.DISCOUNT !in payload.editedFields &&
-                tx.discountMinor == 0L &&
-                incomingDiscount > 0L
-            ) {
-                incomingDiscount
-            } else {
-                tx.discountMinor
-            }
-
-            val savedMerchantNorm = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(tx.merchant)
-            val parsedMerchantClean = parsed.merchant?.trim()?.takeIf { it.isNotEmpty() }
-            val parsedMerchantNorm = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(parsedMerchantClean)
-            val nextMerchant = if (DraftFieldKeys.MERCHANT !in payload.editedFields &&
-                savedMerchantNorm == null &&
-                parsedMerchantNorm != null
-            ) {
-                parsedMerchantClean
-            } else {
-                tx.merchant
-            }
-
-            var nextOccurredAt = tx.occurredAt
-            var nextUtcOffsetMin = tx.utcOffsetMin
-            var nextTimePrecision = tx.timePrecision
-            var timeEntryAccountId: Long? = null
-            if (DraftFieldKeys.OCCURRED_AT !in payload.editedFields &&
-                tx.timePrecision != "EXACT" &&
-                !payload.timeEvidenced &&
-                parsed.timeEvidenced &&
-                parsed.timeHasSeconds &&
-                RecognitionIdentityHelpers.isStrictHistoryPaymentTimeLabel(parsed.matchedTimeLabel)
-            ) {
-                val txEntries = ledgerDao.entries(tx.id)
-                val singleEntry = txEntries.singleOrNull()?.takeIf { it.role == "SINGLE" }
-                if (singleEntry != null && !singleEntry.reconciled) {
-                    val entryAccount = database.foundation().account(singleEntry.accountId)
-                    if (entryAccount != null &&
-                        entryAccount.nature == "ASSET" &&
-                        tx.occurredAt >= entryAccount.openingAt &&
-                        parsed.occurredAtEpochMs >= entryAccount.openingAt
-                    ) {
-                        val candidateOffsetMin = ZoneId.systemDefault().rules
-                            .getOffset(Instant.ofEpochMilli(parsed.occurredAtEpochMs)).totalSeconds / 60
-                        val oldZone = if (tx.utcOffsetMin in -840..840) {
-                            ZoneOffset.ofTotalSeconds(tx.utcOffsetMin * 60)
-                        } else {
-                            ZoneId.systemDefault()
-                        }
-                        val newZone = ZoneOffset.ofTotalSeconds(candidateOffsetMin * 60)
-                        val sameLocalDay = Instant.ofEpochMilli(tx.occurredAt).atZone(oldZone).toLocalDate() ==
-                            Instant.ofEpochMilli(parsed.occurredAtEpochMs).atZone(newZone).toLocalDate()
-                        val hasTxLocation = tx.locationName != null ||
-                            tx.locationAddress != null ||
-                            tx.latitude != null ||
-                            tx.longitude != null
-                        val locationCompatible = !hasTxLocation ||
-                            payload.locationMeasuredAt == null ||
-                            isNearBillTime(payload.locationMeasuredAt, parsed.occurredAtEpochMs)
-                        if (sameLocalDay && locationCompatible) {
-                            nextOccurredAt = parsed.occurredAtEpochMs
-                            nextUtcOffsetMin = candidateOffsetMin
-                            nextTimePrecision = "EXACT"
-                            timeEntryAccountId = singleEntry.accountId
-                        }
-                    }
-                }
-            }
-
-            bodyChanged = nextOccurredAt != tx.occurredAt ||
-                nextUtcOffsetMin != tx.utcOffsetMin ||
-                nextTimePrecision != tx.timePrecision ||
-                nextMerchant != tx.merchant ||
-                nextNote != tx.note ||
-                nextDiscountMinor != tx.discountMinor ||
-                canEnrichItems
-            if (bodyChanged) {
-                val nextTxVersion = Math.addExact(tx.version, 1L)
-                check(
-                    ledgerDao.enrichSavedAutomationTransaction(
-                        id = tx.id,
-                        expectedVersion = tx.version,
-                        nextVersion = nextTxVersion,
-                        expectedSettlementMinor = tx.settlementMinor,
-                        occurredAt = nextOccurredAt,
-                        utcOffsetMin = nextUtcOffsetMin,
-                        timePrecision = nextTimePrecision,
-                        merchant = nextMerchant,
-                        note = nextNote,
-                        discountMinor = nextDiscountMinor,
-                        updatedAt = now,
-                    ) == 1,
-                ) { "账单已更新，请重试" }
-                if (canEnrichItems) {
-                    ledgerDao.insertItems(
-                        parsedItemNames.mapIndexed { idx, name ->
-                            TransactionItem(
-                                transactionId = tx.id,
-                                lineNo = Math.addExact(idx, 1),
-                                productName = name,
-                                categoryId = null,
-                                source = "MANUAL",
-                            )
-                        },
-                    )
-                }
-                if (nextOccurredAt != tx.occurredAt && timeEntryAccountId != null) {
-                    requireNotNull(ledgerDao.balanceSource(timeEntryAccountId)).balance(Long.MAX_VALUE)
-                }
-                nextBaseTxVersion = nextTxVersion
-            }
-        }
+        // C4: Already-posted (SAVED) bills are NEVER silently rewritten in the background;
+        // only reliable trade IDs and observation indexes are silently bound so future opens skip cleanly.
 
         val recordedIdentities = ArrayList<LinkedRecognitionIdentity>(
             3 + allTradeIds.size + nonRefundMerchantOrderNos.size,
         )
         suspend fun insertSavedIdentityIfFree(kind: String, value: String?) {
-            if (value == null) return
-            val existing = dao.findIdentity(incomingNamespace, kind, value)
+            val cleanVal = value?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (kind == IDENTITY_MERCHANT_ORDER_NO || kind == IDENTITY_REFUND_FALLBACK_ALIAS) {
+                dao.insertAliasIndex(
+                    RecognitionAliasIndex(
+                        namespace = incomingNamespace.uppercase(),
+                        aliasKind = kind,
+                        aliasValue = cleanVal,
+                        taskId = latestTask.id,
+                    ),
+                )
+                recordedIdentities += LinkedRecognitionIdentity(incomingNamespace, kind, cleanVal)
+                return
+            }
+            if (kind != IDENTITY_TRADE_ID && kind != IDENTITY_REFUND_TRADE_ID) {
+                recordedIdentities += LinkedRecognitionIdentity(incomingNamespace, kind, cleanVal)
+                return
+            }
+            val existing = dao.findIdentity(incomingNamespace, kind, cleanVal)
             if (existing != null) {
                 val owner = dao.taskById(existing.taskId)
                 if (owner == null || isInactiveState(owner.state)) {
-                    dao.deleteIdentitiesForTask(existing.taskId)
+                    clearTaskIndexes(existing.taskId)
                 } else {
-                    val isSharedAliasKind = kind == IDENTITY_MERCHANT_ORDER_NO
-                    if (owner.id == latestTask.id || isSharedAliasKind) {
-                        recordedIdentities += LinkedRecognitionIdentity(incomingNamespace, kind, value)
+                    if (owner.id == latestTask.id) {
+                        recordedIdentities += LinkedRecognitionIdentity(incomingNamespace, kind, cleanVal)
                     }
                     return
                 }
@@ -2379,12 +2354,12 @@ class RecognitionRepository(
                 RecognitionIdentity(
                     namespace = incomingNamespace,
                     identityKind = kind,
-                    identityValue = value,
+                    identityValue = cleanVal,
                     taskId = latestTask.id,
                     transactionId = savedTxId,
                 ),
             )
-            recordedIdentities += LinkedRecognitionIdentity(incomingNamespace, kind, value)
+            recordedIdentities += LinkedRecognitionIdentity(incomingNamespace, kind, cleanVal)
         }
         allTradeIds.forEach { insertSavedIdentityIfFree(IDENTITY_TRADE_ID, it) }
         nonRefundMerchantOrderNos.forEach { insertSavedIdentityIfFree(IDENTITY_MERCHANT_ORDER_NO, it) }
@@ -2456,27 +2431,16 @@ class RecognitionRepository(
                 observedMerchant = enrichedObservedMerchant,
                 observedOccurredAt = if (shouldUpdateObservedTime) parsed.occurredAtEpochMs else payloadAfterPromoted.observedOccurredAt,
                 observedTimeHasSeconds = if (shouldUpdateObservedTime) parsed.timeHasSeconds else payloadAfterPromoted.observedTimeHasSeconds,
-                timeEvidenced = if (shouldUpdateObservedTime) {
-                    payloadAfterPromoted.timeEvidenced || (DraftFieldKeys.OCCURRED_AT !in payloadAfterPromoted.editedFields)
+                observedTimeLabel = if (shouldUpdateObservedTime) {
+                    parsed.matchedTimeLabel?.trim()?.takeIf { it.isNotEmpty() } ?: payloadAfterPromoted.observedTimeLabel
                 } else {
-                    payloadAfterPromoted.timeEvidenced
+                    payloadAfterPromoted.observedTimeLabel ?: parsed.matchedTimeLabel?.trim()?.takeIf { it.isNotEmpty() }
                 },
+                timeEvidenced = if (shouldUpdateObservedTime) true else payloadAfterPromoted.timeEvidenced,
             )
 
             val metadataChanged = updatedMetadataPayload != currentPayload
-            if (bodyChanged) {
-                check(
-                    dao.updateSavedTaskEnrichment(
-                        id = latestTask.id,
-                        expectedVersion = latestTask.version,
-                        nextVersion = Math.addExact(latestTask.version, 1L),
-                        expectedTransactionId = savedTxId,
-                        nextBaseTransactionVersion = nextBaseTxVersion!!,
-                        parsedJson = updatedMetadataPayload.toJson(),
-                        updatedAt = now,
-                    ) == 1,
-                ) { "并发更新识别任务失败" }
-            } else if (metadataChanged) {
+            if (metadataChanged) {
                 check(
                     dao.updateTaskParsedJson(
                         id = latestTask.id,
@@ -2487,8 +2451,7 @@ class RecognitionRepository(
                     ) == 1,
                 ) { "并发更新识别任务失败" }
             }
-        } else if (bodyChanged) {
-            error("已入账任务缺少可更新载荷")
+            syncCandidateAndAliasIndexes(latestTask, updatedMetadataPayload, incomingNamespace)
         }
         return SavedEnrichOutcome.SAVED
     }
@@ -2514,15 +2477,33 @@ class RecognitionRepository(
             3 + tradeIds.size + fallbackAliasTradeIds.size + merchantOrderNos.size,
         )
         suspend fun insertIdentityIfFree(kind: String, value: String?) {
-            if (value == null) return
-            var existing = dao.findIdentity(namespace, kind, value)
+            val cleanVal = value?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            val isRefundOriginAlias = kind == IDENTITY_REFUND_TRADE_ID && cleanVal != promotedPrimaryRefundTradeId
+            if (kind == IDENTITY_MERCHANT_ORDER_NO || kind == IDENTITY_REFUND_FALLBACK_ALIAS || isRefundOriginAlias) {
+                val aliasKind = if (isRefundOriginAlias) ALIAS_REFUND_ORIGIN_TRADE_ID else kind
+                dao.insertAliasIndex(
+                    RecognitionAliasIndex(
+                        namespace = namespace.uppercase(),
+                        aliasKind = aliasKind,
+                        aliasValue = cleanVal,
+                        taskId = taskId,
+                    ),
+                )
+                recordedIdentities += LinkedRecognitionIdentity(namespace, kind, cleanVal)
+                return
+            }
+            if (kind != IDENTITY_TRADE_ID && kind != IDENTITY_REFUND_TRADE_ID) {
+                recordedIdentities += LinkedRecognitionIdentity(namespace, kind, cleanVal)
+                return
+            }
+            var existing = dao.findIdentity(namespace, kind, cleanVal)
             if (existing != null && kind == IDENTITY_REFUND_TRADE_ID) {
                 val owner = dao.taskById(existing.taskId)
                 if (owner != null && !isInactiveState(owner.state) &&
-                    isBlockedLegacyFallbackIdentityMatch(owner, namespace, value)
+                    isBlockedLegacyFallbackIdentityMatch(owner, namespace, cleanVal)
                 ) {
                     cleanupLegacyFallbackIdentitiesForTask(owner, namespace)
-                    existing = dao.findIdentity(namespace, kind, value)
+                    existing = dao.findIdentity(namespace, kind, cleanVal)
                 }
             }
             if (existing != null && kind == IDENTITY_TRADE_ID) {
@@ -2531,7 +2512,7 @@ class RecognitionRepository(
                     val state = TradeIdentityState(
                         namespace = namespace,
                         identityKind = IDENTITY_TRADE_ID,
-                        identityValue = value,
+                        identityValue = cleanVal,
                         taskState = owner.state,
                         transactionId = owner.savedTransactionId,
                         transactionDeleted = null,
@@ -2540,40 +2521,26 @@ class RecognitionRepository(
                         taskSourcePackage = owner.sourcePackage,
                     )
                     if (classifyNonRefundTradeIdentity(state) == NonRefundIdentityMatch.MERCHANT_ONLY_IGNORE) {
-                        dao.deleteIdentityForTask(owner.id, namespace, IDENTITY_TRADE_ID, value)
-                        var existingMerch = dao.findIdentity(namespace, IDENTITY_MERCHANT_ORDER_NO, value)
-                        if (existingMerch != null) {
-                            val merchOwner = dao.taskById(existingMerch.taskId)
-                            if (merchOwner == null || isInactiveState(merchOwner.state)) {
-                                dao.deleteIdentitiesForTask(existingMerch.taskId)
-                                existingMerch = null
-                            }
-                        }
-                        if (existingMerch == null) {
-                            dao.insertIdentity(
-                                RecognitionIdentity(
-                                    namespace = namespace,
-                                    identityKind = IDENTITY_MERCHANT_ORDER_NO,
-                                    identityValue = value,
-                                    taskId = owner.id,
-                                    transactionId = owner.savedTransactionId,
-                                ),
-                            )
-                        }
-                        existing = dao.findIdentity(namespace, kind, value)
+                        dao.deleteIdentityForTask(owner.id, namespace, IDENTITY_TRADE_ID, cleanVal)
+                        dao.insertAliasIndex(
+                            RecognitionAliasIndex(
+                                namespace = namespace.uppercase(),
+                                aliasKind = IDENTITY_MERCHANT_ORDER_NO,
+                                aliasValue = cleanVal,
+                                taskId = owner.id,
+                            ),
+                        )
+                        existing = dao.findIdentity(namespace, kind, cleanVal)
                     }
                 }
             }
             if (existing != null) {
                 val owner = dao.taskById(existing.taskId)
                 if (owner == null || isInactiveState(owner.state)) {
-                    dao.deleteIdentitiesForTask(existing.taskId)
+                    clearTaskIndexes(existing.taskId)
                 } else {
-                    val isSharedAliasKind = kind == IDENTITY_REFUND_FALLBACK_ALIAS ||
-                        kind == IDENTITY_MERCHANT_ORDER_NO ||
-                        (kind == IDENTITY_REFUND_TRADE_ID && value != promotedPrimaryRefundTradeId)
-                    if (owner.id == taskId || isSharedAliasKind) {
-                        recordedIdentities += LinkedRecognitionIdentity(namespace, kind, value)
+                    if (owner.id == taskId) {
+                        recordedIdentities += LinkedRecognitionIdentity(namespace, kind, cleanVal)
                     }
                     return
                 }
@@ -2582,12 +2549,12 @@ class RecognitionRepository(
                 RecognitionIdentity(
                     namespace = namespace,
                     identityKind = kind,
-                    identityValue = value,
+                    identityValue = cleanVal,
                     taskId = taskId,
                     transactionId = transactionId,
                 ),
             )
-            recordedIdentities += LinkedRecognitionIdentity(namespace, kind, value)
+            recordedIdentities += LinkedRecognitionIdentity(namespace, kind, cleanVal)
         }
         tradeIds.forEach { id -> insertIdentityIfFree(tradeIdentityKind, id) }
         fallbackAliasTradeIds.forEach { id -> insertIdentityIfFree(IDENTITY_REFUND_FALLBACK_ALIAS, id) }
@@ -2668,6 +2635,7 @@ class RecognitionRepository(
                         ) == 1,
                     ) { "并发更新识别任务失败" }
                 }
+                syncCandidateAndAliasIndexes(latestTask, updatedPayload, namespace)
             }
         }
     }
@@ -2783,7 +2751,9 @@ class RecognitionRepository(
                 updatedAt = now,
             ) == 1,
         ) { "草稿已更新，请重新打开" }
-        requireNotNull(dao.taskById(taskId))
+        val refreshed = requireNotNull(dao.taskById(taskId))
+        syncCandidateAndAliasIndexes(refreshed, nextPayload)
+        refreshed
     }
 
     suspend fun dismissDraft(taskId: String, expectedVersion: Long) {
@@ -2822,6 +2792,196 @@ class RecognitionRepository(
         WeChatAccessibilityService.notifyDraftDismissed()
     }
 
+    /**
+     * Dedicated suspected-duplicate resolution ("是同一笔", C7 / R10):
+     * Binds newly discovered reliable trade/merchant IDs from [taskId] onto the matching live task
+     * so future reopens of the same detail page skip silently, then dismisses [taskId].
+     */
+    suspend fun resolveSuspectedDuplicateAsSame(taskId: String): Boolean = ingestMutex.withLock {
+        val resolved = database.withTransaction {
+            val current = dao.taskById(taskId) ?: return@withTransaction false
+            if (current.state != STATE_NEEDS_REVIEW) return@withTransaction false
+            val now = System.currentTimeMillis()
+            val payload = AutomationDraftPayload.fromJsonOrNull(current.parsedJson, current.extractedText)
+            val currentIdentities = dao.identitiesForTask(current.id)
+            val currentAliases = dao.aliasesForTask(current.id)
+            val platform = AutomationPlatform.fromPackage(current.sourcePackage)
+            val ns = platform?.id ?: NAMESPACE_WECHAT
+            val obsType = payload?.observedTransactionType?.ifBlank { null } ?: payload?.transactionType ?: TX_EXPENSE
+            val obsAmt = payload?.observedAmountMinor ?: payload?.amountMinor
+            val originalAmt = if (payload != null && obsAmt != null && payload.discountMinor > 0L) {
+                runCatching { Math.addExact(obsAmt, payload.discountMinor) }.getOrNull()
+            } else {
+                null
+            }
+            val candidateAmounts = listOfNotNull(obsAmt, originalAmt).distinct()
+            val refTime = payload?.observedOccurredAt ?: payload?.occurredAt ?: current.captureAt
+
+            fun candidateTimeOf(other: RecognitionTask): Long {
+                val op = AutomationDraftPayload.fromJsonOrNull(other.parsedJson, other.extractedText)
+                return op?.observedOccurredAt ?: other.captureAt
+            }
+
+            fun sortCandidates(list: List<RecognitionTask>): List<RecognitionTask> =
+                list.sortedWith(
+                    compareBy<RecognitionTask> { if (it.state == STATE_SAVED) 0 else 1 }
+                        .thenBy { other -> abs(candidateTimeOf(other) - refTime) },
+                )
+
+            val target = if (payload != null && candidateAmounts.isNotEmpty()) {
+                val sameNsRaw = candidateAmounts
+                    .flatMap { amt -> dao.findLiveTasksByAmountOrOriginal(ns, obsType, amt) }
+                    .distinctBy { it.id }
+                    .filter { other ->
+                        other.id != current.id &&
+                            abs(candidateTimeOf(other) - refTime) <= HISTORY_ORDER_TIME_ADVISORY_LAG_MS
+                    }
+                val tier1 = sameNsRaw.filter { other ->
+                    val op = AutomationDraftPayload.fromJsonOrNull(other.parsedJson, other.extractedText)
+                        ?: return@filter false
+                    val otherType = op.observedTransactionType?.ifBlank { null } ?: op.transactionType
+                    if (otherType != obsType) return@filter false
+                    if (platform != null && WeChatAccountMatcher.channelsConflict(
+                            op.paymentChannelHint, null, payload.paymentChannelHint, null, platform,
+                        )
+                    ) return@filter false
+                    RecognitionIdentityHelpers.areExactSecondMerchantsCompatible(op.observedMerchant, payload.observedMerchant)
+                }
+                val crossPlatformRaw = candidateAmounts
+                    .flatMap { amt -> dao.findLiveTasksAcrossPlatformsByAmount(obsType, amt) }
+                    .distinctBy { it.id }
+                    .filter { other ->
+                        other.id != current.id &&
+                            abs(candidateTimeOf(other) - refTime) <= SAME_AMOUNT_ADVISORY_WINDOW_MS
+                    }
+                sortCandidates(tier1).firstOrNull()
+                    ?: sortCandidates(sameNsRaw).firstOrNull()
+                    ?: sortCandidates(crossPlatformRaw).firstOrNull()
+            } else {
+                null
+            }
+
+            if (payload != null && target != null) {
+                // CRITICAL: Dismiss current FIRST so all recognition_identity primary keys held by current
+                // are released BEFORE binding them onto target!
+                dismissDraftInTransaction(current.id, current.version, now)
+
+                val isRefund = AutomationDraftPayload.isReceiptType(obsType)
+                val kind = if (isRefund) IDENTITY_REFUND_TRADE_ID else IDENTITY_TRADE_ID
+                val primaryId = payload.tradeId?.trim()?.takeIf {
+                    it.isNotEmpty() && (if (isRefund) payload.tradeIdIsPrimaryRefundId else !payload.tradeIdIsFallbackMerchantAlias)
+                } ?: currentIdentities.firstOrNull { it.identityKind == kind }?.identityValue?.trim()?.takeIf { it.isNotEmpty() }
+                val platIds = buildList {
+                    if (primaryId != null) add(primaryId)
+                    payload.platformTradeIds.map { it.trim() }.filter { it.isNotEmpty() }.forEach(::add)
+                    currentIdentities
+                        .filter { it.identityKind == IDENTITY_TRADE_ID || it.identityKind == IDENTITY_REFUND_TRADE_ID }
+                        .map { it.identityValue.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach(::add)
+                }.distinct()
+                val merchNos = buildList {
+                    payload.merchantOrderNos.map { it.trim() }.filter { it.isNotEmpty() }.forEach(::add)
+                    currentAliases
+                        .filter { it.aliasKind == IDENTITY_MERCHANT_ORDER_NO || it.aliasKind == IDENTITY_REFUND_FALLBACK_ALIAS }
+                        .map { it.aliasValue.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach(::add)
+                }.distinct()
+                val exactKey = currentIdentities.firstOrNull { it.identityKind == IDENTITY_EXACT_TIME_AMOUNT }?.identityValue
+                ensureSupplementalIdentities(
+                    namespace = ns,
+                    taskId = target.id,
+                    transactionId = target.savedTransactionId,
+                    tradeIdentityKind = kind,
+                    tradeIds = platIds,
+                    fallbackAliasTradeIds = if (isRefund) merchNos else emptyList(),
+                    merchantOrderNos = if (!isRefund) merchNos else emptyList(),
+                    scopedPlatformIds = payload.scopedPlatformTradeIds,
+                    scopedMerchantIds = payload.scopedMerchantOrderNos,
+                    syntheticDedupKey = payload.syntheticDedupKey,
+                    exactTimeAmountKey = exactKey,
+                    promotedPrimaryRefundTradeId = primaryId.takeIf { isRefund },
+                    promotedPlatformTradeId = primaryId.takeIf { !isRefund },
+                )
+                // Also transfer observed time/label/merchant onto target's observation index so
+                // reopening even an ID-less frame of the same bill matches target silently.
+                val latestTarget = dao.taskById(target.id)
+                val targetPayload = latestTarget?.let { AutomationDraftPayload.fromJsonOrNull(it.parsedJson, it.extractedText) }
+                if (latestTarget != null && targetPayload != null) {
+                    val targetNs = AutomationPlatform.fromPackage(latestTarget.sourcePackage)?.id ?: ns
+                    val copyTime = targetPayload.observedOccurredAt == null && payload.observedOccurredAt != null
+                    val copyMerchant = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(targetPayload.observedMerchant) == null &&
+                        RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(payload.observedMerchant) != null
+                    val updatedTargetPayload = targetPayload.copy(
+                        observedOccurredAt = if (copyTime) payload.observedOccurredAt else targetPayload.observedOccurredAt,
+                        observedTimeHasSeconds = if (copyTime) payload.observedTimeHasSeconds else targetPayload.observedTimeHasSeconds,
+                        observedTimeLabel = if (copyTime) payload.observedTimeLabel else (targetPayload.observedTimeLabel ?: payload.observedTimeLabel),
+                        timeEvidenced = if (copyTime) true else targetPayload.timeEvidenced,
+                        observedMerchant = if (copyMerchant) payload.observedMerchant else targetPayload.observedMerchant,
+                    )
+                    if (updatedTargetPayload != targetPayload) {
+                        dao.updateTaskParsedJson(
+                            id = latestTarget.id,
+                            expectedVersion = latestTarget.version,
+                            nextVersion = Math.addExact(latestTarget.version, 1L),
+                            parsedJson = updatedTargetPayload.toJson(),
+                            updatedAt = now,
+                        )
+                    }
+                    syncCandidateAndAliasIndexes(latestTarget, updatedTargetPayload, targetNs)
+                }
+            } else {
+                // Step 2: If no recognition_task matched within the time window, check live MANUAL/IMPORT
+                // business_transaction rows in the same window so tapping "是同一笔" binds the trade ID onto
+                // the manual/imported bill without altering it (preventing repeated re-recognition on reopen).
+                val ledgerDao = database.ledger()
+                val windowFrom = refTime - HISTORY_ORDER_TIME_ADVISORY_LAG_MS
+                val windowTo = refTime + HISTORY_ORDER_TIME_ADVISORY_LAG_MS
+                val matchedLedgerTx = if (payload != null && candidateAmounts.isNotEmpty()) {
+                    candidateAmounts
+                        .flatMap { amt ->
+                            ledgerDao.liveTransactionsByTypeAmountInWindow(obsType, amt, windowFrom, windowTo)
+                        }
+                        .map { it.checked() }
+                        .distinctBy { it.id }
+                        .sortedBy { abs(it.occurredAt - refTime) }
+                        .firstOrNull()
+                } else {
+                    null
+                }
+                if (payload != null && matchedLedgerTx != null) {
+                    check(
+                        dao.markTaskSaved(
+                            id = current.id,
+                            expectedVersion = current.version,
+                            nextVersion = Math.addExact(current.version, 1L),
+                            transactionId = matchedLedgerTx.id,
+                            baseTransactionVersion = matchedLedgerTx.version,
+                            parsedJson = payload.copy(advisoryNotice = null).toJson(),
+                            updatedAt = now,
+                        ) == 1,
+                    ) { "草稿已更新，请重新打开" }
+                    dao.bindIdentityTransaction(current.id, matchedLedgerTx.id)
+                    syncCandidateAndAliasIndexes(
+                        current.copy(state = STATE_SAVED, savedTransactionId = matchedLedgerTx.id),
+                        payload.copy(advisoryNotice = null),
+                        ns,
+                    )
+                } else {
+                    // Step 3: Defensive fallback when original record was deleted/edited out of window;
+                    // dismiss cleanly without ever binding to an unrelated older bill.
+                    dismissDraftInTransaction(current.id, current.version, now)
+                }
+            }
+            true
+        }
+        if (resolved) {
+            WeChatAccessibilityService.notifyDraftDismissed()
+        }
+        resolved
+    }
+
     private suspend fun dismissDraftInTransaction(taskId: String, expectedVersion: Long, now: Long) {
         val current = requireNotNull(dao.taskById(taskId)) { "草稿不存在" }
         check(current.state == STATE_NEEDS_REVIEW) { "草稿已处理，无法忽略" }
@@ -2834,7 +2994,7 @@ class RecognitionRepository(
                 updatedAt = now,
             ) == 1,
         ) { "草稿已更新，请重新打开" }
-        dao.deleteIdentitiesForTask(taskId)
+        clearTaskIndexes(taskId)
     }
 
     suspend fun confirmDraft(
@@ -3027,6 +3187,8 @@ class RecognitionRepository(
             }
             else -> {
                 require(openings.keys.all { it == accountId }) { "期初确认包含无关账户" }
+                val ledgerMerchant = payload.merchant?.takeIf { DraftFieldKeys.MERCHANT in payload.editedFields }
+                val ledgerItems = if (isExpense && DraftFieldKeys.ITEMS in payload.editedFields) finalItems else emptyList()
                 val expenseDraft = ExpenseDraft(
                     operationKey = finalOpKey,
                     accountId = accountId,
@@ -3034,9 +3196,9 @@ class RecognitionRepository(
                     occurredAt = payload.occurredAt,
                     utcOffsetMin = payload.utcOffsetMin,
                     categoryId = finalCategoryId,
-                    merchant = payload.merchant,
+                    merchant = ledgerMerchant,
                     note = finalNote,
-                    items = finalItems,
+                    items = ledgerItems,
                     timePrecision = normalizedTimePrecision,
                     excludeFromStats = finalExcludeStats,
                     excludeFromBudget = finalExcludeBudget,
@@ -3167,6 +3329,7 @@ class RecognitionRepository(
         ) { "草稿已更新，请重新确认" }
         ledger.indexScopedNonRefundIdentities(taskId, confirmedPayload, transactionId)
         dao.bindIdentityTransaction(taskId, transactionId)
+        dao.taskById(taskId)?.let { syncCandidateAndAliasIndexes(it, confirmedPayload) }
         transactionId
     }
 
@@ -3537,7 +3700,7 @@ class RecognitionRepository(
         pageType = task.pageType,
         transactionType = payload.transactionType,
         sceneTag = payload.sceneTag,
-        merchant = payload.merchant,
+        merchant = AutomationNoteSynthesizer.cleanSpecificMerchant(payload.merchant) ?: payload.note ?: payload.merchant,
         amountMinor = payload.amountMinor,
         amountStatus = payload.amountStatus,
         matchedAccountId = payload.accountId,
@@ -3545,6 +3708,8 @@ class RecognitionRepository(
         matchedCategoryId = payload.categoryId,
         matchedCategoryName = matchedCategoryName,
         accountSuggestedByMemory = payload.accountSuggestedByMemory,
+        isSuspectedDuplicate = !payload.advisoryNotice.isNullOrBlank(),
+        advisoryNotice = payload.advisoryNotice,
     )
 
     private suspend fun mergeObservationIntoTask(
@@ -3643,38 +3808,13 @@ class RecognitionRepository(
             val nextAccountSuggested = !accountLocked &&
                 (suggestion.fallbackAccountId != null ||
                     (mergedAfterObservation.accountSuggestedByMemory && nextAccountId == mergedAfterObservation.accountId))
-            val canUpdateRuleNote = DraftFieldKeys.NOTE !in mergedAfterObservation.editedFields &&
-                (mergedAfterObservation.note.isNullOrBlank() || mergedAfterObservation.noteSuggestedByMemory)
-            val nextNote: String?
-            val nextNoteAutoGenerated: Boolean
-            val nextNoteSuggested: Boolean
-            if (canUpdateRuleNote) {
-                if (suggestion.recommendedNote != null) {
-                    nextNote = suggestion.recommendedNote
-                    nextNoteAutoGenerated = false
-                    nextNoteSuggested = true
-                } else if (mergedAfterObservation.noteSuggestedByMemory && merchantChanged) {
-                    nextNote = null
-                    nextNoteAutoGenerated = false
-                    nextNoteSuggested = false
-                } else {
-                    nextNote = mergedAfterObservation.note
-                    nextNoteAutoGenerated = mergedAfterObservation.noteAutoGenerated
-                    nextNoteSuggested = mergedAfterObservation.noteSuggestedByMemory
-                }
-            } else {
-                nextNote = mergedAfterObservation.note
-                nextNoteAutoGenerated = mergedAfterObservation.noteAutoGenerated
-                nextNoteSuggested = mergedAfterObservation.noteSuggestedByMemory
-            }
+            // Memory rules only match category and fallback account; never overwrite or inject note (C8).
             mergedAfterObservation.copy(
                 accountId = nextAccountId,
                 categoryId = nextCategoryId,
-                note = nextNote,
-                noteAutoGenerated = nextNoteAutoGenerated,
                 accountSuggestedByMemory = nextAccountSuggested,
                 categorySuggestedByMemory = nextCategorySuggested,
-                noteSuggestedByMemory = nextNoteSuggested,
+                noteSuggestedByMemory = false,
                 tagNames = mergedTagNames,
             )
         } else {
@@ -3697,12 +3837,15 @@ class RecognitionRepository(
                 updatedAt = now,
             ) == 1,
         ) { "并发更新识别草稿失败" }
+        syncCandidateAndAliasIndexes(existing, merged, existingNamespace ?: incomingNamespace)
         val alertChanged = currentPayload.transactionType != merged.transactionType ||
             currentPayload.amountMinor != merged.amountMinor ||
             currentPayload.amountStatus != merged.amountStatus ||
             currentPayload.accountId != merged.accountId ||
             currentPayload.categoryId != merged.categoryId ||
             currentPayload.merchant != merged.merchant ||
+            currentPayload.note != merged.note ||
+            currentPayload.advisoryNotice != merged.advisoryNotice ||
             currentPayload.sceneTag != merged.sceneTag
         if (!alertChanged) return null
         val matchedName = merged.accountId?.let { id ->
@@ -3856,10 +3999,11 @@ class RecognitionRepository(
         ).map { it.checked() }
         if (candidates.isEmpty()) return null
         val matched = candidates.firstOrNull { tx ->
-            RecognitionIdentityHelpers.classifyHistoryBackfillMerchant(tx.merchant, parsed.merchant) !=
+            val txParty = tx.merchant?.takeIf { it.isNotBlank() } ?: tx.note?.substringBefore(" · ")?.trim()
+            RecognitionIdentityHelpers.classifyHistoryBackfillMerchant(txParty, parsed.merchant) !=
                 RecognitionIdentityHelpers.HistoryMerchantMatch.CONFLICT
         } ?: return null
-        val merchantLabel = matched.merchant?.trim()?.takeIf { it.isNotEmpty() } ?: "同类账单"
+        val merchantLabel = (matched.merchant?.takeIf { it.isNotBlank() } ?: matched.note?.takeIf { it.isNotBlank() }) ?: "同类账单"
         return "账本1分钟内已有同金额记录（$merchantLabel · ¥${Money.format(matched.settlementMinor)}），已保留草稿请核对是否重复"
     }
 
@@ -3890,6 +4034,7 @@ class RecognitionRepository(
         const val IDENTITY_MERCHANT_ORDER_NO = "MERCHANT_ORDER_NO"
         const val IDENTITY_REFUND_TRADE_ID = "REFUND_TRADE_ID"
         const val IDENTITY_REFUND_FALLBACK_ALIAS = "REFUND_FALLBACK_ALIAS"
+        const val ALIAS_REFUND_ORIGIN_TRADE_ID = "REFUND_ORIGIN_TRADE_ID"
         const val IDENTITY_CAPTURE_EVENT = "CAPTURE_EVENT"
         const val IDENTITY_EXACT_TIME_AMOUNT = "EXACT_TIME_AMOUNT"
         const val IDENTITY_SYNTHETIC_DETAIL = "SYNTHETIC_DETAIL"
@@ -3899,12 +4044,12 @@ class RecognitionRepository(
         const val SAME_AMOUNT_ADVISORY_WINDOW_MS = 600_000L
         const val HISTORY_BACKFILL_LEAD_MS = 3_000L
         const val HISTORY_BACKFILL_LAG_MS = 15_000L
-        const val HISTORY_ORDER_TIME_BACKFILL_LAG_MS = 60_000L
+        const val HISTORY_ORDER_TIME_BACKFILL_LAG_MS = 300_000L
         const val HISTORY_ADVISORY_LEAD_MS = 5_000L
         const val HISTORY_ADVISORY_LAG_MS = 60_000L
-        const val HISTORY_ORDER_TIME_ADVISORY_LAG_MS = 180_000L
+        const val HISTORY_ORDER_TIME_ADVISORY_LAG_MS = 900_000L
         const val HISTORY_MINUTE_ADVISORY_LAG_MS = 75_000L
-        const val HISTORY_ORDER_MINUTE_ADVISORY_LAG_MS = 195_000L
+        const val HISTORY_ORDER_MINUTE_ADVISORY_LAG_MS = 915_000L
         const val LEDGER_NEAR_TIME_ADVISORY_WINDOW_MS = 60_000L
         private val VALID_TIME_PRECISIONS = setOf("EXACT", "MINUTE", "DAY")
 

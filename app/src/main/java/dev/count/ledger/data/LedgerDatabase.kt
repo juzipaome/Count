@@ -10,14 +10,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 
+import dev.count.ledger.automation.AutomationDraftPayload
+import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.spreadsheet.ImportOperationKeys
+
 @Database(entities = [Account::class, Category::class, AppSettings::class,
     DebtCase::class, BusinessTransaction::class, AccountEntry::class, TransactionItem::class,
     SettlementCase::class, ConsumptionAllocation::class, Tag::class, TransactionTag::class,
     BudgetPlan::class, BudgetPeriod::class, ReceiptIncome::class, LegacyOriginalAmount::class,
-    RecognitionTask::class, RecognitionIdentity::class, BackupMetadata::class,
-    ClassificationRule::class, CategoryAccountPreference::class],
+    RecognitionTask::class, RecognitionIdentity::class, RecognitionCandidateIndex::class, RecognitionAliasIndex::class,
+    BackupMetadata::class, ClassificationRule::class, CategoryAccountPreference::class],
     views = [LiveTransaction::class, LiveAccountEntry::class, EffectiveAllocation::class,
-        ExpenseComponents::class], version = 12, exportSchema = true)
+        ExpenseComponents::class], version = 13, exportSchema = true)
 abstract class LedgerDatabase : RoomDatabase() {
     abstract fun foundation(): FoundationDao
     abstract fun ledger(): LedgerDao
@@ -28,21 +32,21 @@ abstract class LedgerDatabase : RoomDatabase() {
     abstract fun memoryRules(): MemoryRuleDao
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 12
+        const val CURRENT_SCHEMA_VERSION = 13
 
         fun open(context: Context, name: String = "count-ledger.db"): LedgerDatabase =
             Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
                 .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
-                .createFromAsset("db/p12.db")
+                .createFromAsset("db/p13.db")
                 .addMigrations(migration1To2(context), migration2To3(context), migration3To4(context), migration4To5(context))
-                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context))
+                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context))
                 .build()
 
         fun openExistingForMigration(context: Context, name: String): LedgerDatabase =
             Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
                 .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
                 .addMigrations(migration1To2(context), migration2To3(context), migration3To4(context), migration4To5(context))
-                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context))
+                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context))
                 .build()
 
         fun migration1To2(context: Context): Migration = object : Migration(1, 2) {
@@ -157,6 +161,131 @@ abstract class LedgerDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 executeMigrationSql(context, db, "db/11_12.sql")
             }
+        }
+
+        fun migration12To13(context: Context): Migration = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                executeMigrationSql(context, db, "db/12_13.sql")
+                backfillRecognitionIndexes12To13(db)
+            }
+        }
+
+        private fun backfillRecognitionIndexes12To13(db: SupportSQLiteDatabase) {
+            data class RawTaskRow(
+                val id: String,
+                val sourcePackage: String,
+                val state: String,
+                val captureAt: Long,
+                val extractedText: String?,
+                val parsedJson: String?,
+                val txDeleted: Boolean?,
+            )
+            val rows = db.query(
+                """SELECT rt.id, rt.source_package, rt.state, rt.capture_at, rt.extracted_text, rt.parsed_json, bt.is_deleted
+                   FROM recognition_task rt
+                   LEFT JOIN business_transaction bt ON bt.id = rt.saved_transaction_id
+                   WHERE rt.state = 'NEEDS_REVIEW' OR (rt.state = 'SAVED' AND bt.id IS NOT NULL AND bt.is_deleted = 0)""",
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(
+                            RawTaskRow(
+                                id = cursor.getString(0),
+                                sourcePackage = cursor.getString(1),
+                                state = cursor.getString(2),
+                                captureAt = cursor.getLong(3),
+                                extractedText = if (cursor.isNull(4)) null else cursor.getString(4),
+                                parsedJson = if (cursor.isNull(5)) null else cursor.getString(5),
+                                txDeleted = if (cursor.isNull(6)) null else cursor.getInt(6) != 0,
+                            ),
+                        )
+                    }
+                }
+            }
+            for (row in rows) {
+                val namespace = AutomationPlatform.fromPackage(row.sourcePackage)?.id ?: "WECHAT"
+                val payload = AutomationDraftPayload.fromJsonOrNull(row.parsedJson, row.extractedText)
+                val txType = payload?.observedTransactionType?.ifBlank { null }
+                    ?: payload?.transactionType
+                    ?: "EXPENSE"
+                val obsAmount = payload?.observedAmountMinor
+                val obsDiscount = payload?.discountMinor?.coerceAtLeast(0L) ?: 0L
+                val obsOriginal = if (obsAmount != null) {
+                    if (obsDiscount > 0L) runCatching { Math.addExact(obsAmount, obsDiscount) }.getOrNull() ?: obsAmount
+                    else obsAmount
+                } else null
+                val obsTime = payload?.observedOccurredAt
+                val hasSeconds = if (payload?.hasExactObservedTimeSeconds == true) 1 else 0
+                val normMerchant = RecognitionIdentityHelpers.normalizeHistoryMatchMerchant(payload?.observedMerchant)
+                val syntheticKey = payload?.syntheticDedupKey?.trim()?.takeIf { it.isNotEmpty() }
+                db.execSQL(
+                    """INSERT OR REPLACE INTO recognition_candidate_index(
+                        task_id, namespace, tx_type, observed_amount_minor, observed_original_minor,
+                        observed_time_ms, time_has_seconds, capture_at, normalized_merchant, synthetic_key
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    arrayOf<Any?>(
+                        row.id, namespace, txType, obsAmount, obsOriginal,
+                        obsTime, hasSeconds, row.captureAt, normMerchant, syntheticKey,
+                    ),
+                )
+                if (payload != null) {
+                    fun insertAlias(ns: String, kind: String, value: String?) {
+                        val cleanNs = ns.trim().uppercase().takeIf { it.isNotEmpty() } ?: return
+                        val cleanVal = value?.trim()?.takeIf { it.isNotEmpty() } ?: return
+                        db.execSQL(
+                            "INSERT OR IGNORE INTO recognition_alias_index(namespace, alias_kind, alias_value, task_id) VALUES(?, ?, ?, ?)",
+                            arrayOf<Any?>(cleanNs, kind, cleanVal, row.id),
+                        )
+                    }
+                    if (AutomationDraftPayload.isReceiptType(txType)) {
+                        val fakeTask = RecognitionTask(
+                            id = row.id,
+                            sourcePackage = row.sourcePackage,
+                            pageType = "HISTORY_DETAIL",
+                            state = row.state,
+                            captureAt = row.captureAt,
+                            extractedText = row.extractedText,
+                            parsedJson = row.parsedJson,
+                            createdAt = row.captureAt,
+                            updatedAt = row.captureAt,
+                        )
+                        val (platIds, fallbackIds) = RecognitionIdentityHelpers.extractRoleScopedRefundIds(fakeTask, payload, namespace)
+                        val primaryRef = payload.tradeId?.trim()?.takeIf { payload.tradeIdIsPrimaryRefundId && it.isNotEmpty() }
+                        for (pid in platIds) {
+                            if (pid != primaryRef) insertAlias(namespace, "REFUND_ORIGIN_TRADE_ID", pid)
+                        }
+                        for (fid in fallbackIds) {
+                            insertAlias(namespace, "REFUND_FALLBACK_ALIAS", fid)
+                        }
+                    } else {
+                        val (_, merchIds) = ImportOperationKeys.extractNamespaceTypedTradeIds(
+                            payload = payload,
+                            extractedText = row.extractedText,
+                            targetNamespace = namespace,
+                            taskSourcePackage = row.sourcePackage,
+                        )
+                        for (mid in merchIds) {
+                            insertAlias(namespace, RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO, mid)
+                        }
+                        for (scoped in payload.scopedMerchantOrderNos) {
+                            insertAlias(scoped.namespace, RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO, scoped.value)
+                        }
+                    }
+                }
+            }
+            // Migrate any legacy non-primary identity rows out of unique recognition_identity into recognition_alias_index
+            db.execSQL(
+                """INSERT OR IGNORE INTO recognition_alias_index(namespace, alias_kind, alias_value, task_id)
+                   SELECT ri.namespace, ri.identity_kind, ri.identity_value, ri.task_id
+                   FROM recognition_identity ri
+                   JOIN recognition_task rt ON rt.id = ri.task_id
+                   WHERE ri.identity_kind IN ('MERCHANT_ORDER_NO', 'REFUND_FALLBACK_ALIAS')
+                     AND rt.state IN ('NEEDS_REVIEW', 'SAVED')""",
+            )
+            db.execSQL(
+                """DELETE FROM recognition_identity
+                   WHERE identity_kind NOT IN ('TRADE_ID', 'REFUND_TRADE_ID')""",
+            )
         }
 
         private fun executeMigrationSql(context: Context, db: SupportSQLiteDatabase, asset: String) {

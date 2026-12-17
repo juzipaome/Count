@@ -83,6 +83,10 @@ object WeChatPaymentParser {
 
     private val unreadBadgeRegex = Regex("""^\[\d+\s*条]\s*""")
     private val zeroWidthRegex = Regex("""[\u200B-\u200D\uFEFF]""")
+    private val softWrappedIdInNodeRegex = Regex("""([A-Za-z0-9_-]{10,})\s*[\r\n]+\s*([A-Za-z0-9_-]{1,24})(?=[\s|｜]*(?:复制)?$)""")
+    private val trailingCopyActionRegex = Regex("""(?:[\s|｜]+复制)$""")
+    private val splitIdTailWithCopyRegex = Regex("""^(\d{1,20})(?:[\s|｜]+复制)$""")
+    private val splitIdUncertainDigitHeadRegex = Regex("""^\d+(?:[\s|｜].*)?$""")
     private val whitespaceRegex = Regex("""\s+""")
     private val cardTailParenRegex = Regex("""(储蓄卡|信用卡|借记卡|贷记卡|银行卡|零钱通)?\s*[（(]\s*(?:尾号\s*|\*{2,}\s*)?\d{4}\s*[)）]""")
     private val cardTailInsideTypeRegex = Regex("""(储蓄卡|信用卡|借记卡|贷记卡|银行卡)\s*(?:尾号\s*|\*{2,}\s*)?\d{4}(?!\d)""")
@@ -880,6 +884,9 @@ object WeChatPaymentParser {
             sb.append(mapped)
         }
         var text = zeroWidthRegex.replace(sb.toString(), "")
+        if (text.contains('\n') || text.contains('\r')) {
+            text = softWrappedIdInNodeRegex.replace(text, "$1$2")
+        }
         text = whitespaceRegex.replace(text, " ").trim()
         text = unreadBadgeRegex.replace(text, "").trim()
         return text
@@ -1727,24 +1734,64 @@ object WeChatPaymentParser {
         for (label in labels) {
             val allowExtended = label in refundFallbackAliasLabels
             val valueRegex = if (allowExtended) merchantAliasValueRegex else tradeIdValueRegex
-            // A number split between accessibility nodes has no trustworthy end.
-            // Neither index the prefix nor guess that two adjacent numbers concatenate.
-            fun isValidIdCandidate(candidate: String, valueIndex: Int): Boolean =
-                valueRegex.matches(candidate) &&
-                    !(candidate.all(Char::isDigit) &&
-                        lines.getOrNull(valueIndex + 1)?.trim()?.let { it.isNotEmpty() && it.all(Char::isDigit) } == true) &&
-                    !maskedTextRegex.containsMatchIn(candidate) &&
-                    candidate.any(Char::isDigit) &&
-                    !pureDateTokenRegex.matches(candidate) &&
-                    !pureTimeTokenRegex.matches(candidate)
+            fun stripTrailingCopyAction(rawCandidate: String): String =
+                trailingCopyActionRegex.replace(rawCandidate.trim(), "").trim()
+
+            // A number split across accessibility nodes without an explicit closing action ("复制")
+            // has no trustworthy end: reject truncated prefixes while joining copy-closed tails cleanly.
+            fun resolveCandidateAt(rawCandidate: String, valueIndex: Int): String? {
+                var candidate = stripTrailingCopyAction(rawCandidate)
+                if (!valueRegex.matches(candidate)) return null
+                val hadInlineCopyClosure = candidate != rawCandidate.trim()
+                if (!hadInlineCopyClosure && candidate.all(Char::isDigit)) {
+                    val nextLine = lines.getOrNull(valueIndex + 1)?.trim()
+                    if (!nextLine.isNullOrEmpty()) {
+                        val copyTailMatch = splitIdTailWithCopyRegex.matchEntire(nextLine)
+                        if (copyTailMatch != null) {
+                            val joined = candidate + copyTailMatch.groupValues[1]
+                            if (valueRegex.matches(joined)) {
+                                candidate = joined
+                            } else {
+                                return null
+                            }
+                        } else if (nextLine.all(Char::isDigit) &&
+                            nextLine.length <= 20 &&
+                            lines.getOrNull(valueIndex + 2)?.trim() == "复制"
+                        ) {
+                            val joined = candidate + nextLine
+                            if (valueRegex.matches(joined)) {
+                                candidate = joined
+                            } else {
+                                return null
+                            }
+                        } else if (splitIdUncertainDigitHeadRegex.matches(nextLine) &&
+                            !fullDateTimeSecRegex.containsMatchIn(nextLine) &&
+                            !cnDateTimeRegex.containsMatchIn(nextLine) &&
+                            !shortDateTimeRegex.containsMatchIn(nextLine) &&
+                            !currencyAmountRegex.containsMatchIn(nextLine) &&
+                            !yuanAmountRegex.containsMatchIn(nextLine)
+                        ) {
+                            return null
+                        }
+                    }
+                }
+                if (maskedTextRegex.containsMatchIn(candidate) ||
+                    !candidate.any(Char::isDigit) ||
+                    pureDateTokenRegex.matches(candidate) ||
+                    pureTimeTokenRegex.matches(candidate)
+                ) {
+                    return null
+                }
+                return candidate
+            }
             for (i in lines.indices) {
                 val line = lines[i].trim()
                 if (!line.startsWith(label)) continue
                 val afterLabel = line.substring(label.length)
                 if (afterLabel.isEmpty() || afterLabel == ":" || afterLabel == "：") {
                     val next = lines.getOrNull(i + 1)?.trim()
-                    if (next != null && isValidIdCandidate(next, i + 1)) {
-                        found.add(next)
+                    if (next != null) {
+                        resolveCandidateAt(next, i + 1)?.let(found::add)
                     }
                     continue
                 }
@@ -1758,10 +1805,7 @@ object WeChatPaymentParser {
                     if (body.startsWith(':') || body.startsWith('：')) {
                         body = body.substring(1).trimStart()
                     }
-                    val candidate = body.trim()
-                    if (isValidIdCandidate(candidate, i)) {
-                        found.add(candidate)
-                    }
+                    resolveCandidateAt(body.trim(), i)?.let(found::add)
                 }
             }
         }
