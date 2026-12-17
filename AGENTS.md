@@ -1,6 +1,6 @@
 # Count 工程协作与开发规范
 
-若本地存在 `docs/LOCAL_AGENTS.md`，开始开发前请一并阅读其中的本机配置和验证说明。
+若本地存在 `docs/INDEX.md`，请先阅读该目录了解当前进度并**按任务按需查阅**对应专题文档（如 `docs/LOCAL_AGENTS.md`、`docs/ANDROID_UI.md`、`docs/ANDROID_MOTION.md` 等），**不要在启动时将全部本地文档加载进上下文**。
 
 > 本文档为 Count 公开仓库的统一开发规范，涵盖架构边界、构建校验、财务与数据库安全、Miuix `0.9.5-rc04` UI 规范及动画协作规范。开始任何改动前请先通读核心铁律与对应模块约束。
 
