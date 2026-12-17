@@ -98,8 +98,8 @@ internal fun AccessibilityDiagnostics(accessibility: AutomationAccessibility) {
     }
     BasicComponent(
         insideMargin = CountUiDefaults.RowPadding,
-        title = accessibility.title,
-        summary = "上次主进程退出  $lastExit\n退出记录仅供参考，可能与无障碍无关",
+        title = "上次主进程退出",
+        summary = "$lastExit\n退出记录仅供参考，可能与无障碍无关",
     )
 }
 

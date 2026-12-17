@@ -37,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -231,6 +232,7 @@ internal fun BillLocationSettings(model: FoundationViewModel, enabled: Set<BillL
         insideMargin = CountUiDefaults.RowPadding,
         onCheckedChange = { toggle(BillLocationSetting.FOREGROUND, it) },
     )
+    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
     SwitchPreference(
         title = "付款现场定位",
         summary = "自动记账时获取位置，需始终允许",

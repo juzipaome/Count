@@ -118,7 +118,7 @@ internal fun presentHomeOverview(
     homeOverview: HomeMonthlyReport,
     today: LocalDate = month.atDay(1),
 ): HomeOverviewPresentation {
-    val formatAmount: (Long) -> String = { minor -> Money.format(minor) }
+    val formatAmount: (Long) -> String = { minor -> Money.formatDisplay(minor) }
 
     val budgetError = budgetProgress.error ?: budgetPeriods.error
     val activeBudgets = if (state.showHomeBudget && budgetError == null && budgetProgress.loaded) {

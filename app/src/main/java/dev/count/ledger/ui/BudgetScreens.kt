@@ -35,7 +35,7 @@ internal fun BudgetManagement(
     onArchive: (BudgetPlan, Boolean) -> Unit,
     onTogglePin: (BudgetPlan) -> Unit,
 ) {
-    val formatAmount: (Long) -> String = { minor -> Money.format(minor) }
+    val formatAmount: (Long) -> String = { minor -> Money.formatDisplay(minor) }
     val categoriesById = remember(state.categories) { state.categories.associateBy { it.id } }
     val effectivePinnedId = state.pinnedHomeBudgetId?.takeIf { id ->
         progress.error == null && progress.values.any { it.plan.id == id }

@@ -173,7 +173,7 @@ internal fun HomeCalendarEntryCard(
                             ) {
                                 Text("收", style = MiuixTheme.textStyles.footnote1, color = muted)
                                 Text(
-                                    text = todaySummary.incomeMinor?.let(Money::format) ?: "溢出",
+                                    text = todaySummary.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
                                     style = MiuixTheme.textStyles.body2,
                                     fontWeight = FontWeight.SemiBold,
                                     color = incomeColor,
@@ -187,7 +187,7 @@ internal fun HomeCalendarEntryCard(
                             ) {
                                 Text("支", style = MiuixTheme.textStyles.footnote1, color = muted)
                                 Text(
-                                    text = todaySummary.expenseMinor?.let(Money::format) ?: "溢出",
+                                    text = todaySummary.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
                                     style = MiuixTheme.textStyles.body2,
                                     fontWeight = FontWeight.SemiBold,
                                     color = expenseColor,
@@ -456,7 +456,7 @@ internal fun CalendarScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp)
+                    .padding(start = CountUiDefaults.CardInset, end = 4.dp, top = 4.dp)
                     .testTag("日历选中日标题"),
                 horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
                 verticalAlignment = Alignment.CenterVertically,
@@ -510,6 +510,7 @@ internal fun CalendarScreen(
                                 )
                             },
                         ),
+                        inline = true,
                     ) {
                         Icon(
                             imageVector = MiuixIcons.Symbol.Sort1.toImageVector(),
@@ -617,13 +618,13 @@ private fun CalendarMonthlySummaryStrip(
     ) {
         MonthlyStatCell(
             label = "收入",
-            value = snapshot.incomeMinor?.let(Money::format) ?: "溢出",
+            value = snapshot.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
             valueColor = if (snapshot.hasIncome) incomeColor else muted,
             modifier = Modifier.weight(1f),
         )
         MonthlyStatCell(
             label = "支出",
-            value = snapshot.expenseMinor?.let(Money::format) ?: "溢出",
+            value = snapshot.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
             valueColor = if (snapshot.hasExpense) expenseColor else muted,
             modifier = Modifier.weight(1f),
         )
@@ -808,13 +809,13 @@ private fun CalendarDayCell(
                 showIncome || showExpense -> {
                     if (showIncome) {
                         CalendarMetricText(
-                            text = summary.incomeMinor?.let(Money::format) ?: "溢出",
+                            text = summary.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
                             color = incomeColor,
                         )
                     }
                     if (showExpense) {
                         CalendarMetricText(
-                            text = summary.expenseMinor?.let(Money::format) ?: "溢出",
+                            text = summary.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
                             color = expenseColor,
                         )
                     }
@@ -869,6 +870,6 @@ private fun CalendarMetricText(
 }
 
 private fun formatSignedMinor(value: Long): String = when {
-    value > 0L -> "+${Money.format(value)}"
-    else -> Money.format(value)
+    value > 0L -> "+${Money.formatDisplay(value)}"
+    else -> Money.formatDisplay(value)
 }

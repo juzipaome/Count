@@ -360,8 +360,8 @@ private fun buildActiveFilterChips(
         add(ActiveFilterChipModel("category", label) { it.copy(categoryIds = emptySet()) })
     }
     if (filter.hasAmountFilter) {
-        val min = filter.minAmountMinor?.let(Money::format)
-        val max = filter.maxAmountMinor?.let(Money::format)
+        val min = filter.minAmountMinor?.let(Money::formatDisplay)
+        val max = filter.maxAmountMinor?.let(Money::formatDisplay)
         val label = when {
             min != null && max != null -> "$min - $max"
             min != null -> "≥ $min"
@@ -499,7 +499,7 @@ private fun SearchSummaryCard(
                             val value = when {
                                 hidden -> "****"
                                 summary.expenseMinor == null -> "超出范围"
-                                else -> Money.format(summary.expenseMinor)
+                                else -> Money.formatDisplay(summary.expenseMinor)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("支出", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -510,7 +510,7 @@ private fun SearchSummaryCard(
                             val value = when {
                                 hidden -> "****"
                                 summary.incomeMinor == null -> "超出范围"
-                                else -> Money.format(summary.incomeMinor)
+                                else -> Money.formatDisplay(summary.incomeMinor)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("收入", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)

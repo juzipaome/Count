@@ -757,10 +757,10 @@ private fun ImportPrecheckContent(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         val parts = buildList {
-                            if (summary.expenseCount > 0) add("支出 ${summary.expenseCount} 笔 ${summary.expenseTotalMinor?.let(Money::format) ?: "溢出"}")
-                            if (summary.incomeCount > 0) add("收入 ${summary.incomeCount} 笔 ${summary.incomeTotalMinor?.let(Money::format) ?: "溢出"}")
-                            if (summary.transferCount > 0) add("转账 ${summary.transferCount} 笔 ${summary.transferTotalMinor?.let(Money::format) ?: "溢出"}")
-                            if (summary.refundCount > 0) add("退款 ${summary.refundCount} 笔 ${summary.refundTotalMinor?.let(Money::format) ?: "溢出"}")
+                            if (summary.expenseCount > 0) add("支出 ${summary.expenseCount} 笔 ${summary.expenseTotalMinor?.let(Money::formatDisplay) ?: "溢出"}")
+                            if (summary.incomeCount > 0) add("收入 ${summary.incomeCount} 笔 ${summary.incomeTotalMinor?.let(Money::formatDisplay) ?: "溢出"}")
+                            if (summary.transferCount > 0) add("转账 ${summary.transferCount} 笔 ${summary.transferTotalMinor?.let(Money::formatDisplay) ?: "溢出"}")
+                            if (summary.refundCount > 0) add("退款 ${summary.refundCount} 笔 ${summary.refundTotalMinor?.let(Money::formatDisplay) ?: "溢出"}")
                             if (summary.otherCount > 0) add("其他 ${summary.otherCount} 笔")
                         }
                         if (parts.isNotEmpty()) {
@@ -1242,7 +1242,7 @@ private fun PrecheckRowItem(
             "ADJUSTMENT" -> if (row.parsed.amountMinor > 0L) "+" else ""
             else -> ""
         }
-        "$prefix${Money.format(row.parsed.amountMinor)}"
+        "$prefix${Money.formatDisplay(row.parsed.amountMinor)}"
     }
 
     BasicComponent(
@@ -1747,7 +1747,7 @@ private fun RowEditSheet(
                                 insideMargin = CountUiDefaults.RowPadding,
                                 title = "关联原消费",
                                 summary = refundTarget?.let {
-                                    "${it.title} · ${formatPreviewTime(it.occurredAt, it.utcOffsetMin, it.timePrecision)} · ${Money.format(it.amountMinor)}"
+                                    "${it.title} · ${formatPreviewTime(it.occurredAt, it.utcOffsetMin, it.timePrecision)} · ${Money.formatDisplay(it.amountMinor)}"
                                 } ?: "暂不关联（入账后进入待分配）",
                                 endActions = { FormChoiceChevron() },
                                 onClick = { showRefundPicker = true },
@@ -1912,7 +1912,7 @@ private fun RowEditSheet(
                     val isSelected = refundTarget?.let { targetIdentityKey(it) == targetIdentityKey(t) } == true
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = "${t.title} · ${Money.format(t.amountMinor)}",
+                        title = "${t.title} · ${Money.formatDisplay(t.amountMinor)}",
                         summary = "${formatPreviewTime(t.occurredAt, t.utcOffsetMin, t.timePrecision)} · $hint",
                         endActions = if (isSelected) {
                             { Icon(MiuixIcons.Symbol.Ok.toImageVector(), contentDescription = "已选择", tint = MiuixTheme.colorScheme.primary) }
@@ -2002,7 +2002,7 @@ private fun describeAccountResolution(res: AccountResolution, hidden: Boolean): 
     is AccountResolution.Existing -> "映射到已有账户：${res.accountName}"
     is AccountResolution.CreateNew -> {
         val typeLabel = importAssetTypeOptions.firstOrNull { it.first == res.accountType }?.second ?: res.accountType
-        val balText = if (hidden) "****" else Money.format(res.openingMinor)
+        val balText = if (hidden) "****" else Money.formatDisplay(res.openingMinor)
         "导入时新建：$typeLabel · 期初 ${res.openingDate} ($balText)"
     }
 }

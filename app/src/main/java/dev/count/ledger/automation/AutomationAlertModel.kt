@@ -79,9 +79,9 @@ data class AutomationDraftAlert(
                 transactionType == WeChatPaymentParser.TX_TYPE_INCOME ||
                     AutomationDraftPayload.isReceiptType(transactionType) -> "+"
                 transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER -> ""
-                else -> "-"
+                else -> "−"
             }
-            "$sign${Money.format(amountMinor)}"
+            "$sign${Money.formatDisplay(amountMinor)}"
         }
         amountStatus == AmountExtractionStatus.AMBIGUOUS -> "金额待核对"
         else -> "金额待补全"
@@ -183,7 +183,7 @@ data class AutomationDraftAlert(
                 transactionType == WeChatPaymentParser.TX_TYPE_INCOME ||
                     AutomationDraftPayload.isReceiptType(transactionType) -> "+"
                 transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER -> ""
-                else -> "-"
+                else -> "−"
             }
             return "$sign${minor / 100L}".take(7)
         }

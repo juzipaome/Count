@@ -801,7 +801,7 @@ internal fun ExpenseEditor(
                         if (confirmation == null) "账户${value.name}无需前移期初。"
                         else {
                             val date = java.time.Instant.ofEpochMilli(confirmation.openingAt).atZone(zone).toLocalDate()
-                            "账户${value.name}将使用${date}开始前的余额 ${if (state.hidden) "****" else Money.format(confirmation.openingMinor)}。该时点全部流水不包含在期初中，确认后与${kind}一起保存。"
+                            "账户${value.name}将使用${date}开始前的余额 ${if (state.hidden) "****" else Money.formatDisplay(confirmation.openingMinor)}。该时点全部流水不包含在期初中，确认后与${kind}一起保存。"
                         }
                     }
                     pendingSave = save
@@ -975,8 +975,19 @@ internal fun ExpenseEditor(
                         if (advisoryText != null) "疑似重复 · 待核对" else displayBannerTitle,
                         style = MiuixTheme.textStyles.main, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    val sourceScene = initialDraftPayload?.sceneTag?.takeIf { it.isNotBlank() }
+                        ?: if (automationDraft.pageType == dev.count.ledger.automation.WeChatPaymentParser.PAGE_HISTORY_DETAIL) {
+                            if (draftPlatform.isWallet) "历史账单补录" else "账单补录"
+                        } else {
+                            when (type) {
+                                "INCOME" -> "收入识别"
+                                "TRANSFER" -> "转账识别"
+                                "RECEIPT" -> "${subReceiptLabel}识别"
+                                else -> "支付识别"
+                            }
+                        }
                     Text(
-                        amountWarning ?: advisoryText ?: ("$platformShort · 未入账"),
+                        amountWarning ?: advisoryText ?: "$platformShort · $sourceScene",
                         style = MiuixTheme.textStyles.body2,
                         color = if (amountWarning != null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -1070,7 +1081,7 @@ internal fun ExpenseEditor(
                         title = if (editing == null) "当前余额" else "调整前余额",
                         endActions = {
                             Text(
-                                previewBalance?.let(Money::format) ?: if (account == null) "未选择账户" else "未知",
+                                previewBalance?.let(Money::formatDisplay) ?: if (account == null) "未选择账户" else "未知",
                                 style = MiuixTheme.textStyles.body2,
                                 color = if (previewBalance == null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions,
                             )
@@ -1082,7 +1093,7 @@ internal fun ExpenseEditor(
                         title = "差额",
                         endActions = {
                             Text(
-                                adjustmentDelta?.let { "${if (it > 0) "+" else ""}${Money.format(it)}" } ?: "无效",
+                                adjustmentDelta?.let { "${if (it > 0) "+" else ""}${Money.formatDisplay(it)}" } ?: "无效",
                                 style = MiuixTheme.textStyles.body2,
                                 color = if (adjustmentDelta == 0L || adjustmentDelta == null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantActions,
                             )
@@ -1141,13 +1152,15 @@ internal fun ExpenseEditor(
                     RecordingChoicePair(
                         first = { modifier, compact ->
                             ChoiceField(if (isTransfer) "转出账户" else "收支账户", accountId, accounts,
-                                inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true, selected = selectAccount)
+                                inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true,
+                                highlightEmpty = isAutomationDraft, selected = selectAccount)
                         },
                         second = { modifier, compact ->
                             if (isTransfer) {
                                 ChoiceField("转入账户", toAccountId, state.accounts.filter {
                                     (!it.archived || it.id.toString() == toAccountId) && account != null && it.id != account.id
-                                }.map { it.id.toString() to it.name }, inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true) {
+                                }.map { it.id.toString() to it.name }, inCard = !compact, modifier = modifier, compact = compact,
+                                    singleLineValue = true, highlightEmpty = isAutomationDraft) {
                                     toAccountId = it
                                     toOpeningDate = LocalDate.now().minusDays(1).toString()
                                     toOpeningAmount = ""
@@ -1234,7 +1247,7 @@ internal fun ExpenseEditor(
                 val discountSummary = if (type == "EXPENSE") {
                     runCatching { parseOptionalDiscountMinor(discount) }.getOrNull()
                         ?.takeIf { it > 0L }
-                        ?.let { "含优惠 ${Money.format(it)}" }
+                        ?.let { "含优惠 ${Money.formatDisplay(it)}" }
                 } else {
                     null
                 }

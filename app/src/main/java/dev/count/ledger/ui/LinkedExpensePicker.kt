@@ -98,7 +98,7 @@ internal fun formatReadableReceiptExpenseOption(
     val tx = option.transaction
     val title = expensePrimaryTitle(tx.merchant, option.categoryName)
     val timeText = formatShortLedgerTime(tx.occurredAt, tx.utcOffsetMin, tx.timePrecision)
-    val amountText = if (hidden) "****" else Money.format(tx.settlementMinor)
+    val amountText = if (hidden) "****" else Money.formatDisplay(tx.settlementMinor)
     val statusPart = receiptExpenseStatusBadge(option, receiptType)
     return listOfNotNull(title, timeText, amountText, statusPart).joinToString(" · ")
 }
@@ -124,7 +124,10 @@ internal fun matchesExpenseOptionQuery(
         add(local.format(shortDateTimeFormatter))
         add(local.format(fullDayFormatter))
         receiptExpenseStatusBadge(option, receiptType)?.let(::add)
-        if (!hidden) add(Money.format(tx.settlementMinor))
+        if (!hidden) {
+            add(Money.format(tx.settlementMinor))
+            add(Money.formatDisplay(tx.settlementMinor))
+        }
     }.map { it.lowercase() }
     return tokens.all { token -> fields.any { it.contains(token) } }
 }
@@ -144,7 +147,7 @@ internal fun ReceiptLink.expenseInlineLabel(): String {
 internal fun ReceiptLink.receiptDisplayLabel(hidden: Boolean): String {
     val time = formatShortLedgerTime(receiptOccurredAt, receiptUtcOffsetMin, receiptTimePrecision)
     val amount = if (receiptSettlementMinor > 0L) {
-        if (hidden) "****" else Money.format(receiptSettlementMinor)
+        if (hidden) "****" else Money.formatDisplay(receiptSettlementMinor)
     } else null
     return listOfNotNull(typeName(receiptType), time, amount).joinToString(" · ")
 }
@@ -162,7 +165,7 @@ internal fun ReceiptImpact.receiptDisplayLabel(hidden: Boolean): String {
             add(formatShortLedgerTime(receiptOccurredAt, receiptUtcOffsetMin, receiptTimePrecision))
         }
         if (receiptSettlementMinor > 0L) {
-            add(if (hidden) "****" else Money.format(receiptSettlementMinor))
+            add(if (hidden) "****" else Money.formatDisplay(receiptSettlementMinor))
         }
     }
     val base = if (details.isNotEmpty()) "$kind（${details.joinToString(" · ")}）" else kind
@@ -320,7 +323,7 @@ private fun LinkedExpenseOptionRow(
 ) {
     val tx = option.transaction
     val title = expensePrimaryTitle(tx.merchant, option.categoryName)
-    val amountText = if (hidden) "****" else Money.format(tx.settlementMinor)
+    val amountText = if (hidden) "****" else Money.formatDisplay(tx.settlementMinor)
     val subtitle = expenseOptionSecondaryLine(option, receiptType)
     BasicComponent(
         insideMargin = CountUiDefaults.RowPadding,
