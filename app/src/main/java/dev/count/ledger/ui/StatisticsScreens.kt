@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -664,6 +665,15 @@ private fun StatisticsDirectionOverviewCard(
                         )
                     } else {
                         val maxAmount = topThree.first().amountMinor.coerceAtLeast(1L)
+                        val amountStyle = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium)
+                        val textMeasurer = rememberTextMeasurer()
+                        val density = LocalDensity.current
+                        val amountMinWidth = remember(topThree, amountStyle, density) {
+                            val maxPx = topThree.maxOfOrNull { rank ->
+                                textMeasurer.measure(statisticAmount(rank.amountMinor, state), amountStyle).size.width
+                            } ?: 0
+                            with(density) { maxPx.toDp() + 2.dp }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             topThree.forEach { rank ->
                                 HomeCategoryPreviewRow(
@@ -671,6 +681,7 @@ private fun StatisticsDirectionOverviewCard(
                                     maxAmount = maxAmount,
                                     accentColor = accentColor,
                                     state = state,
+                                    amountMinWidth = amountMinWidth,
                                 )
                             }
                         }
@@ -730,6 +741,7 @@ private fun HomeCategoryPreviewRow(
     maxAmount: Long,
     accentColor: Color,
     state: FoundationState,
+    amountMinWidth: Dp = 0.dp,
 ) {
     val ratio = (rank.amountMinor.toDouble() / maxAmount.toDouble()).toFloat().coerceIn(0.06f, 1f)
     val amountText = statisticAmount(rank.amountMinor, state)
@@ -769,6 +781,7 @@ private fun HomeCategoryPreviewRow(
             style = MiuixTheme.textStyles.footnote1,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(min = amountMinWidth),
         )
         Text(
             text = rank.percentText,
@@ -788,10 +801,10 @@ private fun SurplusStatusHeadline(
     expenseColor: Color,
 ) {
     val (label, amountText, color) = when {
-        surplusMinor > 0L -> Triple("结余", Money.format(surplusMinor), incomeColor)
+        surplusMinor > 0L -> Triple("结余", Money.formatDisplay(surplusMinor), incomeColor)
         surplusMinor < 0L -> {
-            val absText = runCatching { Money.format(Math.negateExact(surplusMinor)) }
-                .getOrElse { Money.format(surplusMinor).removePrefix("-") }
+            val absText = runCatching { Money.formatDisplay(Math.negateExact(surplusMinor)) }
+                .getOrElse { Money.formatDisplay(surplusMinor).removePrefix("−") }
             Triple("超支", absText, expenseColor)
         }
         else -> Triple("收支持平", "0.00", MiuixTheme.colorScheme.onSurface)
@@ -838,7 +851,7 @@ internal fun SixMonthSingleCurveChart(
     ) {
         if (detailed) {
             val yLabels = if (maxVal == 0L) listOf("", "", "0.00")
-            else listOf(Money.format(ceiling), Money.format(ceiling / 2L), "0.00")
+            else listOf(Money.formatDisplay(ceiling), Money.formatDisplay(ceiling / 2L), "0.00")
             Column(
                 modifier = Modifier.widthIn(min = 52.dp).height(chartHeight),
                 verticalArrangement = Arrangement.SpaceBetween,
@@ -1040,9 +1053,9 @@ internal fun SixMonthSurplusCurveChart(
         if (detailed) {
             val ticks = when {
                 !hasPositive && !hasNegative -> listOf("", "0.00", "")
-                hasPositive && hasNegative -> listOf(Money.format(topValue), "0.00", "-${Money.format(topValue)}")
-                hasPositive -> listOf(Money.format(topValue), Money.format(topValue / 2L), "0.00")
-                else -> listOf("0.00", "-${Money.format(ceiling / 2L)}", "-${Money.format(ceiling)}")
+                hasPositive && hasNegative -> listOf(Money.formatDisplay(topValue), "0.00", "−${Money.formatDisplay(topValue)}")
+                hasPositive -> listOf(Money.formatDisplay(topValue), Money.formatDisplay(topValue / 2L), "0.00")
+                else -> listOf("0.00", "−${Money.formatDisplay(ceiling / 2L)}", "−${Money.formatDisplay(ceiling)}")
             }
             Column(
                 modifier = Modifier.widthIn(min = 56.dp).height(chartHeight),
@@ -2444,7 +2457,7 @@ private fun shareSliceColor(slice: ShareSlice, index: Int, palette: List<Color>)
 }
 
 private fun statisticAmount(amount: Long, @Suppress("UNUSED_PARAMETER") state: FoundationState): String =
-    Money.format(amount)
+    Money.formatDisplay(amount)
 
 private fun signedStatisticAmount(amount: Long, @Suppress("UNUSED_PARAMETER") state: FoundationState): String =
-    Money.format(amount)
+    Money.formatDisplay(amount)

@@ -30,15 +30,15 @@ internal fun ReceiptExpenseOption.progress(
     val shares = if (aa) paidShares(transaction.settlementMinor, aaParticipants, paid, expected) else null
     val status = when {
         expected == null -> "预计未填"
-        paid > expected -> "超出预计 ${Money.format(Money.subtract(paid, expected))}"
+        paid > expected -> "超出预计 ${Money.formatDisplay(Money.subtract(paid, expected))}"
         expected == 0L -> "预计 0.00"
         paid == expected -> "已收齐"
-        else -> "还差 ${Money.format(Money.subtract(expected, paid))}"
+        else -> "还差 ${Money.formatDisplay(Money.subtract(expected, paid))}"
     }
     val collected = when {
-        shares == null -> "已收 ${Money.format(paid)}"
+        shares == null -> "已收 ${Money.formatDisplay(paid)}"
         compact -> shares
-        else -> "$shares（${Money.format(paid)}）"
+        else -> "$shares（${Money.formatDisplay(paid)}）"
     }
     return "$prefix$collected · $status"
 }

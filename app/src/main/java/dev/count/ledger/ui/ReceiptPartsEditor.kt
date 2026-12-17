@@ -124,7 +124,7 @@ internal fun ReceiptPartsEditor(
     val left = if (capacity != null && total != null && capacity >= 0) Money.subtract(capacity, total) else null
     val invalid = when {
         total == null -> "分配总额超出范围"
-        left != null && left < 0 -> "超出 ${Money.format(Money.negate(left))}，请调整分配"
+        left != null && left < 0 -> "超出 ${Money.formatDisplay(Money.negate(left))}，请调整分配"
         parts.any { it.amountMinor <= 0 } -> "请点选消费填写分配金额"
         parts.any { byId[it.expenseId] == null } -> "消费不可用，请重新选择"
         else -> null
@@ -139,10 +139,10 @@ internal fun ReceiptPartsEditor(
         picking = true
     }
     val summary = if (showRows) listOfNotNull(
-        "实收 ${received?.let(Money::format) ?: "待填写"}",
-        if (income > 0) "已归类 ${Money.format(income)}" else null,
-        "已分配 ${total?.let(Money::format) ?: "超出范围"}",
-        left?.takeIf { it >= 0 }?.let { "剩余 ${Money.format(it)}" },
+        "实收 ${received?.let(Money::formatDisplay) ?: "待填写"}",
+        if (income > 0) "已归类 ${Money.formatDisplay(income)}" else null,
+        "已分配 ${total?.let(Money::formatDisplay) ?: "超出范围"}",
+        left?.takeIf { it >= 0 }?.let { "剩余 ${Money.formatDisplay(it)}" },
     ).joinToString(" · ") else entrySummary
     if (managing) {
         BasicComponent(title = "分配到消费（${parts.size} 笔）", summary = summary,
@@ -214,7 +214,7 @@ internal fun ReceiptPartsEditor(
                 insideMargin = CountUiDefaults.RowPadding,
                 enabled = !busy,
                 endActions = {
-                    Text(if (part.amountMinor > 0) Money.format(part.amountMinor) else "待填写",
+                    Text(if (part.amountMinor > 0) Money.formatDisplay(part.amountMinor) else "待填写",
                         color = MiuixTheme.colorScheme.primary)
                     if (type == "AA_RECEIPT" && option?.aaStatus == "OPEN") {
                         Switch(checked = part.endSettlement, enabled = !busy,
@@ -313,7 +313,7 @@ internal fun ReceiptPartsEditor(
                     if (option != null) {
                         if (type == "AA_RECEIPT" && option.aaParticipants != null) {
                             val share = option.suggested(type, prior)
-                            BasicComponent(title = "一人份", summary = "${option.aaParticipants} 人平摊 · 本次可分 ${Money.format(share)}",
+                            BasicComponent(title = "一人份", summary = "${option.aaParticipants} 人平摊 · 本次可分 ${Money.formatDisplay(share)}",
                                 enabled = share > 0, onClick = { input = Money.format(share) })
                         }
                         if (type == "AA_RECEIPT" && option.aaParticipants == null) {
@@ -321,13 +321,13 @@ internal fun ReceiptPartsEditor(
                                 label = { "${it}人" }, modifier = Modifier.fillMaxWidth())
                             val share = runCatching { AaSplit(option.transaction.settlementMinor, people).shareMinor }.getOrNull()
                             BasicComponent(title = "按 ${people} 人平摊取一人份",
-                                summary = share?.let(Money::format) ?: "每人不足 0.01",
+                                summary = share?.let(Money::formatDisplay) ?: "每人不足 0.01",
                                 enabled = share != null, onClick = { input = Money.format(requireNotNull(share)) })
                         }
                         val all = option.remaining(type, prior)
-                        if (type != "AA_RECEIPT" || option.aaRemaining != null) BasicComponent(title = "全部剩余", summary = Money.format(all), enabled = all > 0,
+                        if (type != "AA_RECEIPT" || option.aaRemaining != null) BasicComponent(title = "全部剩余", summary = Money.formatDisplay(all), enabled = all > 0,
                             onClick = { input = Money.format(all) })
-                        BasicComponent(title = "填入到账余款", summary = rest?.let(Money::format) ?: "请先填写实收金额",
+                        BasicComponent(title = "填入到账余款", summary = rest?.let(Money::formatDisplay) ?: "请先填写实收金额",
                             enabled = rest != null && rest > 0, onClick = { input = Money.format(requireNotNull(rest)) })
                         if (option.settlementStatus(type) == "OPEN" && (!managing || type == "AA_RECEIPT")) {
                             BasicComponent(title = if (type == "AA_RECEIPT") "结束 AA" else "结束报销",

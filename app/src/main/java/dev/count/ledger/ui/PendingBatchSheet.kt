@@ -33,9 +33,9 @@ internal fun shareStatement(rows: List<ReceiptExpenseOption>, temporary: Map<Lon
         val share = AaSplit(tx.settlementMinor, people).shareMinor
         total = Money.add(total, share)
         val title = expensePrimaryTitle(tx.merchant, row.categoryName).replace(Regex("[\\p{Cntrl}\\p{Zl}\\p{Zp}]+"), " ")
-        "${localTime(tx).toLocalDate()} $title  ${Money.format(tx.settlementMinor)} ÷ $people = ${Money.format(share)}"
+        "${localTime(tx).toLocalDate()} $title  ${Money.formatDisplay(tx.settlementMinor)} ÷ $people = ${Money.formatDisplay(share)}"
     }
-    return lines.joinToString("\n", postfix = "\n合计 ${Money.format(total)}")
+    return lines.joinToString("\n", postfix = "\n合计 ${Money.formatDisplay(total)}")
 }
 
 internal fun pendingParts(type: String, rows: List<ReceiptExpenseOption>, temporary: Map<Long, Int>) =
@@ -114,7 +114,7 @@ internal fun PendingBatchSheet(
                             FormText(counts[tx.id].orEmpty(), {
                                 counts = counts + (tx.id to it)
                                 feedback = null
-                            }, "${expensePrimaryTitle(tx.merchant, row.categoryName)} · ${Money.format(tx.settlementMinor)} 的人数", KeyboardType.Number)
+                            }, "${expensePrimaryTitle(tx.merchant, row.categoryName)} · ${Money.formatDisplay(tx.settlementMinor)} 的人数", KeyboardType.Number)
                         }
                         if (statement != null) Text(statement, style = MiuixTheme.textStyles.main)
                         else Text(if (result.exceptionOrNull() is ArithmeticException) "合计金额超出范围"

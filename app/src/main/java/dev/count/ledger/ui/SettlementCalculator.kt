@@ -76,7 +76,10 @@ internal fun SettlementCalculator(
         }
         if (mode == null) {
             val caption = if (aa) "预计收回" else "预计报销"
-            Text("$caption ${expected.ifBlank { "未填" }}", style = MiuixTheme.textStyles.footnote1,
+            val formattedExpected = expected.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { Money.parse(raw) }.getOrNull()?.let(Money::formatDisplay) ?: raw
+            } ?: "未填"
+            Text("$caption $formattedExpected", style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         } else {
             val tooSmall = aa && total != null && total < mode
@@ -85,9 +88,12 @@ internal fun SettlementCalculator(
                 tooSmall -> "每人不足 0.01，请减少人数或按金额填写"
                 aa -> {
                     val split = AaSplit(total, mode)
-                    "每人 ${Money.format(split.shareMinor)} · 自己承担 ${Money.format(split.payerMinor)} · 预计收回 $expected"
+                    "每人 ${Money.formatDisplay(split.shareMinor)} · 自己承担 ${Money.formatDisplay(split.payerMinor)} · 预计收回 ${Money.formatDisplay(split.expectedMinor)}"
                 }
-                else -> "预计报销 $expected · 自己承担 ${Money.format(Money.subtract(total, reimbursementMinor(total, mode)))}"
+                else -> {
+                    val reim = reimbursementMinor(total, mode)
+                    "预计报销 ${Money.formatDisplay(reim)} · 自己承担 ${Money.formatDisplay(Money.subtract(total, reim))}"
+                }
             }
             Text(summary, style = MiuixTheme.textStyles.footnote1,
                 color = if (tooSmall) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -121,9 +127,9 @@ internal fun SettlementCalculator(
                     label = { if (aa) "${it}人" else "$it%" }, modifier = Modifier.fillMaxWidth())
                 val hint = when {
                     total == null -> if (aa) "人数包含自己" else "按实付金额计算"
-                    !aa -> "预计报销 ${Money.format(reimbursementMinor(total, pending))}"
+                    !aa -> "预计报销 ${Money.formatDisplay(reimbursementMinor(total, pending))}"
                     total < pending -> "每人不足 0.01，请减少人数或按金额填写"
-                    else -> "含自己 · 每人 ${Money.format(AaSplit(total, pending).shareMinor)}"
+                    else -> "含自己 · 每人 ${Money.formatDisplay(AaSplit(total, pending).shareMinor)}"
                 }
                 Text(hint, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }

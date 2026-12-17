@@ -532,7 +532,7 @@ internal fun ReceiptFormSection(
             }
             if (opening == null) save() else {
                 pendingSave = save
-                pendingSummary = "${selectedAccount.name} 期初将前移至 ${openingDate}（余额 ${if (state.hidden) "****" else Money.format(opening.openingMinor)}），并与到账一起保存。"
+                pendingSummary = "${selectedAccount.name} 期初将前移至 ${openingDate}（余额 ${if (state.hidden) "****" else Money.formatDisplay(opening.openingMinor)}），并与到账一起保存。"
                 confirm = true
             }
         } catch (exception: Exception) {
@@ -584,7 +584,8 @@ internal fun ReceiptFormSection(
         RecordingChoicePair(
             first = { modifier, compact ->
                 ChoiceField("收款账户", accountId, accountChoices.map { it.id.toString() to it.name },
-                    inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true) { selectedId ->
+                    inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true,
+                    highlightEmpty = automationDraft != null) { selectedId ->
                     accountId = selectedId
                     openingDate = LocalDate.now().minusDays(1).toString()
                     openingAmount = ""
@@ -772,7 +773,7 @@ internal fun ReceiptFormSection(
                     title = "实收 · 分配",
                     endActions = {
                         Text(
-                            "${receiptMinor?.let(Money::format) ?: "待填写"} · ${amountToAssign?.let(Money::format) ?: "待填写"}",
+                            "${receiptMinor?.let(Money::formatDisplay) ?: "待填写"} · ${amountToAssign?.let(Money::formatDisplay) ?: "待填写"}",
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantActions,
                         )

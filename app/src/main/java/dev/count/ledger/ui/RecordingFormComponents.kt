@@ -517,6 +517,7 @@ internal fun CompactFormChoice(
     holdDown: Boolean,
     modifier: Modifier = Modifier,
     singleLineValue: Boolean = true,
+    valueError: Boolean = false,
     onClick: () -> Unit,
 ) {
     BasicComponent(
@@ -534,7 +535,7 @@ internal fun CompactFormChoice(
             Text(
                 value,
                 style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                color = if (valueError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.weight(3f),
                 maxLines = if (singleLineValue) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,

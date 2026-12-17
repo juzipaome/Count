@@ -42,7 +42,7 @@ internal fun AllocationManagerPage(
     val transaction = receipt.transaction
     val expenses = remember(expenseOptions) { expenseOptions.map { it.transaction } }
     val optionById = remember(expenseOptions) { expenseOptions.associateBy { it.transaction.id } }
-    fun amount(value: Long) = Money.format(value)
+    fun amount(value: Long) = Money.formatDisplay(value)
     fun expenseLabel(id: Long): String {
         optionById[id]?.let { option ->
             val title = expensePrimaryTitle(option.transaction.merchant, option.categoryName)

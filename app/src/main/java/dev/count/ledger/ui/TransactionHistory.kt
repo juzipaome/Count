@@ -128,7 +128,7 @@ internal fun typeName(type: String) = when (type) {
 }
 
 private fun detailAmount(value: Long, @Suppress("UNUSED_PARAMETER") state: FoundationState, sign: String = ""): String =
-    "$sign${Money.format(value)}"
+    "$sign${Money.formatDisplay(value)}"
 
 private fun amountLabel(transaction: BusinessTransaction, state: FoundationState,
                         accountId: Long? = null, transferFromId: Long? = null, transferToId: Long? = null): String {
@@ -240,7 +240,7 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
     val transferNote = if (transaction.type == "TRANSFER") transaction.note?.takeIf(String::isNotBlank) else null
     val balanceLabel = if (accountId == null || state.hidden) null else when {
         balanceAfter == null -> "余额未知"
-        else -> "余额 ${Money.format(balanceAfter)}"
+        else -> "余额 ${Money.formatDisplay(balanceAfter)}"
     }
     val iconKey = when (transaction.type) {
         "TRANSFER" -> "__transfer__"
@@ -253,17 +253,17 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
     val priceNotes = when {
         incomeContributionMinor != null -> listOfNotNull(
             incomeCategoryName,
-            "计入收入 ${Money.format(incomeContributionMinor)}",
-            "原${typeName(transaction.type)} ${Money.format(transaction.settlementMinor)}",
+            "计入收入 ${Money.formatDisplay(incomeContributionMinor)}",
+            "原${typeName(transaction.type)} ${Money.formatDisplay(transaction.settlementMinor)}",
         ).joinToString(" · ")
         else -> listOfNotNull(
-            discount?.let { "优惠 ${Money.format(it)}" },
-            returned?.let { "返还 ${Money.format(it.returnedMinor)}" },
+            discount?.let { "优惠 ${Money.formatDisplay(it)}" },
+            returned?.let { "返还 ${Money.formatDisplay(it.returnedMinor)}" },
         ).joinToString(" · ")
     }
     val original = if (!hasIncomeContribution && priceNotes.isNotEmpty()) {
         runCatching { Math.addExact(transaction.settlementMinor, discount ?: 0) }.getOrNull()
-            ?.let { Money.format(it) }
+            ?.let { Money.formatDisplay(it) }
     } else null
     val amount = when {
         incomeContributionMinor != null -> detailAmount(incomeContributionMinor, state, "+")
@@ -425,7 +425,7 @@ internal fun DailyGroupHeader(
                     ) {
                         Text("收", style = MiuixTheme.textStyles.footnote1, color = muted)
                         Text(
-                            text = summary.incomeMinor?.let(Money::format) ?: "溢出",
+                            text = summary.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
                             style = MiuixTheme.textStyles.footnote1,
                             fontWeight = FontWeight.Medium,
                             color = incomeColor,
@@ -439,7 +439,7 @@ internal fun DailyGroupHeader(
                     ) {
                         Text("支", style = MiuixTheme.textStyles.footnote1, color = muted)
                         Text(
-                            text = summary.expenseMinor?.let(Money::format) ?: "溢出",
+                            text = summary.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
                             style = MiuixTheme.textStyles.footnote1,
                             fontWeight = FontWeight.Medium,
                             color = expenseColor,
@@ -561,7 +561,7 @@ internal fun TransactionsPage(transactions: List<LedgerEntrySummary>, limit: Int
             val label = when {
                 state.hidden -> "****"
                 balance == null -> state.balanceError ?: "余额未知"
-                else -> "${Money.format(balance)}"
+                else -> "${Money.formatDisplay(balance)}"
             }
             Card(modifier = Modifier.fillMaxWidth().testTag("账户当前余额"), insideMargin = PaddingValues(0.dp)) {
                 Column(Modifier.fillMaxWidth().padding(CountUiDefaults.CardPadding),
@@ -781,7 +781,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                     if (hasDiscountRow) {
                         BillDetailRow(
                             label = "优惠金额",
-                            value = Money.format(transaction.discountMinor),
+                            value = Money.formatDisplay(transaction.discountMinor),
                             modifier = Modifier.testTag("账单优惠金额"),
                         )
                         hasOtherRow = true
@@ -836,7 +836,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                                 val original = event.id == transaction.id
                                 BasicComponent(insideMargin = CountUiDefaults.RowPadding,
                                     modifier = Modifier.testTag(if (original) "原始支付" else "返还记录-${event.id}"),
-                                    startAction = { BadgeTile(if (original) null else "__receipt__", event.type) },
+                                    startAction = { BadgeTile(if (original) category?.iconKey else "__receipt__", event.type) },
                                     endActions = {
                                         Text(amountLabel(event, state), style = MiuixTheme.textStyles.body2,
                                             fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
@@ -859,13 +859,19 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                                 val name = if (value.kind == "AA") "AA" else "报销"
                                 val isOpen = value.status == "OPEN"
                                 val caseTitle = if (isOpen) "待$name" else "$name · 已结束"
-                                val caseSummary = listOfNotNull(
+                                val receivedLine = listOfNotNull(
                                     paidShares(detail.transaction.settlementMinor, value.aaParticipants,
                                         case.allocatedMinor, value.expectedReceiptMinor),
-                                    if (case.allocatedMinor > 0) "已收回 ${detailAmount(case.allocatedMinor, state)}" else null,
-                                    value.expectedReceiptMinor?.let { "预计 ${detailAmount(it, state)}" },
-                                    case.remainingMinor?.takeIf { it > 0 }?.let { "未收 ${detailAmount(it, state)}" },
-                                ).joinToString(" · ").ifEmpty { if (isOpen) "点击管理事项" else null }
+                                    if (case.allocatedMinor > 0) "已收回\u00A0${detailAmount(case.allocatedMinor, state)}" else null,
+                                ).joinToString(" · ")
+                                val remainingLine = listOfNotNull(
+                                    value.expectedReceiptMinor?.let { "预计\u00A0${detailAmount(it, state)}" },
+                                    case.remainingMinor?.takeIf { it > 0 }?.let { "未收\u00A0${detailAmount(it, state)}" },
+                                ).joinToString(" · ")
+                                val caseSummary = listOf(receivedLine, remainingLine)
+                                    .filter { it.isNotEmpty() }
+                                    .joinToString("\n")
+                                    .ifEmpty { if (isOpen) "点击管理事项" else null }
                                 BasicComponent(
                                     insideMargin = CountUiDefaults.RowPadding,
                                     title = caseTitle,

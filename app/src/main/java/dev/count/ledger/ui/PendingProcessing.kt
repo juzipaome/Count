@@ -1,6 +1,7 @@
 package dev.count.ledger.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,15 +37,23 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import dev.count.ledger.data.TransactionDetail
 import dev.count.ledger.core.Money
 import java.time.format.DateTimeFormatter
+import androidx.compose.ui.graphics.vector.ImageVector
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Tasks
+import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.icon.symbol.Undo
 import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -61,12 +72,21 @@ internal fun PendingCard(
 ) {
     if (expenses == 0 && receipts == 0 && drafts == 0) return
     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-        SmallTitle(text = "待处理")
+        SmallTitle(
+            text = "待处理",
+            insideMargin = PaddingValues(
+                start = CountUiDefaults.CardInset,
+                end = CountUiDefaults.CardInset,
+                top = 12.dp,
+                bottom = 4.dp,
+            ),
+        )
         if (drafts > 0) {
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "待确认草稿",
                 summary = "${drafts} 笔",
+                startAction = { PendingRowBadge(MiuixIcons.Symbol.Tasks.toImageVector()) },
                 modifier = Modifier
                     .navTransitionSource(
                         route = CountRoute.AutomationDrafts,
@@ -79,12 +99,13 @@ internal fun PendingCard(
             )
         }
         if (drafts > 0 && (expenses > 0 || receipts > 0)) {
-            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
         }
         if (expenses > 0) BasicComponent(
             insideMargin = CountUiDefaults.RowPadding,
             title = "待回款",
             summary = "${expenses} 笔",
+            startAction = { PendingRowBadge(MiuixIcons.Symbol.Undo.toImageVector()) },
             modifier = Modifier.navTransitionSource(
                 route = CountRoute.PendingExpenses,
                 containerColor = MiuixTheme.colorScheme.surfaceContainer,
@@ -93,7 +114,7 @@ internal fun PendingCard(
             onClick = onExpenses,
             endActions = { FormChoiceChevron() },
         )
-        if (expenses > 0 && receipts > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+        if (expenses > 0 && receipts > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
         if (receipts > 0) {
             val receiptRoute = if (receipts == 1 && singleReceiptId != null) {
                 CountRoute.TransactionDetail(singleReceiptId)
@@ -104,6 +125,7 @@ internal fun PendingCard(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "待分配",
                 summary = "${receipts} 笔",
+                startAction = { PendingRowBadge(MiuixIcons.Symbol.Tune.toImageVector()) },
                 modifier = Modifier.navTransitionSource(
                     route = receiptRoute,
                     containerColor = MiuixTheme.colorScheme.surfaceContainer,
@@ -111,6 +133,26 @@ internal fun PendingCard(
                 ),
                 onClick = onReceipts,
                 endActions = { FormChoiceChevron() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PendingRowBadge(icon: ImageVector) {
+    Surface(
+        color = MiuixTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(CountUiDefaults.AccountBadgeSize),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MiuixTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(CountUiDefaults.AccountGlyphSize),
             )
         }
     }
@@ -180,7 +222,7 @@ internal fun PendingReceiptsPage(receipts: List<BusinessTransaction>, state: Fou
 }
 
 private fun billAmount(tx: BusinessTransaction, @Suppress("UNUSED_PARAMETER") state: FoundationState): String {
-    return Money.format(tx.settlementMinor)
+    return Money.formatDisplay(tx.settlementMinor)
 }
 
 @Composable
@@ -201,7 +243,7 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
         .verticalScroll(rememberScrollState()).navigationBarsPadding()
         .padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + 16.dp),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-        Text("可归类 ${Money.format(available)}",
+        Text("可归类 ${Money.formatDisplay(available)}",
             style = MiuixTheme.textStyles.body2)
         CategoryPickerField(
             label = "收入分类",

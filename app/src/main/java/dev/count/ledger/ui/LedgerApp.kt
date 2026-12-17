@@ -748,7 +748,37 @@ private fun LedgerContent(
                                                     },
                                                 )
                                                 Card(modifier = Modifier.fillMaxWidth().testTag("首页账单卡片"), insideMargin = PaddingValues(0.dp)) {
-                                                    BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "最近账单")
+                                                    val showAllBillsEntry = recentTransactions.isNotEmpty() && !homeSelection.active
+                                                    BasicComponent(
+                                                        insideMargin = CountUiDefaults.RowPadding,
+                                                        title = "最近账单",
+                                                        endActions = {
+                                                            if (showAllBillsEntry) {
+                                                                Row(
+                                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
+                                                                    Text(
+                                                                        text = "查看全部",
+                                                                        style = MiuixTheme.textStyles.body2,
+                                                                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                                                    )
+                                                                    Icon(
+                                                                        MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                                                                        contentDescription = null,
+                                                                        modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
+                                                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        onClick = if (showAllBillsEntry) {
+                                                            {
+                                                                model.resetSearchFilter()
+                                                                navigateTo(CountRoute.History(focusSearch = false))
+                                                            }
+                                                        } else null,
+                                                    )
                                                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                                     if (recentTransactions.isEmpty()) BasicComponent(insideMargin = CountUiDefaults.RowPadding,
                                                         title = "暂无账单", summary = "当前还没有可展示的账单。")
@@ -770,17 +800,6 @@ private fun LedgerContent(
                                                             expansionSource = true,
                                                         )
                                                     }
-                                                    if (recentTransactions.isNotEmpty() && !homeSelection.active) {
-                                                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                                        BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "查看全部",
-                                                            endActions = { Icon(MiuixIcons.Symbol.ChevronForward.toImageVector(), contentDescription = null,
-                                                                modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
-                                                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary) },
-                                                            onClick = {
-                                                                model.resetSearchFilter()
-                                                                navigateTo(CountRoute.History(focusSearch = false))
-                                                            })
-                                                    }
                                                 }
                                             }
                                         }
@@ -800,13 +819,14 @@ private fun LedgerContent(
                                                 item {
                                                     val totals = state.totals
                                                     Card(modifier = Modifier.testTag("资产汇总卡片"), insideMargin = PaddingValues(0.dp)) {
-                                                        Column(Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                        Column(Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.CardInset), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                                                 Text("资产合计", Modifier.weight(1f), style = MiuixTheme.textStyles.headline1)
-                                                                CountGlassIconButton(onClick = { model.toggleHidden(!state.hidden) }, enabled = !busy,
+                                                                IconButton(onClick = { model.toggleHidden(!state.hidden) }, enabled = !busy,
                                                                     modifier = Modifier.testTag("金额可见性")) {
                                                                     Icon(if (state.hidden) MiuixIcons.Symbol.Hide.toImageVector() else MiuixIcons.Symbol.Show.toImageVector(),
                                                                         contentDescription = if (state.hidden) "显示金额" else "隐藏金额",
+                                                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                                                         modifier = Modifier.size(CountUiDefaults.AccountGlyphSize))
                                                                 }
                                                             }
@@ -814,7 +834,7 @@ private fun LedgerContent(
                                                                 text = when {
                                                                     state.hidden -> "****"
                                                                     totals == null -> state.balanceError ?: "资产合计无法计算，或期初前余额未知"
-                                                                    else -> Money.format(totals)
+                                                                    else -> Money.formatDisplay(totals)
                                                                 },
                                                                 style = MiuixTheme.textStyles.title2,
                                                                 fontWeight = FontWeight.SemiBold,
@@ -841,7 +861,7 @@ private fun LedgerContent(
                                                                 title = accountTypes.getValue(type),
                                                                 endActions = {
                                                                     if (!state.hidden) {
-                                                                        val totals = state.groupTotals?.get(type)?.let(Money::format) ?: "合计无法计算"
+                                                                        val totals = state.groupTotals?.get(type)?.let(Money::formatDisplay) ?: "合计无法计算"
                                                                         Text(totals, modifier = Modifier.weight(1f, fill = false), textAlign = TextAlign.End,
                                                                             style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                                                         Spacer(Modifier.width(8.dp))
@@ -874,7 +894,7 @@ private fun LedgerContent(
                                                                                 summary = if (account.archived) "已停用" else null,
                                                                                 endActions = {
                                                                                     if (!state.hidden) {
-                                                                                        Text(state.balances?.get(account.id)?.let { Money.format(it) } ?: "余额未知", fontWeight = FontWeight.SemiBold)
+                                                                                        Text(state.balances?.get(account.id)?.let { Money.formatDisplay(it) } ?: "余额未知", fontWeight = FontWeight.SemiBold)
                                                                                     }
                                                                                 },
                                                                                 onClick = { navigateTo(CountRoute.AccountEntries(account.id)) },
@@ -1248,7 +1268,8 @@ private fun LedgerContent(
                                     summary = "设置月度或分类支出预算",
                                     onClick = { navigateTo(CountRoute.Budgets) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "记忆规则",
+                                ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "分类与账户记忆",
+                                    summary = "自动匹配常用分类与账户",
                                     onClick = { navigateTo(CountRoute.AutomationMemory) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "回收站", summary = "查看和恢复已删除账单",
@@ -1501,7 +1522,7 @@ private fun LedgerContent(
                         )
                     }
                 }
-                entry<CountRoute.AutomationDraft>(swipeDismiss = swipeBackDirection) { route ->
+                entry<CountRoute.AutomationDraft>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val context = LocalContext.current
                     val app = remember(context) { context.applicationContext as? LedgerApplication }
                     val activeLedgerId = currentLedgerInstanceId.takeIf { it.isNotBlank() } ?: app?.currentLedgerInstanceId
