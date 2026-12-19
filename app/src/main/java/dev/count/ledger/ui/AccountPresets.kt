@@ -84,3 +84,66 @@ internal val accountPresets = mapOf(
         AccountPreset("etc", "ETC", "brand:etc"),
     ),
 )
+
+internal object BankCardTailNameHelper {
+    private val parenTailRegex = Regex("""^(.+?)\s*[（(]\s*(?:(?:尾号|卡号)\s*[:：]?\s*)?(\d{4})\s*[)）]$""")
+    private val labeledTailRegex = Regex("""^(.+?)\s*(?:尾号|卡号)\s*[:：]?\s*(\d{4})$""")
+    private val separatedTailRegex = Regex("""^(.+?)(?:\s+|[-_·•/])(\d{4})$""")
+    private val attachedTailRegex = Regex("""^(.+?[^\d\s])(\d{4})$""")
+
+    fun sanitizeTail4Input(raw: String): String {
+        val sb = StringBuilder(4)
+        for (ch in raw) {
+            val ascii = when (ch) {
+                in '0'..'9' -> ch
+                in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+                else -> continue
+            }
+            sb.append(ascii)
+            if (sb.length == 4) break
+        }
+        return sb.toString()
+    }
+
+    fun validateTail4(accountType: String, tail4: String): String? {
+        if (accountType != "BANK" || tail4.isEmpty()) return null
+        val clean = sanitizeTail4Input(tail4)
+        return if (clean.length == 4 && clean == tail4) null else "银行卡尾号请填写 4 位数字，或留空"
+    }
+
+    fun split(rawName: String, accountType: String): Pair<String, String> {
+        val trimmed = rawName.trim()
+        if (accountType != "BANK" || trimmed.isEmpty()) return trimmed to ""
+        val normalized = normalizeDigits(trimmed)
+        for (regex in listOf(parenTailRegex, labeledTailRegex, separatedTailRegex, attachedTailRegex)) {
+            val match = regex.matchEntire(normalized) ?: continue
+            val baseLen = match.groupValues[1].trimEnd().length
+            val tail = match.groupValues[2]
+            if (baseLen > 0) {
+                return trimmed.substring(0, baseLen).trimEnd() to tail
+            }
+        }
+        return trimmed to ""
+    }
+
+    fun combine(baseName: String, cardTail4: String, accountType: String): String {
+        val trimmedBase = baseName.trim()
+        if (trimmedBase.isEmpty()) return ""
+        if (accountType != "BANK") return trimmedBase
+        val cleanTail = sanitizeTail4Input(cardTail4)
+        if (cleanTail.length != 4) return trimmedBase
+        val (existingBase, existingTail) = split(trimmedBase, "BANK")
+        if (existingTail == cleanTail && existingBase.isNotEmpty()) {
+            return "$existingBase($cleanTail)"
+        }
+        return "$trimmedBase($cleanTail)"
+    }
+
+    private fun normalizeDigits(text: String): String {
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            sb.append(if (ch in '０'..'９') ('0'.code + (ch.code - '０'.code)).toChar() else ch)
+        }
+        return sb.toString()
+    }
+}

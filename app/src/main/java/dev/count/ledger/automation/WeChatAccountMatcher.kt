@@ -35,6 +35,7 @@ object WeChatAccountMatcher {
         "中国农业银行" to "BANK_ABC",
         "中国光大银行" to "BANK_CEB",
         "中国民生银行" to "BANK_CMBC",
+        "中国邮政储蓄" to "BANK_PSBC",
         "邮政储蓄银行" to "BANK_PSBC",
         "浦东发展银行" to "BANK_SPDB",
         "广东发展银行" to "BANK_GDB",
@@ -46,6 +47,8 @@ object WeChatAccountMatcher {
         "交通银行" to "BANK_BOCOM",
         "邮储银行" to "BANK_PSBC",
         "邮政银行" to "BANK_PSBC",
+        "邮政储蓄" to "BANK_PSBC",
+        "中国邮政" to "BANK_PSBC",
         "兴业银行" to "BANK_CIB",
         "光大银行" to "BANK_CEB",
         "平安银行" to "BANK_PAB",
@@ -65,6 +68,12 @@ object WeChatAccountMatcher {
         "杭州银行" to "BANK_HZB",
         "微众银行" to "BANK_WEBANK",
         "网商银行" to "BANK_MYBANK",
+        "徽商银行" to "BANK_HSBANK",
+        "汇丰银行" to "BANK_HSBC",
+        "渣打银行" to "BANK_SC",
+        "恒生银行" to "BANK_HANGSENG",
+        "花旗银行" to "BANK_CITI",
+        "星展银行" to "BANK_DBS",
         "工行" to "BANK_ICBC",
         "建行" to "BANK_CCB",
         "农行" to "BANK_ABC",
@@ -77,6 +86,38 @@ object WeChatAccountMatcher {
         "浦发" to "BANK_SPDB",
         "广发" to "BANK_GDB",
     ).sortedByDescending { it.first.length }
+
+    // Unambiguous bank stems when paired with a card suffix or 4-digit card tail
+    // (e.g. "邮政卡7673", "工商储蓄卡1234", "招商7673").
+    private val bankCardStemAliases: Map<String, String> = mapOf(
+        "工商" to "BANK_ICBC",
+        "中国工商" to "BANK_ICBC",
+        "建设" to "BANK_CCB",
+        "中国建设" to "BANK_CCB",
+        "农业" to "BANK_ABC",
+        "中国农业" to "BANK_ABC",
+        "招商" to "BANK_CMB",
+        "交通" to "BANK_BOCOM",
+        "邮政" to "BANK_PSBC",
+        "中国邮政" to "BANK_PSBC",
+        "兴业" to "BANK_CIB",
+        "平安" to "BANK_PAB",
+        "中信" to "BANK_CITIC",
+        "民生" to "BANK_CMBC",
+        "中国民生" to "BANK_CMBC",
+        "华夏" to "BANK_HXB",
+        "浙商" to "BANK_CZB",
+        "渤海" to "BANK_CBHB",
+        "恒丰" to "BANK_HFB",
+        "微众" to "BANK_WEBANK",
+        "网商" to "BANK_MYBANK",
+        "徽商" to "BANK_HSBANK",
+        "汇丰" to "BANK_HSBC",
+        "渣打" to "BANK_SC",
+        "恒生" to "BANK_HANGSENG",
+        "花旗" to "BANK_CITI",
+        "星展" to "BANK_DBS",
+    )
 
     fun matchAccount(
         paymentChannelHint: String?,
@@ -231,15 +272,54 @@ object WeChatAccountMatcher {
             hintCore.contains("银行") ||
             innerParenHint?.contains("银行") == true
         if (isBankCardHint) {
+            // 3a. When the payment page provides a real 4-digit tail, prioritize an exact tail-4 match
+            // so custom/renamed accounts (e.g. "工资卡7673") match reliably even when another card of
+            // the same bank has no tail-4, while strictly blocking cross-bank or wallet collisions.
+            if (ephemeralCardTail4 != null) {
+                val tailCandidates = validCandidates.filter { account ->
+                    extract4DigitGroups(account.name).contains(ephemeralCardTail4) &&
+                        (hintBankId == null || extractBankIdentity(account.name).let { it == null || it == hintBankId })
+                }
+                if (tailCandidates.isNotEmpty()) {
+                    var narrowed = tailCandidates
+                    if (hintBankId != null) {
+                        val sameBank = narrowed.filter { extractBankIdentity(it.name) == hintBankId }
+                        if (sameBank.size == 1) return sameBank.single()
+                        narrowed = if (sameBank.isNotEmpty()) {
+                            sameBank
+                        } else {
+                            narrowed.filter { it.accountType == "BANK" || it.accountType == "OTHER" }
+                        }
+                    } else {
+                        narrowed = narrowed.filter {
+                            extractBankIdentity(it.name) != null ||
+                                it.accountType == "BANK" ||
+                                it.accountType == "OTHER"
+                        }
+                    }
+                    if (narrowed.size == 1) return narrowed.single()
+                    if (narrowed.isNotEmpty()) {
+                        val byType = narrowed.filter { it.accountType == "BANK" }
+                        if (byType.size == 1) return byType.single()
+                        if (byType.isNotEmpty()) narrowed = byType
+
+                        if (hintHasDebit) {
+                            val byDebit = narrowed.filter { isDebitCardText(it.name) }
+                            if (byDebit.size == 1) return byDebit.single()
+                        } else if (hintHasCredit) {
+                            val byCredit = narrowed.filter { isCreditCardText(it.name) }
+                            if (byCredit.size == 1) return byCredit.single()
+                        }
+                        return narrowed.singleOrNull()
+                    }
+                }
+            }
+
+            // 3b. Bank-identity match when no tail-4 is present or no account carries that tail-4.
             if (hintBankId != null) {
                 var bankMatches = validCandidates.filter { extractBankIdentity(it.name) == hintBankId }
                 if (bankMatches.size <= 1) return bankMatches.singleOrNull()
 
-                if (ephemeralCardTail4 != null) {
-                    val byTail = bankMatches.filter { extract4DigitGroups(it.name).contains(ephemeralCardTail4) }
-                    if (byTail.size == 1) return byTail.single()
-                    if (byTail.isNotEmpty()) bankMatches = byTail
-                }
                 val byType = bankMatches.filter { it.accountType == "BANK" }
                 if (byType.size == 1) return byType.single()
                 if (byType.isNotEmpty()) bankMatches = byType
@@ -254,10 +334,7 @@ object WeChatAccountMatcher {
                 return bankMatches.singleOrNull()
             }
 
-            // Generic card hint without bank name (e.g. "储蓄卡(****)"): only match on unique tail-4 match.
-            if (ephemeralCardTail4 == null) return null
-            val tailMatches = validCandidates.filter { extract4DigitGroups(it.name).contains(ephemeralCardTail4) }
-            return tailMatches.singleOrNull()
+            return null
         }
 
         // On e-commerce platforms, generic "微信支付"/"支付宝" labels hide underlying card vs wallet vs credit.
@@ -285,12 +362,23 @@ object WeChatAccountMatcher {
         for ((alias, bankId) in bankAliases) {
             if (cleaned.contains(alias)) return bankId
         }
+        val hadTailDigitsOrMask = extract4DigitGroups(text).isNotEmpty() || cleaned.endsWith("*")
         var stem = cleaned
             .replace(Regex("""(?:(?:尾号|卡号)\s*)?\*+$"""), "")
             .replace(Regex("""(?:尾号|卡号)?\d+$"""), "")
-            .replace(Regex("""(?:储蓄卡|借记卡|信用卡|贷记卡)$"""), "")
+        val strippedCardType = stem.replace(Regex("""(?:储蓄卡|借记卡|信用卡|贷记卡)$"""), "")
+        val hadCardTypeSuffix = strippedCardType != stem
+        stem = strippedCardType
             .replace(Regex("""银行卡$"""), "银行")
             .replace(Regex("""(?:尾号|卡号)?\d+$"""), "")
+            .trim()
+        if (hadCardTypeSuffix || hadTailDigitsOrMask) {
+            bankCardStemAliases[stem]?.let { return it }
+        }
+        if (!hadCardTypeSuffix && stem.endsWith("卡") && !stem.endsWith("银行卡")) {
+            bankCardStemAliases[stem.removeSuffix("卡").trim()]?.let { return it }
+        }
+        stem = stem
             .replace("农村商业银行", "农商银行")
             .replace("农商行", "农商银行")
             .replace("农信社", "农村信用社")

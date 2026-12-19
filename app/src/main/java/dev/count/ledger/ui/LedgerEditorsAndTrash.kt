@@ -1,6 +1,7 @@
 package dev.count.ledger.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -291,7 +292,11 @@ internal fun AccountEditor(
     onShowUndo: (String, () -> Unit) -> Unit,
     onBack: () -> Unit,
 ) {
-    var name by rememberSaveable(original?.id) { mutableStateOf(original?.name ?: "") }
+    val initialSplit = remember(original?.id) {
+        original?.let { BankCardTailNameHelper.split(it.name, it.accountType) }
+    }
+    var name by rememberSaveable(original?.id) { mutableStateOf(initialSplit?.first ?: "") }
+    var cardTail4 by rememberSaveable(original?.id) { mutableStateOf(initialSplit?.second ?: "") }
     var type by rememberSaveable(original?.id) { mutableStateOf(original?.accountType ?: "CASH") }
     var amount by rememberSaveable(original?.id) { mutableStateOf(original?.let { Money.format(it.openingMinor) } ?: "0.00") }
     var date by rememberSaveable(original?.id) {
@@ -313,10 +318,39 @@ internal fun AccountEditor(
         FormText(name, { name = it }, "账户名称")
         AccountTypeField(type) { selectedType, preset ->
             type = selectedType
+            if (selectedType != "BANK") localError = null
             if (preset != null) {
                 if (name.isBlank() || name == lastPresetName) name = preset.name
                 lastPresetName = preset.name
                 icon = preset.iconKey
+            }
+        }
+        AnimatedVisibility(
+            visible = type == "BANK",
+            enter = CountMotion.GroupEnter,
+            exit = CountMotion.GroupExit,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+                FormText(
+                    value = cardTail4,
+                    change = { value ->
+                        val cleaned = BankCardTailNameHelper.sanitizeTail4Input(value)
+                        cardTail4 = cleaned
+                        if (cleaned.isEmpty() || cleaned.length == 4) localError = null
+                    },
+                    label = "卡尾号（选填）",
+                    keyboard = KeyboardType.Number,
+                )
+                val tailSummary = if (cardTail4.length == 4 && name.isNotBlank()) {
+                    "用于自动识别区分多张银行卡，将显示为「${BankCardTailNameHelper.combine(name, cardTail4, type)}」"
+                } else {
+                    "填写 4 位数字，用于自动识别区分多张银行卡，改名时自动保留"
+                }
+                Text(
+                    tailSummary,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
             }
         }
         val openingLocked = original != null && original.id in state.accountsWithEntries
@@ -368,16 +402,19 @@ internal fun AccountEditor(
             colors = ButtonDefaults.buttonColorsPrimary(),
             onClick = {
                 val order = sort.toIntOrNull()
-                if (order == null) localError = "排序请填写整数"
+                val tailError = BankCardTailNameHelper.validateTail4(type, cardTail4)
+                if (tailError != null) localError = tailError
+                else if (order == null) localError = "排序请填写整数"
                 else {
                     localError = null
+                    val finalName = BankCardTailNameHelper.combine(name, cardTail4, type)
                     val saveAmount = if (openingHidden) Money.format(original.openingMinor) else amount
                     val saveDate = if (openingHidden) {
                         Instant.ofEpochMilli(original.openingAt).atZone(ZoneId.systemDefault()).toLocalDate().toString()
                     } else date
                     model.saveAccount(
                         original = original,
-                        name = name,
+                        name = finalName,
                         type = type,
                         amount = saveAmount,
                         date = saveDate,
