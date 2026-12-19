@@ -1070,6 +1070,7 @@ object MultiPlatformPaymentParser {
                     amountStatus = AmountExtractionStatus.EXACT,
                     merchant = merchant,
                     sceneTag = null,
+                    extractDiscount = false,
                 )
             }
 
@@ -1111,6 +1112,7 @@ object MultiPlatformPaymentParser {
                 amountStatus = finalStatus,
                 merchant = merchant,
                 sceneTag = null,
+                extractDiscount = false,
             )
         }
 
@@ -1243,6 +1245,7 @@ object MultiPlatformPaymentParser {
         noteOverride: String? = null,
         paymentChannelHintOverride: String? = null,
         transferToAccountHint: String? = null,
+        extractDiscount: Boolean = true,
     ): WeChatParseOutcome.Accepted {
         val tradeId = WeChatPaymentParser.extractTradeId(lines, labels = multiPlatformTradeIdLabels)
         val platformTradeIds = WeChatPaymentParser.extractAllTradeIds(
@@ -1273,7 +1276,7 @@ object MultiPlatformPaymentParser {
         }
         val note = noteOverride ?: extractNote(lines)
         val itemNames = extractItemNames(lines = lines, merchant = merchant, txType = txType)
-        val discountMinor = if (txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
+        val discountMinor = if (extractDiscount && txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
             WeChatPaymentParser.extractDiscountMinor(lines)
         } else {
             0L
@@ -1498,7 +1501,7 @@ object MultiPlatformPaymentParser {
                     "账单服务", "对此订单有疑问", "对该账单发起投诉", "对账单有疑问联系客服",
                     "申请电子回单", "申请电子凭证", "在此商户的交易", "往来记录",
                     "联系商家", "致电商家", "联系骑手", "申请售后", "再来一单", "查看物流",
-                    "剩余商品", "打包费", "用户配送费", "配送费", "餐盒费", "准时宝", "放心吃",
+                    "剩余商品", "赠品", "打包费", "用户配送费", "配送费", "餐盒费", "准时宝", "放心吃",
                 ) ||
                 trimmed.startsWith("已享") ||
                 trimmed.startsWith("本单成长值")

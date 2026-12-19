@@ -271,6 +271,7 @@ object WeChatPaymentParser {
     private val paymentMethodIgnoredNextValues = setOf(
         "完成", "返回", "关闭", "账单服务", "更多信息", "当前状态", "确定", "取消",
         "全部账单", "账单", "账单详情", "在此商户的交易记录", "在此商户的交易",
+        "商品费用", "订单信息", "配送地址", "收货地址", "收货信息", "赠品",
     )
     private val noteLabels = listOf("付款备注", "转账说明", "收款备注")
     private val walletFreeTextLabels = noteLabels + listOf("备注", "支付说明", "商品说明", "交易备注")
@@ -2017,8 +2018,19 @@ object WeChatPaymentParser {
     private fun matchPaymentMethodLabel(line: String): String? =
         paymentMethodLabels.firstOrNull { label ->
             if (!line.startsWith(label)) return@firstOrNull false
-            val remainder = line.removePrefix(label).trimStart(':', '：', ' ')
-            !remainder.startsWith("设置") && !remainder.startsWith("管理")
+            val afterLabel = line.removePrefix(label)
+            if (afterLabel.isEmpty()) return@firstOrNull true
+            // Compound UI headings like "支付方式/期望时间等" or "支付方式、发票" are NOT payment method values.
+            val firstChar = afterLabel[0]
+            if (firstChar == '/' || firstChar == '／' || firstChar == '、' ||
+                firstChar == '及' || firstChar == '和' || firstChar == '与' || firstChar == '或' || firstChar == '|'
+            ) {
+                return@firstOrNull false
+            }
+            val remainder = afterLabel.trimStart(':', '：', ' ')
+            !remainder.startsWith("设置") &&
+                !remainder.startsWith("管理") &&
+                !remainder.endsWith("等")
         }
 
     internal fun cleanPaymentMethodHint(raw: String): String =
