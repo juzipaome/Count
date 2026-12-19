@@ -24,9 +24,12 @@ internal data class DailyLedgerSummary(
     val hasIncome: Boolean = false,
     val hasExpense: Boolean = false,
     val hasConflictExpense: Boolean = false,
+    val pendingCount: Int = 0,
+    val pendingNetMinor: Long? = 0L,
     val billCount: Int = 0,
 ) {
     val hasAnyCashflow: Boolean get() = hasIncome || hasExpense
+    val hasPendingExpense: Boolean get() = pendingCount > 0
 }
 
 internal data class CalendarMonthSnapshot(
@@ -37,6 +40,8 @@ internal data class CalendarMonthSnapshot(
     val hasIncome: Boolean = false,
     val hasExpense: Boolean = false,
     val hasConflictExpense: Boolean = false,
+    val pendingCount: Int = 0,
+    val pendingNetMinor: Long? = 0L,
     val daySummaries: Map<LocalDate, DailyLedgerSummary> = emptyMap(),
     val entriesByDate: Map<LocalDate, List<LedgerEntrySummary>> = emptyMap(),
 )
@@ -72,6 +77,8 @@ internal fun summarizeSingleDay(
 ): DailyLedgerSummary {
     var incomeMinor: Long? = 0L
     var expenseMinor: Long? = 0L
+    var pendingNetMinor: Long? = 0L
+    var pendingCount = 0
     var hasIncome = false
     var hasExpense = false
     var hasConflictExpense = false
@@ -90,12 +97,21 @@ internal fun summarizeSingleDay(
                 }
                 "EXPENSE" -> if (!tx.excludeFromStats) {
                     val projection = returnedExpenses[tx.id]
-                    if (projection?.budgetStatus == "CONFLICT") {
-                        hasConflictExpense = true
-                    } else {
-                        hasExpense = true
-                        val netMinor = projection?.temporaryNetMinor ?: tx.settlementMinor
-                        expenseMinor = expenseMinor?.let { acc -> runCatching { Math.addExact(acc, netMinor) }.getOrNull() }
+                    when (projection?.budgetStatus) {
+                        "CONFLICT" -> hasConflictExpense = true
+                        "PENDING" -> {
+                            pendingCount += 1
+                            pendingNetMinor = pendingNetMinor?.let { acc ->
+                                runCatching { Math.addExact(acc, projection.temporaryNetMinor) }.getOrNull()
+                            }
+                        }
+                        else -> {
+                            hasExpense = true
+                            val netMinor = projection?.finalPersonalMinor
+                                ?: projection?.temporaryNetMinor
+                                ?: tx.settlementMinor
+                            expenseMinor = expenseMinor?.let { acc -> runCatching { Math.addExact(acc, netMinor) }.getOrNull() }
+                        }
                     }
                 }
             }
@@ -114,6 +130,8 @@ internal fun summarizeSingleDay(
         hasIncome = hasIncome,
         hasExpense = hasExpense,
         hasConflictExpense = hasConflictExpense,
+        pendingCount = pendingCount,
+        pendingNetMinor = pendingNetMinor,
         billCount = entries.size,
     )
 }
@@ -129,6 +147,8 @@ internal fun buildCalendarMonthSnapshot(
     val daySummaries = LinkedHashMap<LocalDate, DailyLedgerSummary>(entriesByDate.size)
     var totalIncome: Long? = 0L
     var totalExpense: Long? = 0L
+    var totalPendingNet: Long? = 0L
+    var totalPendingCount = 0
     var hasIncome = false
     var hasExpense = false
     var hasConflict = false
@@ -152,6 +172,14 @@ internal fun buildCalendarMonthSnapshot(
                 runCatching { Math.addExact(curExpense, dayExpense) }.getOrNull()
             } else null
         }
+        if (day.pendingCount > 0) {
+            totalPendingCount += day.pendingCount
+            val curPending = totalPendingNet
+            val dayPending = day.pendingNetMinor
+            totalPendingNet = if (curPending != null && dayPending != null) {
+                runCatching { Math.addExact(curPending, dayPending) }.getOrNull()
+            } else null
+        }
         if (day.hasConflictExpense) hasConflict = true
     }
 
@@ -167,6 +195,8 @@ internal fun buildCalendarMonthSnapshot(
         hasIncome = hasIncome,
         hasExpense = hasExpense,
         hasConflictExpense = hasConflict,
+        pendingCount = totalPendingCount,
+        pendingNetMinor = totalPendingNet,
         daySummaries = daySummaries,
         entriesByDate = entriesByDate,
     )

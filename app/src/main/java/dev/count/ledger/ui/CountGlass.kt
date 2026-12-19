@@ -71,6 +71,14 @@ internal val LocalCountPagePadding = staticCompositionLocalOf { PaddingValues(0.
 
 internal val LocalCountSnackbarHost = staticCompositionLocalOf<SnackbarHostState?> { null }
 
+internal data class QuickAddAccountHost(
+    val createdAccount: String?,
+    val requestAdd: (slot: String) -> Unit,
+    val clearCreated: () -> Unit,
+)
+
+internal val LocalQuickAddAccount = staticCompositionLocalOf<QuickAddAccountHost?> { null }
+
 // rc04 Symbol vectors use autoMirror = false. Keep the direction of the former Glass arrows.
 @Composable
 internal fun Modifier.mirrorInRtl(): Modifier =

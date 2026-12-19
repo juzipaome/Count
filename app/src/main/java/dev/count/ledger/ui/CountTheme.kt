@@ -156,6 +156,7 @@ private val LightSharePalette = listOf(
     Color(0xFFD97714), // Warm amber
     Color(0xFFE85568), // Coral rose
     Color(0xFF7864EC), // Soft violet
+    Color(0xFF087C94), // Deep cyan
     Color(0xFF7C8594), // Neutral slate for OTHER
 )
 
@@ -165,6 +166,7 @@ private val DarkSharePalette = listOf(
     Color(0xFFF7B046), // Warm amber
     Color(0xFFF47A86), // Coral rose
     Color(0xFF9B8CFF), // Soft violet
+    Color(0xFF38BFD6), // Bright cyan
     Color(0xFF8E96A4), // Neutral slate for OTHER
 )
 
@@ -172,7 +174,7 @@ private val MiuixDefaultLightPrimary = Color(0xFF3482FF)
 private val MiuixDefaultDarkPrimary = Color(0xFF277AF7)
 
 /**
- * Multi-hue categorical donut chart palette (5 distinct category colors + 1 trailing neutral
+ * Multi-hue categorical donut chart palette (6 distinct category colors + 1 trailing neutral
  * slate gray for the OTHER slice). Every swatch preserves >= 3.0:1 contrast against Miuix Card
  * surfaces (#FFFFFF Light / #242424 Dark).
  */

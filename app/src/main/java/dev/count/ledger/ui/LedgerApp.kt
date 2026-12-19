@@ -451,7 +451,27 @@ private fun LedgerContent(
         }
         val sceneBackdrop = LocalCountBackdrop.current
         val backgroundColor = MiuixTheme.colorScheme.surface
-        CompositionLocalProvider(LocalCountSnackbarHost provides snackbar) {
+        var pendingQuickAccountSlot by rememberSaveable { mutableStateOf<String?>(null) }
+        var createdQuickAccount by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(currentRoute) {
+            if (currentRoute !is CountRoute.AccountEdit) {
+                pendingQuickAccountSlot = null
+            }
+        }
+        val quickAddAccountHost = remember(createdQuickAccount) {
+            QuickAddAccountHost(
+                createdAccount = createdQuickAccount,
+                requestAdd = { slot ->
+                    pendingQuickAccountSlot = slot
+                    navigateTo(CountRoute.AccountEdit(null))
+                },
+                clearCreated = { createdQuickAccount = null },
+            )
+        }
+        CompositionLocalProvider(
+            LocalCountSnackbarHost provides snackbar,
+            LocalQuickAddAccount provides quickAddAccountHost,
+        ) {
             Scaffold(
                 containerColor = MiuixTheme.colorScheme.surface,
                 modifier = Modifier.semantics { testTagsAsResourceId = true },
@@ -725,10 +745,24 @@ private fun LedgerContent(
                                                         )
                                                     }
                                                 }
+                                                val pendingExpensesNetMinor = remember(pendingExpenses, returnedExpenses) {
+                                                    val nonConflict = pendingExpenses.filter { item ->
+                                                        returnedExpenses[item.transaction.id]?.budgetStatus != "CONFLICT"
+                                                    }
+                                                    if (nonConflict.isEmpty()) null
+                                                    else runCatching {
+                                                        nonConflict.fold(0L) { acc, item ->
+                                                            val net = returnedExpenses[item.transaction.id]?.temporaryNetMinor
+                                                                ?: item.transaction.settlementMinor
+                                                            Math.addExact(acc, net)
+                                                        }
+                                                    }.getOrNull()
+                                                }
                                                 PendingCard(
                                                     expenses = pendingExpenses.size,
                                                     receipts = pendingReceipts.size,
                                                     drafts = pendingAutomationDrafts.size,
+                                                    pendingExpensesNetMinor = pendingExpensesNetMinor,
                                                     singleReceiptId = pendingReceipts.singleOrNull()?.id,
                                                     onExpenses = { navigateTo(CountRoute.PendingExpenses) },
                                                     onReceipts = {
@@ -780,8 +814,18 @@ private fun LedgerContent(
                                                         } else null,
                                                     )
                                                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                                    if (recentTransactions.isEmpty()) BasicComponent(insideMargin = CountUiDefaults.RowPadding,
-                                                        title = "暂无账单", summary = "当前还没有可展示的账单。")
+                                                    if (recentTransactions.isEmpty()) {
+                                                        val hasAssetAccount = state.accounts.any { !it.archived && it.nature == "ASSET" }
+                                                        BasicComponent(
+                                                            insideMargin = CountUiDefaults.RowPadding,
+                                                            title = "暂无账单",
+                                                            summary = if (hasAssetAccount) {
+                                                                "点右下角 ＋ 开始记录第一笔。"
+                                                            } else {
+                                                                "点右下角 ＋ 记一笔，可在表单内直接添加账户。"
+                                                            },
+                                                        )
+                                                    }
                                                     recentTransactions.forEachIndexed { index, transaction ->
                                                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
                                                         val txId = transaction.transaction.id
@@ -1282,7 +1326,7 @@ private fun LedgerContent(
                                     title = "自动记账",
                                     summary = when {
                                         !state.automationMasterEnabled -> "未开启"
-                                        state.selectedAutomationPlatforms.isEmpty() -> "已开启 · 尚未选择平台"
+                                        state.selectedAutomationPlatforms.isEmpty() -> "还需选择平台"
                                         !accessibility.connected -> accessibility.title
                                         else -> "已开启 · ${state.selectedAutomationPlatforms.size} 个平台"
                                     },
@@ -1692,11 +1736,28 @@ private fun LedgerContent(
 
 
                 entry<CountRoute.AccountEdit>(swipeDismiss = swipeBackDirection) { route ->
-                    SecondaryPage(title = if (route.id == null) "添加账户" else "编辑账户", onBack = { popBack() }) {
+                    val leaveAccountEdit = {
+                        pendingQuickAccountSlot = null
+                        popBack()
+                    }
+                    SecondaryPage(title = if (route.id == null) "添加账户" else "编辑账户", onBack = leaveAccountEdit) {
                         val id = route.id
                         val original = state.accounts.firstOrNull { it.id == id }
                         if (id != null && original == null) EmptyMessage("账户不存在", "请返回账户列表后重试。", topPadding = countTopPadding())
-                        else AccountEditor(original, state, model, busy, showMessage, showUndo, onBack = { popBack() })
+                        else AccountEditor(
+                            original = original,
+                            state = state,
+                            model = model,
+                            busy = busy,
+                            onShowMessage = showMessage,
+                            onShowUndo = showUndo,
+                            onBack = leaveAccountEdit,
+                            onSavedId = { newId ->
+                                pendingQuickAccountSlot?.let { slot ->
+                                    createdQuickAccount = "$slot:$newId"
+                                }
+                            },
+                        )
                     }
                 }
                 entry<CountRoute.AccountEntries>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
@@ -1711,11 +1772,31 @@ private fun LedgerContent(
                     val accountEntryKeys = remember(entries) { entries.mapTo(HashSet()) { it.transaction.id } }
                     BindBatchSelectionKeys(batchSelection, accountEntryKeys, loaded = history?.loaded == true)
                     BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
+                    val accountTitle = if (account == null) {
+                        "账户明细"
+                    } else {
+                        val windowWidth = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+                        val density = androidx.compose.ui.platform.LocalDensity.current
+                        val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
+                        val titleStyle = MiuixTheme.textStyles.title3
+                        val maxTitleWidthPx = with(density) {
+                            (windowWidth.toDp() - 148.dp).coerceAtLeast(100.dp).toPx()
+                        }
+                        remember(account.name, account.accountType, maxTitleWidthPx, titleStyle) {
+                            BankCardTailNameHelper.ellipsizeMiddleAccountName(
+                                rawName = account.name,
+                                accountType = account.accountType,
+                                maxWidthPx = maxTitleWidthPx,
+                            ) { candidate ->
+                                textMeasurer.measure(candidate, titleStyle).size.width.toFloat()
+                            }
+                        }
+                    }
                     SecondaryPage(
                         title = if (batchSelection.active) {
                             batchSelectionTitle(batchSelection.selectedKeys.size)
                         } else {
-                            account?.name ?: "账户明细"
+                            accountTitle
                         },
                         onBack = { popBack() },
                         navigationIcon = if (batchSelection.active) {
@@ -2142,7 +2223,26 @@ private fun LedgerContent(
                             onReceive = { id, type -> navigateTo(CountRoute.TransactionSettlementNew(id, type)) },
                             loadOptions = { model.receiptExpenseOptions(it) },
                             onBatch = { type, parts -> navigateTo(CountRoute.BatchSettlement(type, parts)) },
-                            busy = busy, onClose = model::closePending)
+                            busy = busy, onClose = { type, selected, done ->
+                                val currentMonth = YearMonth.from(budgetToday)
+                                val finalizedMonths = selected.mapNotNull { option ->
+                                    val otherOpen = if (type == "AA_RECEIPT") {
+                                        option.reimbursementStatus == "OPEN"
+                                    } else {
+                                        option.aaStatus == "OPEN"
+                                    }
+                                    val isConflict = returnedExpenses[option.transaction.id]?.budgetStatus == "CONFLICT"
+                                    if (!otherOpen && !isConflict) {
+                                        YearMonth.from(localTime(option.transaction).toLocalDate())
+                                    } else {
+                                        null
+                                    }
+                                }
+                                model.closePending(type, selected) {
+                                    done()
+                                    formatRetroactiveCloseMessage(finalizedMonths, currentMonth)?.let(showMessage)
+                                }
+                            })
                     }
                 }
                 entry<CountRoute.BatchSettlement>(swipeDismiss = swipeBackDirection) { route ->
@@ -2202,7 +2302,18 @@ private fun LedgerContent(
                             onManageLinkedAllocation = { navigateTo(CountRoute.TransactionAllocations(it)) },
                             onOpenCase = { kind, amount -> detail?.transaction?.let { model.openSettlementCase(it.id, it.version, kind, amount) } },
                             onUpdateCase = { kind, version, amount -> id?.let { model.updateSettlementExpected(it, kind, version, amount) } },
-                            onSetCaseClosed = { kind, version, closed -> id?.let { model.setSettlementClosed(it, kind, version, closed) } },
+                            onSetCaseClosed = { kind, version, closed ->
+                                val expenseMonth = detail?.transaction?.let { YearMonth.from(localTime(it).toLocalDate()) }
+                                val currentMonth = YearMonth.from(budgetToday)
+                                val closesFinalCase = closed &&
+                                    detail?.expense?.budgetStatus != "CONFLICT" &&
+                                    detail?.settlementCases?.none { it.value.kind != kind && it.value.status == "OPEN" } == true
+                                model.setSettlementClosed(id, kind, version, closed) {
+                                    if (closesFinalCase && expenseMonth != null) {
+                                        formatRetroactiveCloseMessage(listOf(expenseMonth), currentMonth)?.let(showMessage)
+                                    }
+                                }
+                            },
                             onRemoveCase = { kind, version -> id?.let { model.removeSettlementCase(it, kind, version) } },
                             onClassifyIncome = { navigateTo(CountRoute.TransactionIncomeClassification(id)) },
                             onNewRefundReceipt = { navigateTo(CountRoute.TransactionReceiptNew(id)) },
@@ -2477,5 +2588,18 @@ internal fun SecondaryPage(title: String, onBack: () -> Unit,
             CompositionLocalProvider(LocalCountPagePadding provides padding) { content() }
         }
     }
+}
+
+internal fun formatRetroactiveMonthLabel(month: YearMonth, currentMonth: YearMonth): String =
+    if (month.year == currentMonth.year) "${month.monthValue} 月"
+    else "${month.year} 年 ${month.monthValue} 月"
+
+internal fun formatRetroactiveCloseMessage(
+    finalizedMonths: Collection<YearMonth>,
+    currentMonth: YearMonth,
+): String? {
+    val historical = finalizedMonths.filter { it != currentMonth }.distinct().sorted()
+    if (historical.isEmpty()) return null
+    return "已计入 ${historical.joinToString("、") { formatRetroactiveMonthLabel(it, currentMonth) }}支出"
 }
 

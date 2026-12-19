@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +61,7 @@ internal data class HomeOverviewPresentation(
     val showBudgetSection: Boolean,
     val budgetTitle: String?,
     val budgetSubtitle: String?,
+    val budgetLimitText: String? = null,
     val budgetUsedText: String?,
     val budgetRemainingLabel: String?,
     val budgetRemainingText: String?,
@@ -137,6 +139,7 @@ internal fun presentHomeOverview(
     val budgetState: HomeBudgetStateKind
     val budgetTitle: String?
     var budgetSubtitle: String? = null
+    var budgetLimitText: String? = null
     var budgetUsedText: String? = null
     var budgetRemainingLabel: String? = null
     var budgetRemainingText: String? = null
@@ -169,6 +172,7 @@ internal fun presentHomeOverview(
         } else {
             budgetState = HomeBudgetStateKind.ACTIVE
             budgetTitle = selectedBudget.plan.name
+            budgetLimitText = formatAmount(selectedBudget.period.limitMinor)
             budgetUsedText = formatAmount(selectedBudget.confirmed)
             val isOver = overAmount != null
             budgetIsOver = isOver
@@ -228,13 +232,6 @@ internal fun presentHomeOverview(
         if (matchedOverviewError != null) {
             add(HomeOverviewNotice(matchedOverviewError, isError = true))
         }
-        val hasPendingSettlement = !budgetIsError && (
-            (selectedBudget?.pendingCount ?: 0L) > 0L ||
-                (matchedOverview?.pendingCount ?: 0L) > 0L
-            )
-        if (hasPendingSettlement) {
-            add(HomeOverviewNotice("有待结算支出"))
-        }
         val hasConflict = !budgetIsError && (
             (selectedBudget?.conflictCount ?: 0L) > 0L ||
                 (matchedOverview?.conflictCount ?: 0L) > 0L
@@ -249,6 +246,7 @@ internal fun presentHomeOverview(
         showBudgetSection = showBudgetSection,
         budgetTitle = budgetTitle,
         budgetSubtitle = budgetSubtitle,
+        budgetLimitText = budgetLimitText,
         budgetUsedText = budgetUsedText,
         budgetRemainingLabel = budgetRemainingLabel,
         budgetRemainingText = budgetRemainingText,
@@ -310,15 +308,31 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
         if (presentation.showBudgetSection) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 presentation.budgetTitle?.let { title ->
-                    Text(
-                        text = title,
-                        style = MiuixTheme.textStyles.title4,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (presentation.budgetIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("首页概览-预算标题"),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MiuixTheme.textStyles.title4,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (presentation.budgetIsError) MiuixTheme.colorScheme.error else Color.Unspecified,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).testTag("首页概览-预算标题"),
+                        )
+                        if (presentation.budgetLimitText != null) {
+                            Text(
+                                text = "额度 ${presentation.budgetLimitText}",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("首页概览-预算额度"),
+                            )
+                            FormChoiceChevron()
+                        }
+                    }
                 }
                 presentation.budgetSubtitle?.let { subtitle ->
                     Text(
@@ -337,23 +351,8 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "已用",
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                            Text(
-                                text = presentation.budgetUsedText,
-                                style = MiuixTheme.textStyles.title2,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.testTag("首页概览-预算已用"),
-                            )
-                        }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -366,10 +365,28 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                             )
                             Text(
                                 text = presentation.budgetRemainingText,
-                                style = MiuixTheme.textStyles.title2,
+                                style = MiuixTheme.textStyles.title1,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (presentation.budgetIsOver) MiuixTheme.colorScheme.error else Color.Unspecified,
                                 modifier = Modifier.testTag("首页概览-预算剩余"),
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "已用",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                textAlign = TextAlign.End,
+                            )
+                            Text(
+                                text = presentation.budgetUsedText,
+                                style = MiuixTheme.textStyles.headline1,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.testTag("首页概览-预算已用"),
                             )
                         }
                     }
@@ -454,10 +471,19 @@ private fun BudgetProgressTrack(track: HomeBudgetTrackState) {
     val fillColor = if (track.isOverBudget) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary
     val markerColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f)
     val haloColor = MiuixTheme.colorScheme.surfaceContainer
+    val fillPercent = (track.fillFraction * 100f).toInt().coerceIn(0, 100)
+    val planPercent = (track.planMarkerFraction * 100f).toInt().coerceIn(0, 100)
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(16.dp)
+            .semantics {
+                contentDescription = if (track.isOverBudget) {
+                    "预算进度已超支，时间进度 ${planPercent}%"
+                } else {
+                    "预算已用 ${fillPercent}%，竖线表示时间进度 ${planPercent}%"
+                }
+            }
             .testTag("首页概览-预算轨道"),
     ) {
         val trackHeight = 8.dp.toPx()

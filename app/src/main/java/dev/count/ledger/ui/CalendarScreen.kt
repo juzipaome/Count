@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -465,15 +469,34 @@ internal fun CalendarScreen(
                 val lunarPart = selectedLunar?.let {
                     if (it.lunarDay == 1) it.monthLabel() else it.dayLabel()
                 }
-                Text(
-                    text = listOfNotNull(datePart, lunarPart).joinToString(" "),
+                Row(
                     modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body2,
-                    fontWeight = FontWeight.SemiBold,
-                    color = muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = listOfNotNull(datePart, lunarPart).joinToString(" "),
+                        style = MiuixTheme.textStyles.body2,
+                        fontWeight = FontWeight.SemiBold,
+                        color = muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (daySummary?.hasPendingExpense == true) {
+                        val isDark = LocalCountDarkTheme.current
+                        Surface(
+                            color = if (isDark) Color(0xFF4A351D) else Color(0xFFFFF2DB),
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(
+                                text = "待结算",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = if (isDark) Color(0xFFFFC271) else Color(0xFF965709),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 if (daySummary != null && daySummary.hasAnyCashflow) {
                     val surplus = daySummary.surplusMinor
                     Row(
@@ -609,36 +632,70 @@ private fun CalendarMonthlySummaryStrip(
 ) {
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val surplus = snapshot.surplusMinor
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (forProbe) Modifier else Modifier.testTag("日历月度汇总")),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MonthlyStatCell(
-            label = "收入",
-            value = snapshot.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
-            valueColor = if (snapshot.hasIncome) incomeColor else muted,
-            modifier = Modifier.weight(1f),
-        )
-        MonthlyStatCell(
-            label = "支出",
-            value = snapshot.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
-            valueColor = if (snapshot.hasExpense) expenseColor else muted,
-            modifier = Modifier.weight(1f),
-        )
-        MonthlyStatCell(
-            label = "结余",
-            value = surplus?.let(::formatSignedMinor) ?: "溢出",
-            valueColor = when {
-                surplus == null -> MiuixTheme.colorScheme.error
-                surplus > 0L -> incomeColor
-                surplus < 0L -> expenseColor
-                else -> muted
-            },
-            modifier = Modifier.weight(1f),
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (forProbe) Modifier else Modifier.testTag("日历月度汇总")),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MonthlyStatCell(
+                label = "收入",
+                value = snapshot.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
+                valueColor = if (snapshot.hasIncome) incomeColor else muted,
+                modifier = Modifier.weight(1f),
+            )
+            MonthlyStatCell(
+                label = "支出",
+                value = when {
+                    !snapshot.hasExpense && (snapshot.pendingCount > 0 || snapshot.hasConflictExpense) -> "待确定"
+                    else -> snapshot.expenseMinor?.let(Money::formatDisplay) ?: "溢出"
+                },
+                valueColor = if (snapshot.hasExpense) expenseColor else muted,
+                modifier = Modifier.weight(1f),
+            )
+            MonthlyStatCell(
+                label = "结余",
+                value = when {
+                    !snapshot.hasExpense && (snapshot.pendingCount > 0 || snapshot.hasConflictExpense) -> "待确定"
+                    else -> surplus?.let(::formatSignedMinor) ?: "溢出"
+                },
+                valueColor = when {
+                    !snapshot.hasExpense && (snapshot.pendingCount > 0 || snapshot.hasConflictExpense) -> muted
+                    surplus == null -> MiuixTheme.colorScheme.error
+                    surplus > 0L -> incomeColor
+                    surplus < 0L -> expenseColor
+                    else -> muted
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (snapshot.pendingCount > 0) {
+            val netText = snapshot.pendingNetMinor?.let(Money::formatDisplay) ?: "溢出"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE9A139)),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "${snapshot.pendingCount} 笔待结算 · $netText 未计入",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics {
+                        contentDescription = "${snapshot.pendingCount} 笔待结算，$netText 未计入，已从账户付出，尚未计入支出"
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -763,7 +820,7 @@ private fun CalendarDayCell(
     }
     val lunar = remember(date) { ChineseLunarCalendar.resolve(date) }
 
-    Column(
+    Box(
         modifier = modifier
             .clip(shape)
             .background(containerColor)
@@ -777,14 +834,31 @@ private fun CalendarDayCell(
                         .semantics {
                             role = Role.Button
                             selected = isSelected
+                            if (summary?.hasPendingExpense == true) {
+                                stateDescription = "有待结算"
+                            }
                         }
                         .testTag("日历格子-$date")
                 },
-            )
-            .padding(horizontal = 2.dp, vertical = 5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            ),
     ) {
+        if (summary?.hasPendingExpense == true) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 4.dp)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFE9A139)),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
         Text(
             text = date.dayOfMonth.toString(),
             style = MiuixTheme.textStyles.body2,
@@ -847,6 +921,7 @@ private fun CalendarDayCell(
                 }
             }
         }
+    }
     }
 }
 

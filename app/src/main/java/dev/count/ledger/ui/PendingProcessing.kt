@@ -1,6 +1,10 @@
 package dev.count.ledger.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,6 +30,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -65,6 +71,7 @@ internal fun PendingCard(
     expenses: Int,
     receipts: Int,
     drafts: Int = 0,
+    pendingExpensesNetMinor: Long? = null,
     singleReceiptId: Long? = null,
     onExpenses: () -> Unit,
     onReceipts: () -> Unit,
@@ -85,7 +92,6 @@ internal fun PendingCard(
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "待确认草稿",
-                summary = "${drafts} 笔",
                 startAction = { PendingRowBadge(MiuixIcons.Symbol.Tasks.toImageVector()) },
                 modifier = Modifier
                     .navTransitionSource(
@@ -95,7 +101,19 @@ internal fun PendingCard(
                     )
                     .testTag("首页待确认草稿"),
                 onClick = onDrafts,
-                endActions = { FormChoiceChevron() },
+                endActions = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${drafts} 笔",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        FormChoiceChevron()
+                    }
+                },
             )
         }
         if (drafts > 0 && (expenses > 0 || receipts > 0)) {
@@ -104,7 +122,7 @@ internal fun PendingCard(
         if (expenses > 0) BasicComponent(
             insideMargin = CountUiDefaults.RowPadding,
             title = "待回款",
-            summary = "${expenses} 笔",
+            summary = pendingExpensesNetMinor?.let { "全部月份 · 待结算 ${Money.formatDisplay(it)}" },
             startAction = { PendingRowBadge(MiuixIcons.Symbol.Undo.toImageVector()) },
             modifier = Modifier.navTransitionSource(
                 route = CountRoute.PendingExpenses,
@@ -112,7 +130,19 @@ internal fun PendingCard(
                 sourceKey = "home-pending-expenses",
             ),
             onClick = onExpenses,
-            endActions = { FormChoiceChevron() },
+            endActions = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${expenses} 笔",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    FormChoiceChevron()
+                }
+            },
         )
         if (expenses > 0 && receipts > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
         if (receipts > 0) {
@@ -124,7 +154,6 @@ internal fun PendingCard(
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "待分配",
-                summary = "${receipts} 笔",
                 startAction = { PendingRowBadge(MiuixIcons.Symbol.Tune.toImageVector()) },
                 modifier = Modifier.navTransitionSource(
                     route = receiptRoute,
@@ -132,7 +161,19 @@ internal fun PendingCard(
                     sourceKey = "home-pending-receipts",
                 ),
                 onClick = onReceipts,
-                endActions = { FormChoiceChevron() },
+                endActions = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${receipts} 笔",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        FormChoiceChevron()
+                    }
+                },
             )
         }
     }
@@ -159,12 +200,14 @@ private fun PendingRowBadge(icon: ImageVector) {
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: FoundationState,
                                  onExpense: (Long) -> Unit, onReceive: (Long, String) -> Unit,
                                  loadOptions: suspend (String) -> List<ReceiptExpenseOption>,
                                  onBatch: (String, List<ReceiptPart>) -> Unit, busy: Boolean,
                                  onClose: (String, List<ReceiptExpenseOption>, () -> Unit) -> Unit) {
     var selecting by rememberSaveable { mutableStateOf<String?>(null) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     PendingBatchSheet(selecting, loadOptions, onDismiss = { selecting = null }, onBatch = onBatch, busy = busy, onClose = onClose)
     LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
         contentPadding = secondaryContentPadding(), verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
@@ -177,24 +220,170 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
             val rows = expenses.filter { it.settlementStatus(type) == "OPEN" }
             if (rows.isEmpty()) continue
             item(key = type) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     SmallTitle(text = label, modifier = Modifier.weight(1f))
-                    TextButton(text = if (type == "AA_RECEIPT") "多选算账 / 回款" else "多选报销",
-                        onClick = { selecting = type })
+                    Text(
+                        text = "多选",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !busy, role = androidx.compose.ui.semantics.Role.Button) {
+                                selecting = type
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("多选-$type"),
+                    )
                 }
             }
-            items(rows, key = { "$type-${it.transaction.id}" }) { row ->
-                val tx = row.transaction
+            item(key = "group-$type") {
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                    BasicComponent(insideMargin = CountUiDefaults.RowPadding,
-                        title = tx.merchant ?: row.categoryName ?: "支出",
-                        summary = listOf(localTime(tx).format(pendingDate), billAmount(tx, state)).joinToString(" · ") +
-                            "\n" + row.progress(type).orEmpty(),
-                        onClick = { onExpense(tx.id) }, endActions = { FormChoiceChevron() })
-                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                    BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "登记回款",
-                        modifier = Modifier.testTag("登记回款-$type-${tx.id}"),
-                        onClick = { onReceive(tx.id, type) }, endActions = { FormChoiceChevron() })
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) {
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                        }
+                        val tx = row.transaction
+                        val aa = type == "AA_RECEIPT"
+                        val received = if (aa) row.aaReceived else row.reimbursementReceived
+                        val remaining = if (aa) row.aaRemaining else row.reimbursementRemaining
+                        val expected = remaining?.let { runCatching { Money.add(received, it) }.getOrNull() }
+                        val headlineLabel: String
+                        val headlineAmount: String?
+                        when {
+                            expected == null -> {
+                                headlineLabel = "已收"
+                                headlineAmount = Money.formatDisplay(received)
+                            }
+                            received > expected -> {
+                                headlineLabel = "超出预计"
+                                headlineAmount = Money.formatDisplay(Money.subtract(received, expected))
+                            }
+                            expected == 0L -> {
+                                headlineLabel = "预计"
+                                headlineAmount = "0.00"
+                            }
+                            received == expected -> {
+                                headlineLabel = "已收齐"
+                                headlineAmount = null
+                            }
+                            else -> {
+                                headlineLabel = "预计还差"
+                                headlineAmount = Money.formatDisplay(Money.subtract(expected, received))
+                            }
+                        }
+                        val isDark = LocalCountDarkTheme.current
+                        val readablePrimary = if (isDark) {
+                            lerp(MiuixTheme.colorScheme.primary, Color.White, 0.42f)
+                        } else {
+                            MiuixTheme.colorScheme.primary
+                        }
+                        val actionCapsuleBg = MiuixTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
+                        val headlineAmountColor = when {
+                            expected != null && received == expected -> readablePrimary
+                            expected != null && received > expected -> MiuixTheme.colorScheme.error
+                            else -> MiuixTheme.colorScheme.onSurface
+                        }
+                        val shares = if (aa) paidShares(tx.settlementMinor, row.aaParticipants, received, expected) else null
+                        val detailLine = listOfNotNull(
+                            localTime(tx).format(pendingDate),
+                            "实付 ${Money.formatDisplay(tx.settlementMinor)}",
+                        ).joinToString(" · ")
+                        val progressLine = listOfNotNull(
+                            shares,
+                            if (expected == null) "预计未填"
+                            else if (received > 0L || shares == null) "已收回 ${Money.formatDisplay(received)}"
+                            else null,
+                            if (aa && expected != null && expected > 0L && received >= expected) "AA 未结束" else null,
+                        ).joinToString(" · ")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onExpense(tx.id) },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                        selecting = type
+                                    },
+                                )
+                                .padding(horizontal = CountUiDefaults.CardInset, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = tx.merchant ?: row.categoryName ?: "支出",
+                                    style = MiuixTheme.textStyles.headline1,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = detailLine,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                if (progressLine.isNotEmpty()) {
+                                    Text(
+                                        text = progressLine,
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (headlineAmount != null) {
+                                        Text(
+                                            text = headlineLabel,
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(bottom = 1.dp),
+                                        )
+                                        Text(
+                                            text = headlineAmount,
+                                            style = MiuixTheme.textStyles.body1,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            color = headlineAmountColor,
+                                            maxLines = 1,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = headlineLabel,
+                                            style = MiuixTheme.textStyles.body1,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            color = headlineAmountColor,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "登记回款",
+                                    style = MiuixTheme.textStyles.body2,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                    color = readablePrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(actionCapsuleBg)
+                                        .clickable(enabled = !busy, role = androidx.compose.ui.semantics.Role.Button) {
+                                            onReceive(tx.id, type)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        .testTag("登记回款-$type-${tx.id}"),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

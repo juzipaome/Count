@@ -18,7 +18,7 @@
    - Room Schema 升级必须提供显式 `Migration`，同步维护 [app/schemas/](app/schemas/)、各版本规范 SQL 与空预置库（[app/src/main/assets/db/](app/src/main/assets/db/)），禁止破坏性迁移或迁移失败清库；调整实体/DAO/SQL 后必须执行 `python tools/create_seed.py --check`。
 3. **严守已定产品规则与隐私边界**
    - 第一版仅支持 `ASSET` 资产账户；业务账单、账户流水与到账分配三者独立。
-   - 退款与商品返利按实际抵扣；报销/AA 开放期间仅展示临时净额（报销全额覆盖时自动结束，删改回退至 `OPEN`；AA 始终手动结束），全部结束且无异常后确定正式预算并归原消费期间（未确定不等于预算 `0`）。
+   - 退款与商品返利按实际抵扣；报销/AA 开放期间不计入首页/日历/统计的已确定支出与正式预算，界面单列展示「待结算」（底层算法与字段仍称临时净额 `temporaryNetMinor`；报销全额覆盖时自动结束，删改回退至 `OPEN`；AA 始终手动结束），全部结束且无异常后确定正式支出与预算并归原消费期间（未确定不等于 `0`）。
    - 账户余额按 `live` 流水与 `occurred_at >= opening_at` 逐笔累计；期初前补录采用方案 A（确认前移期初及新余额后与业务同事务保存），历史纠错超额采用方案 B（允许原地修改、真实到账不截断并统一标记异常）。
    - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
    - 严禁申请 `INTERNET` 与 `NotificationListenerService`；自动记账保持七平台受限无障碍白名单采集与本地解析；Release 下「本地识别诊断（临时）」开关必须保持默认关闭、仅在内存保留最近 15 条已脱敏记录、关闭或重启即清空，不写磁盘、不进备份、不联网。

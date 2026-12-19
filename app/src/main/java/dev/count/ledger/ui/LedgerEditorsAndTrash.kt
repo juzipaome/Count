@@ -291,6 +291,7 @@ internal fun AccountEditor(
     onShowMessage: (String) -> Unit,
     onShowUndo: (String, () -> Unit) -> Unit,
     onBack: () -> Unit,
+    onSavedId: ((Long) -> Unit)? = null,
 ) {
     val initialSplit = remember(original?.id) {
         original?.let { BankCardTailNameHelper.split(it.name, it.accountType) }
@@ -421,6 +422,7 @@ internal fun AccountEditor(
                         icon = icon,
                         sort = order,
                         preserveOpening = openingLocked || openingHidden,
+                        onSavedId = onSavedId,
                         done = onBack,
                     )
                 }
@@ -753,6 +755,11 @@ internal fun ChoiceField(
     preference: Boolean = false,
     singleLineValue: Boolean = false,
     highlightEmpty: Boolean = false,
+    emptyLabel: String = "请选择",
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
+    emptySheetHint: String? = null,
+    accountTypesById: Map<String, String>? = null,
     selected: (String) -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -762,28 +769,53 @@ internal fun ChoiceField(
     val keyboard = LocalSoftwareKeyboardController.current
     val choose: (String) -> Unit = { selected(it); open = false }
     val dismiss = { open = false }
-    val openPicker = {
+    val directEmptyAdd = choices.isEmpty() && onEmptyAction != null && emptySheetHint == null
+    val openPicker: () -> Unit = {
         focusManager.clearFocus()
         keyboard?.hide()
-        search = ""
-        holdDown = true
-        open = true
+        if (directEmptyAdd) {
+            onEmptyAction.invoke()
+        } else {
+            search = ""
+            holdDown = true
+            open = true
+        }
     }
     val matchedChoice = choices.firstOrNull { it.first == value }
-    val displayValue = matchedChoice?.second ?: "请选择"
-    val showEmptyAlert = highlightEmpty && matchedChoice == null
+    val displayValue = when {
+        matchedChoice != null -> matchedChoice.second
+        choices.isEmpty() && emptyActionLabel != null -> emptyActionLabel
+        else -> emptyLabel
+    }
+    val matchedAccountType = matchedChoice?.let { accountTypesById?.get(it.first) }
+    val showEmptyAlert = highlightEmpty && matchedChoice == null && !(choices.isEmpty() && emptyActionLabel != null)
+    val valueColorOverride = if (choices.isEmpty() && emptyActionLabel != null) MiuixTheme.colorScheme.primary else null
+    val resolvedValueColor = valueColorOverride
+        ?: if (showEmptyAlert) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary
     val row: @Composable () -> Unit = {
-        if (compact) CompactFormChoice(label, displayValue, holdDown, valueError = showEmptyAlert, onClick = openPicker)
+        if (compact) CompactFormChoice(
+            label = label,
+            value = displayValue,
+            holdDown = holdDown,
+            valueError = showEmptyAlert,
+            valueColorOverride = valueColorOverride,
+            accountType = matchedAccountType,
+            onClick = openPicker,
+        )
         else if (singleLineValue) BasicComponent(
             insideMargin = CountUiDefaults.RowPadding,
             holdDownState = holdDown,
-            endActions = { FormChoiceChevron() },
+            endActions = if (directEmptyAdd) null else ({ FormChoiceChevron() }),
             onClick = openPicker,
         ) {
             Text(label, style = MiuixTheme.textStyles.headline1)
-            Text(displayValue, style = MiuixTheme.textStyles.body2,
-                color = if (showEmptyAlert) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            TailPreservingAccountText(
+                text = displayValue,
+                accountType = matchedAccountType,
+                style = MiuixTheme.textStyles.body2,
+                color = resolvedValueColor,
+                maxLines = 1,
+            )
         }
         else if (preference) ArrowPreference(
             insideMargin = CountUiDefaults.RowPadding,
@@ -808,7 +840,23 @@ internal fun ChoiceField(
         else -> Box(modifier) { row() }
     }
     CountGlassBottomSheet(show = open, title = label, onDismissRequest = dismiss, onDismissFinished = { holdDown = false }) {
-        ChoiceContent(choices, search, { search = it }, choose, dismiss, searchable = choices.size > 10, leadingPreview = leadingPreview)
+        ChoiceContent(
+            choices = choices,
+            search = search,
+            searchChanged = { search = it },
+            selected = choose,
+            dismiss = dismiss,
+            searchable = choices.size > 10,
+            leadingPreview = leadingPreview,
+            emptyHint = emptySheetHint,
+            emptyActionLabel = emptyActionLabel,
+            onEmptyAction = onEmptyAction?.let { action ->
+                {
+                    dismiss()
+                    action()
+                }
+            },
+        )
     }
 }
 
@@ -822,8 +870,12 @@ private fun ChoiceContent(
     dismiss: () -> Unit,
     searchable: Boolean,
     leadingPreview: (@Composable (String) -> Unit)? = null,
+    emptyHint: String? = null,
+    emptyActionLabel: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
+    val filtered = choices.filter { it.second.contains(search, true) || it.first.contains(search, true) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (searchable) CountSearchBar(
             query = search,
@@ -836,15 +888,38 @@ private fun ChoiceContent(
             inputModifier = Modifier.testTag("选项搜索"),
             label = "搜索",
         )
-        LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表")) {
-            items(choices.filter { it.second.contains(search, true) || it.first.contains(search, true) }, key = { it.first }) { item ->
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = item.second,
-                    startAction = if (leadingPreview != null) ({ leadingPreview(item.first) }) else null,
-                    onClick = { selected(item.first) },
-                    modifier = Modifier.testTag("选项-${item.first}"),
-                )
+        if (choices.isEmpty() && emptyHint != null) {
+            Text(
+                text = emptyHint,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = 4.dp),
+            )
+            if (emptyActionLabel != null && onEmptyAction != null) {
+                Button(
+                    onClick = onEmptyAction,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    modifier = Modifier.fillMaxWidth().testTag("快捷添加选项"),
+                ) { Text(emptyActionLabel) }
+            }
+        } else if (filtered.isEmpty() && search.isNotBlank()) {
+            Text(
+                text = "未找到匹配项，清空搜索可查看全部。",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = 8.dp),
+            )
+        } else {
+            LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表")) {
+                items(filtered, key = { it.first }) { item ->
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = item.second,
+                        startAction = if (leadingPreview != null) ({ leadingPreview(item.first) }) else null,
+                        onClick = { selected(item.first) },
+                        modifier = Modifier.testTag("选项-${item.first}"),
+                    )
+                }
             }
         }
         TextButton(text = "取消", onClick = dismiss, modifier = Modifier.fillMaxWidth())

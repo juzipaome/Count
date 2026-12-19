@@ -44,16 +44,22 @@ internal fun RecordingAmountField(
     enabled: Boolean,
     calculation: RecordingCalculation?,
     showOperators: Boolean = false,
+    warning: String? = null,
     onToggleOperators: (() -> Unit)? = null,
 ) {
     val field = @Composable {
         TextField(
             state = state,
-            label = if (calculation == null) label else "$label  ${calculation.hint}",
+            label = when {
+                calculation != null -> "$label  ${calculation.hint}"
+                !warning.isNullOrBlank() -> "$label · $warning"
+                else -> label
+            },
             colors = TextFieldDefaults.textFieldColors(
                 labelColor = when {
                     calculation?.result != null -> MiuixTheme.colorScheme.primary
                     calculation != null && state.text.last() !in amountOperators -> MiuixTheme.colorScheme.error
+                    !warning.isNullOrBlank() -> MiuixTheme.colorScheme.error
                     else -> MiuixTheme.colorScheme.onSecondaryContainer
                 },
             ),

@@ -680,7 +680,9 @@ interface LedgerDao {
         FROM v_effective_allocation a""")
     fun observeEffectiveAllocationAmounts(): Flow<List<CheckedReceiptAllocationAmount>>
 
-    @Query("SELECT * FROM v_expense_components WHERE refund_rebate_minor>0 OR reimbursement_minor>0 OR aa_minor>0")
+    @Query("""SELECT * FROM v_expense_components
+        WHERE refund_rebate_minor>0 OR reimbursement_minor>0 OR aa_minor>0
+           OR open_count>0 OR restore_conflict_count>0""")
     fun observeReturnedExpenses(): Flow<List<ExpenseComponents>>
 
     @Query("UPDATE consumption_allocation SET link_state='SUSPENDED' WHERE receipt_id=:id OR expense_id=:id")

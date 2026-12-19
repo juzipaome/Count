@@ -655,8 +655,15 @@ class FoundationViewModel(
 
     fun saveAccount(original: Account?, name: String, type: String, amount: String,
                     date: String, icon: String?, sort: Int, preserveOpening: Boolean = false,
-                    done: () -> Unit) = action(done) {
-        repository.saveAccount(original, name, type, amount, date, icon, sort, preserveOpening)
+                    onSavedId: ((Long) -> Unit)? = null,
+                    done: () -> Unit) {
+        var savedId: Long? = null
+        action(onSuccess = {
+            savedId?.let { id -> onSavedId?.invoke(id) }
+            done()
+        }) {
+            savedId = repository.saveAccount(original, name, type, amount, date, icon, sort, preserveOpening)
+        }
     }
     suspend fun categoryDirectionLockReason(categoryId: Long): String? =
         repository.categoryDirectionLockReason(categoryId)
@@ -1057,8 +1064,11 @@ class FoundationViewModel(
             repository.ledger.closePending(type, selected)
         }
 
-    fun setSettlementClosed(expenseId: Long, kind: String, version: Long, closed: Boolean) =
-        action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1) }) {
+    fun setSettlementClosed(expenseId: Long, kind: String, version: Long, closed: Boolean, done: () -> Unit = {}) =
+        action({
+            _detailRevision.value = Math.addExact(_detailRevision.value, 1)
+            done()
+        }) {
             repository.ledger.setSettlementClosed(expenseId, kind, version, closed)
         }
     fun removeSettlementCase(expenseId: Long, kind: String, version: Long) =

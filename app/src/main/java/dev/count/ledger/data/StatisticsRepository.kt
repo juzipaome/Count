@@ -181,12 +181,13 @@ data class StatisticsSummary(
     val ranks: List<CategoryRank>,
     val budgetUsages: List<BudgetProgress>,
     val shares: List<ShareSlice> = emptyList(),
-    val surplusMinor: Long = Math.subtractExact(ordinaryIncome, currentNet),
+    val surplusMinor: Long = Math.subtractExact(ordinaryIncome, confirmedPersonal),
     val incomeRanks: List<CategoryRank> = emptyList(),
     val incomeShares: List<ShareSlice> = emptyList(),
     val expenseBillCount: Long = 0L,
     val incomeBillCount: Long = 0L,
     val period: StatisticsPeriod = StatisticsPeriod.Month(month),
+    val pendingNetMinor: Long = 0L,
 )
 
 data class IncomeDetailEntry(
@@ -214,6 +215,7 @@ data class MonthStatisticDetails(
     val incomeShares: List<ShareSlice>,
     val incomeEntries: List<IncomeDetailEntry>,
     val period: StatisticsPeriod = StatisticsPeriod.Month(month),
+    val pendingNetMinor: Long = 0L,
 )
 
 class StatisticsRepository(private val database: LedgerDatabase, private val budget: BudgetRepository) {
@@ -361,6 +363,7 @@ internal fun computeStatisticsSummary(
     var gross = 0L
     var currentNet = 0L
     var confirmed = 0L
+    var pendingNet = 0L
     var refunds = 0L
     var reimbursement = 0L
     var aa = 0L
@@ -377,12 +380,18 @@ internal fun computeStatisticsSummary(
         aa = Math.addExact(aa, component.aaMinor)
         if (value.budgetStatus != "CONFLICT") {
             currentNet = Math.addExact(currentNet, value.temporaryNetMinor)
-            expenseCount = Math.addExact(expenseCount, 1L)
-            rankedExpenses += component.categoryId to value.temporaryNetMinor
         }
         when (value.budgetStatus) {
-            "FINAL" -> confirmed = Math.addExact(confirmed, value.finalPersonalMinor!!)
-            "PENDING" -> pending = Math.addExact(pending, 1)
+            "FINAL" -> {
+                val finalMinor = requireNotNull(value.finalPersonalMinor)
+                confirmed = Math.addExact(confirmed, finalMinor)
+                expenseCount = Math.addExact(expenseCount, 1L)
+                rankedExpenses += component.categoryId to finalMinor
+            }
+            "PENDING" -> {
+                pending = Math.addExact(pending, 1)
+                pendingNet = Math.addExact(pendingNet, value.temporaryNetMinor)
+            }
             else -> conflict = Math.addExact(conflict, 1)
         }
     }
@@ -412,12 +421,13 @@ internal fun computeStatisticsSummary(
         ranks = expenseRanks,
         budgetUsages = budgetUsages,
         shares = buildShareSlices(expenseRanks),
-        surplusMinor = Math.subtractExact(income, currentNet),
+        surplusMinor = Math.subtractExact(income, confirmed),
         incomeRanks = incomeRanks,
         incomeShares = buildShareSlices(incomeRanks),
         expenseBillCount = expenseCount,
         incomeBillCount = checkedIncomes.size.toLong(),
         period = period,
+        pendingNetMinor = pendingNet,
     )
 }
 
@@ -441,6 +451,8 @@ internal fun computePeriodStatisticDetails(
 ): MonthStatisticDetails {
     val categoriesById = categories.associateBy { it.id }
     var expenseMinor = 0L
+    var finalExpenseCount = 0L
+    var pendingNetMinor = 0L
     var pendingCount = 0L
     var conflictCount = 0L
     val expenseEntries = mutableListOf<LedgerEntrySummary>()
@@ -457,14 +469,22 @@ internal fun computePeriodStatisticDetails(
         when (tx.type) {
             "EXPENSE" -> {
                 val proj = projectExpense(row.checkedExpenseComponents())
-                if (proj.budgetStatus == "CONFLICT") {
-                    conflictCount = Math.addExact(conflictCount, 1L)
-                } else {
-                    if (proj.budgetStatus == "PENDING") pendingCount = Math.addExact(pendingCount, 1L)
-                    expenseMinor = Math.addExact(expenseMinor, proj.temporaryNetMinor)
-                    expenseEntries += entry
-                    rankedExpenses += tx.categoryId to proj.temporaryNetMinor
-                    expenseProjections[tx.id] = proj
+                when (proj.budgetStatus) {
+                    "CONFLICT" -> conflictCount = Math.addExact(conflictCount, 1L)
+                    "PENDING" -> {
+                        pendingCount = Math.addExact(pendingCount, 1L)
+                        pendingNetMinor = Math.addExact(pendingNetMinor, proj.temporaryNetMinor)
+                        expenseEntries += entry
+                        expenseProjections[tx.id] = proj
+                    }
+                    else -> {
+                        val finalMinor = requireNotNull(proj.finalPersonalMinor)
+                        expenseMinor = Math.addExact(expenseMinor, finalMinor)
+                        finalExpenseCount = Math.addExact(finalExpenseCount, 1L)
+                        expenseEntries += entry
+                        rankedExpenses += tx.categoryId to finalMinor
+                        expenseProjections[tx.id] = proj
+                    }
                 }
             }
             "INCOME" -> {
@@ -505,7 +525,7 @@ internal fun computePeriodStatisticDetails(
         month = anchorMonth,
         categories = categories,
         expenseMinor = expenseMinor,
-        expenseBillCount = expenseEntries.size.toLong(),
+        expenseBillCount = finalExpenseCount,
         pendingCount = pendingCount,
         conflictCount = conflictCount,
         expenseRanks = expenseRanks,
@@ -518,6 +538,7 @@ internal fun computePeriodStatisticDetails(
         incomeShares = buildShareSlices(incomeRanks),
         incomeEntries = incomeEntries,
         period = period,
+        pendingNetMinor = pendingNetMinor,
     )
 }
 
@@ -586,9 +607,11 @@ internal fun trendMonths(endMonth: YearMonth): List<YearMonth> =
 internal fun trendPoints(months: List<YearMonth>, expenses: List<ExpenseProjection>): List<TrendPoint> {
     val totals = months.associateWith { 0L }.toMutableMap()
     expenses.forEach { expense ->
-        if (expense.budgetStatus != "CONFLICT") {
+        if (expense.budgetStatus == "FINAL") {
             val month = YearMonth.from(LocalDate.parse(expense.expenseDate))
-            if (month in totals) totals[month] = Math.addExact(totals.getValue(month), expense.temporaryNetMinor)
+            if (month in totals) {
+                totals[month] = Math.addExact(totals.getValue(month), requireNotNull(expense.finalPersonalMinor))
+            }
         }
     }
     return months.map { TrendPoint(it, totals.getValue(it)) }
@@ -612,11 +635,10 @@ internal fun computeSixMonthTrend(
         if (month in expenseTotals) {
             when (expense.budgetStatus) {
                 "CONFLICT" -> conflictCounts[month] = Math.addExact(conflictCounts.getValue(month), 1L)
+                "PENDING" -> pendingCounts[month] = Math.addExact(pendingCounts.getValue(month), 1L)
                 else -> {
-                    if (expense.budgetStatus == "PENDING") {
-                        pendingCounts[month] = Math.addExact(pendingCounts.getValue(month), 1L)
-                    }
-                    expenseTotals[month] = Math.addExact(expenseTotals.getValue(month), expense.temporaryNetMinor)
+                    val finalMinor = requireNotNull(expense.finalPersonalMinor)
+                    expenseTotals[month] = Math.addExact(expenseTotals.getValue(month), finalMinor)
                     expenseCounts[month] = Math.addExact(expenseCounts.getValue(month), 1L)
                 }
             }
@@ -687,14 +709,14 @@ private class CategorySeriesAccumulator(
 
     fun record(month: YearMonth, projection: ExpenseProjection) {
         if (month !in totals) return
-        if (projection.budgetStatus == "CONFLICT") {
-            conflictCounts[month] = Math.addExact(conflictCounts.getValue(month), 1L)
-        } else {
-            if (projection.budgetStatus == "PENDING") {
-                pendingCounts[month] = Math.addExact(pendingCounts.getValue(month), 1L)
+        when (projection.budgetStatus) {
+            "CONFLICT" -> conflictCounts[month] = Math.addExact(conflictCounts.getValue(month), 1L)
+            "PENDING" -> pendingCounts[month] = Math.addExact(pendingCounts.getValue(month), 1L)
+            else -> {
+                val finalMinor = requireNotNull(projection.finalPersonalMinor)
+                totals[month] = Math.addExact(totals.getValue(month), finalMinor)
+                counts[month] = Math.addExact(counts.getValue(month), 1L)
             }
-            totals[month] = Math.addExact(totals.getValue(month), projection.temporaryNetMinor)
-            counts[month] = Math.addExact(counts.getValue(month), 1L)
         }
     }
 

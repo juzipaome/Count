@@ -106,6 +106,7 @@ internal fun RecordingForm(
     save: () -> Unit,
     amount: TextFieldState?,
     amountLabel: String,
+    amountWarning: String? = null,
     header: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -153,7 +154,7 @@ internal fun RecordingForm(
             ) {
                 error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
                 if (showKeypad) {
-                    RecordingAmountField(amount, amountLabel, enabled, calculation, showOperators) {
+                    RecordingAmountField(amount, amountLabel, enabled, calculation, showOperators, warning = amountWarning) {
                         showOperators = !showOperators
                     }
                     RecordingKeypad(amount, enabled, actionLabel, actionEnabled, onAction, compact, showOperators)
@@ -189,7 +190,7 @@ internal fun RecordingForm(
         ) {
             header()
             if (amount != null && !useKeypad) {
-                RecordingAmountField(amount, amountLabel, enabled, calculation)
+                RecordingAmountField(amount, amountLabel, enabled, calculation, warning = amountWarning)
             }
             content()
         }
@@ -511,6 +512,60 @@ internal fun FormChoiceChevron(modifier: Modifier = Modifier) {
 }
 
 @Composable
+internal fun TailPreservingAccountText(
+    text: String,
+    accountType: String?,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start,
+    maxLines: Int = 1,
+) {
+    val split = if (maxLines == 1 && accountType != null) {
+        BankCardTailNameHelper.bankTailSuffix(text, accountType)
+    } else {
+        null
+    }
+    if (split == null) {
+        Text(
+            text = text,
+            style = style,
+            color = color,
+            modifier = modifier,
+            maxLines = maxLines,
+            overflow = if (maxLines == 1) TextOverflow.Ellipsis else TextOverflow.Clip,
+            textAlign = textAlign,
+        )
+    } else {
+        val (base, tail) = split
+        Row(
+            modifier = modifier.semantics(mergeDescendants = true) {
+                contentDescription = text
+            },
+            horizontalArrangement = if (textAlign == TextAlign.End) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = base,
+                style = style,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = tail,
+                style = style,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun CompactFormChoice(
     label: String,
     value: String,
@@ -518,8 +573,12 @@ internal fun CompactFormChoice(
     modifier: Modifier = Modifier,
     singleLineValue: Boolean = true,
     valueError: Boolean = false,
+    valueColorOverride: Color? = null,
+    accountType: String? = null,
     onClick: () -> Unit,
 ) {
+    val valueColor = valueColorOverride
+        ?: if (valueError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary
     BasicComponent(
         insideMargin = CountUiDefaults.RowPadding,
         holdDownState = holdDown,
@@ -532,12 +591,13 @@ internal fun CompactFormChoice(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(label, style = MiuixTheme.textStyles.main, modifier = Modifier.weight(2f))
-            Text(
-                value,
+            TailPreservingAccountText(
+                text = value,
+                accountType = if (singleLineValue) accountType else null,
                 style = MiuixTheme.textStyles.body2,
-                color = if (valueError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                color = valueColor,
                 modifier = Modifier.weight(3f),
-                maxLines = if (singleLineValue) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                maxLines = if (singleLineValue) 1 else Int.MAX_VALUE,
                 textAlign = TextAlign.End,
             )
             FormChoiceChevron()

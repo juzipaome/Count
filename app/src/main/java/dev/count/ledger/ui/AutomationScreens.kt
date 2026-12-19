@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
@@ -214,7 +216,7 @@ private val platformSwitchSpecs = listOf(
 internal fun formatSelectedPlatformsValue(selectedPlatforms: Set<AutomationPlatform>): String {
     val count = platformSwitchSpecs.count { it.platform in selectedPlatforms }
     return when (count) {
-        0 -> "未选择"
+        0 -> "选择要识别的平台"
         platformSwitchSpecs.size -> "全部 ${platformSwitchSpecs.size} 个"
         else -> "已选 $count 个"
     }
@@ -402,7 +404,7 @@ internal fun AutomationSettingsPage(
                                         .padding(end = 8.dp)
                                         .weight(1f, fill = false),
                                     fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                    color = actionColor,
+                                    color = if (selectedPlatforms.isEmpty() && !busy) MiuixTheme.colorScheme.primary else actionColor,
                                     textAlign = TextAlign.End,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -795,37 +797,27 @@ internal fun AutomationDraftsPage(
                             }
                             val isReceiptTx = AutomationDraftPayload.isReceiptType(txType)
                             val txTypeLabel = typeName(txType)
-                            val matchedAccountName = payload?.accountId?.let { id ->
-                                state.accounts.firstOrNull { it.id == id }?.name
+                            val hasAdvisory = !payload?.advisoryNotice.isNullOrBlank()
+                            val shortSource = when {
+                                payload?.sceneTag != null && payload.sceneTag.contains("补录") -> "${platformShort}补录"
+                                task.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL -> "${platformShort}补录"
+                                else -> platformShort
                             }
-                            val statusParts = buildList<Pair<String, Boolean>> {
-                                add(platformShort to false)
-                                val sceneLabel = payload?.sceneTag
-                                    ?: if (task.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL) {
-                                        if (platform.isWallet) "历史账单补录" else "账单补录"
-                                    } else null
-                                sceneLabel?.let { add(it to false) }
-                                if (txType == WeChatPaymentParser.TX_TYPE_INCOME && sceneLabel?.contains("收入") != true) {
+                            val matchedAccount = payload?.accountId?.let { id ->
+                                state.accounts.firstOrNull { it.id == id }
+                            }
+                            val matchedAccountName = matchedAccount?.name
+                            val matchedAccountType = matchedAccount?.accountType
+                            val extraFlags = buildList<Pair<String, Boolean>> {
+                                if (hasAdvisory) add("疑似重复 · 待核对" to true)
+                                if (txType == WeChatPaymentParser.TX_TYPE_INCOME && shortSource.contains("收入").not()) {
                                     add("收入" to false)
                                 }
-                                if (txType == AutomationDraftPayload.TX_TYPE_TRANSFER && sceneLabel?.contains("转账") != true) {
+                                if (txType == AutomationDraftPayload.TX_TYPE_TRANSFER) {
                                     add("转账" to false)
                                 }
-                                if (isReceiptTx && sceneLabel?.contains(txTypeLabel) != true) {
+                                if (isReceiptTx) {
                                     add(txTypeLabel to false)
-                                }
-                                add(timeText to false)
-                                if (txType == AutomationDraftPayload.TX_TYPE_TRANSFER) {
-                                    val fromMissing = payload?.accountId == null
-                                    val toMissing = payload?.toAccountId == null
-                                    val fromName = matchedAccountName ?: if (fromMissing) "待选转出" else "已选转出"
-                                    val toName = payload?.toAccountId?.let { id ->
-                                        state.accounts.firstOrNull { it.id == id }?.name ?: "已选转入"
-                                    } ?: "待选转入"
-                                    add("$fromName → $toName" to (fromMissing || toMissing))
-                                } else {
-                                    val missingAccount = payload?.accountId == null
-                                    add((if (missingAccount) "待选账户" else matchedAccountName ?: "已选账户") to missingAccount)
                                 }
                                 if (txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
                                     if (payload?.markReimbursement == true) add("待报销" to false)
@@ -852,7 +844,6 @@ internal fun AutomationDraftsPage(
                                 categoryIconKey != null -> categoryIconKey
                                 else -> platformIconKey(platform)
                             }
-                            val hasAdvisory = !payload?.advisoryNotice.isNullOrBlank()
                             val showResolveSame = hasAdvisory && onResolveSameDraft != null
                             val rowRevealWidthPx = if (showResolveSame) revealWidthPx * 2f else revealWidthPx
                             val cleanTitle = payload?.note?.takeIf { it.isNotBlank() }
@@ -866,24 +857,38 @@ internal fun AutomationDraftsPage(
                             }
                             val errorColor = MiuixTheme.colorScheme.error
                             val summaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                            val summaryAnnotated = buildAnnotatedString {
-                                if (hasAdvisory) {
-                                    withStyle(SpanStyle(color = errorColor)) { append("疑似重复 · 待核对") }
-                                    append(" · ")
-                                }
-                                statusParts.forEachIndexed { partIndex, (partText, isAlert) ->
-                                    if (partIndex > 0) append(" · ")
-                                    if (isAlert) {
-                                        withStyle(SpanStyle(color = errorColor)) { append(partText) }
-                                    } else {
-                                        append(partText)
+                            val accountDisplay = if (txType == AutomationDraftPayload.TX_TYPE_TRANSFER) {
+                                val fromMissing = payload?.accountId == null
+                                val toMissing = payload?.toAccountId == null
+                                val fromName = matchedAccountName ?: if (fromMissing) "待选转出" else "已选转出"
+                                val toName = payload?.toAccountId?.let { id ->
+                                    state.accounts.firstOrNull { it.id == id }?.name ?: "已选转入"
+                                } ?: "待选转入"
+                                Triple("$fromName → $toName", fromMissing || toMissing, null as String?)
+                            } else {
+                                val missingAccount = payload?.accountId == null
+                                Triple(
+                                    if (missingAccount) "待选账户" else matchedAccountName ?: "已选账户",
+                                    missingAccount,
+                                    if (missingAccount) null else matchedAccountType,
+                                )
+                            }
+                            val extraFlagsAnnotated = if (extraFlags.isNotEmpty() || !payload?.advisoryNotice.isNullOrBlank()) {
+                                buildAnnotatedString {
+                                    extraFlags.forEachIndexed { partIndex, (partText, isAlert) ->
+                                        if (partIndex > 0) append(" · ")
+                                        if (isAlert) {
+                                            withStyle(SpanStyle(color = errorColor)) { append(partText) }
+                                        } else {
+                                            append(partText)
+                                        }
+                                    }
+                                    payload?.advisoryNotice?.takeIf { it.isNotBlank() }?.let {
+                                        if (extraFlags.isNotEmpty()) append("\n")
+                                        append(it)
                                     }
                                 }
-                                payload?.advisoryNotice?.takeIf { it.isNotBlank() }?.let {
-                                    append("\n")
-                                    append(it)
-                                }
-                            }
+                            } else null
                             val isSelected = task.id in selectedIds
                             val isSwipeOpen = openedSwipeId == task.id
                             val offsetX = remember(task.id) { Animatable(0f) }
@@ -1096,11 +1101,36 @@ internal fun AutomationDraftsPage(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = summaryAnnotated,
-                                        style = MiuixTheme.textStyles.body2,
-                                        color = summaryColor,
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "$timeText · $shortSource",
+                                            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp),
+                                            color = summaryColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TailPreservingAccountText(
+                                            text = accountDisplay.first,
+                                            accountType = accountDisplay.third,
+                                            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp),
+                                            color = if (accountDisplay.second) errorColor else summaryColor,
+                                            modifier = Modifier.widthIn(max = 108.dp),
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    if (extraFlagsAnnotated != null) {
+                                        Text(
+                                            text = extraFlagsAnnotated,
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = summaryColor,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -450,18 +450,34 @@ internal fun StatisticsHomeContent(
     val incomeColor = rememberIncomeColor()
     val fallbackMonths = remember(period) { periodTrendMonths(period) }
 
+    val expenseUnsettledOnly = summary != null &&
+        summary.expenseBillCount == 0L &&
+        (summary.pendingCount > 0L || summary.conflictCount > 0L)
+    val emptyTrendText = if (period.isYear) "全年暂无记录" else "近 6 个月暂无记录"
+    val expenseTrendHasRecords = trend?.points?.any {
+        it.expenseBillCount > 0L || it.expensePendingCount > 0L || it.expenseConflictCount > 0L
+    } ?: false
+    val incomeTrendHasRecords = trend?.points?.any { it.incomeBillCount > 0L } ?: false
+    val surplusTrendHasRecords = trend?.points?.any {
+        it.expenseBillCount > 0L || it.expensePendingCount > 0L || it.expenseConflictCount > 0L || it.incomeBillCount > 0L
+    } ?: false
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PeriodSwitcherBar(period = period, onPeriod = onPeriod)
 
-        // 1. 支出区块（当期净支出 + Top3 分类排行预览 + 逐月支出曲线）
+        // 1. 支出区块（当期已确定支出 + 待结算单列 + Top3 分类排行预览 + 逐月支出曲线）
         StatisticsDirectionOverviewCard(
             directionTitle = "支出",
             trendTitle = if (period.isYear) "全年逐月支出" else "逐月支出",
-            amountMinor = summary?.currentNet,
+            amountMinor = summary?.confirmedPersonal,
             ranks = summary?.ranks.orEmpty(),
             trendPoints = trend?.points?.map { it.month to it.expenseMinor }
                 ?: fallbackMonths.map { it to 0L },
+            trendHasRecords = expenseTrendHasRecords,
+            emptyTrendText = emptyTrendText,
             pendingCount = summary?.pendingCount ?: 0L,
+            pendingNetMinor = summary?.pendingNetMinor ?: 0L,
+            unsettledOnly = expenseUnsettledOnly,
             conflictCount = summary?.conflictCount ?: 0L,
             summaryLoaded = summary != null,
             summaryError = summaryError,
@@ -487,6 +503,8 @@ internal fun StatisticsHomeContent(
             ranks = summary?.incomeRanks.orEmpty(),
             trendPoints = trend?.points?.map { it.month to it.incomeMinor }
                 ?: fallbackMonths.map { it to 0L },
+            trendHasRecords = incomeTrendHasRecords,
+            emptyTrendText = emptyTrendText,
             pendingCount = 0L,
             conflictCount = 0L,
             summaryLoaded = summary != null,
@@ -538,7 +556,7 @@ internal fun StatisticsHomeContent(
                         fontWeight = FontWeight.SemiBold,
                     )
                     if ((summary?.pendingCount ?: 0L) > 0L) {
-                        StatusHintPill("含待结算")
+                        StatusHintPill("待结算 · 未计入")
                     }
                     Spacer(Modifier.weight(1f))
                     SmallTrailingChevron()
@@ -554,6 +572,13 @@ internal fun StatisticsHomeContent(
                         style = MiuixTheme.textStyles.title2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
+                    expenseUnsettledOnly -> Text(
+                        text = "待确定",
+                        style = MiuixTheme.textStyles.title2,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.testTag("统计首页-收支差金额"),
+                    )
                     else -> SurplusStatusHeadline(
                         surplusMinor = summary.surplusMinor,
                         state = state,
@@ -566,6 +591,11 @@ internal fun StatisticsHomeContent(
                         text = trendError,
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.error,
+                    )
+                    trend != null && !surplusTrendHasRecords -> Text(
+                        text = emptyTrendText,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                     else -> SixMonthSurplusCurveChart(
                         points = trend?.points?.map { it.month to it.surplusMinor }
@@ -587,7 +617,11 @@ private fun StatisticsDirectionOverviewCard(
     amountMinor: Long?,
     ranks: List<CategoryRank>,
     trendPoints: List<Pair<YearMonth, Long>>,
+    trendHasRecords: Boolean,
+    emptyTrendText: String,
     pendingCount: Long,
+    pendingNetMinor: Long = 0L,
+    unsettledOnly: Boolean = false,
     conflictCount: Long,
     summaryLoaded: Boolean,
     summaryError: String?,
@@ -632,7 +666,6 @@ private fun StatisticsDirectionOverviewCard(
                     style = MiuixTheme.textStyles.title4,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (pendingCount > 0L) StatusHintPill("含待结算")
                 if (conflictCount > 0L) StatusHintPill("含关联异常 $conflictCount 笔", isError = true)
                 Spacer(Modifier.weight(1f))
                 SmallTrailingChevron()
@@ -650,12 +683,37 @@ private fun StatisticsDirectionOverviewCard(
                 )
                 else -> {
                     Text(
-                        text = statisticAmount(amountMinor, state),
+                        text = if (unsettledOnly) "待确定" else statisticAmount(amountMinor, state),
                         style = MiuixTheme.textStyles.title2,
                         fontWeight = FontWeight.SemiBold,
-                        color = accentColor,
+                        color = when {
+                            unsettledOnly -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            amountMinor == 0L -> MiuixTheme.colorScheme.onSurface
+                            else -> accentColor
+                        },
                         modifier = Modifier.testTag("统计首页-${directionTitle}总额"),
                     )
+                    if (pendingCount > 0L) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE9A139)),
+                            )
+                            Text(
+                                text = "${pendingCount} 笔待结算 · ${statisticAmount(pendingNetMinor, state)} 未计入",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "${pendingCount} 笔待结算，${statisticAmount(pendingNetMinor, state)} 未计入，已从账户付出，尚未计入支出"
+                                },
+                            )
+                        }
+                    }
                     val topThree = ranks.take(3)
                     if (topThree.isEmpty()) {
                         Text(
@@ -664,7 +722,7 @@ private fun StatisticsDirectionOverviewCard(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     } else {
-                        val maxAmount = topThree.first().amountMinor.coerceAtLeast(1L)
+                        val periodTotal = amountMinor.takeIf { it > 0L } ?: 0L
                         val amountStyle = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium)
                         val textMeasurer = rememberTextMeasurer()
                         val density = LocalDensity.current
@@ -678,7 +736,7 @@ private fun StatisticsDirectionOverviewCard(
                             topThree.forEach { rank ->
                                 HomeCategoryPreviewRow(
                                     rank = rank,
-                                    maxAmount = maxAmount,
+                                    totalAmount = periodTotal,
                                     accentColor = accentColor,
                                     state = state,
                                     amountMinWidth = amountMinWidth,
@@ -722,6 +780,16 @@ private fun StatisticsDirectionOverviewCard(
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.error,
                 )
+                trendLoaded && !trendHasRecords -> Text(
+                    text = emptyTrendText,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                trendLoaded && trendPoints.all { it.second == 0L } -> Text(
+                    text = "各月净额均为 0.00",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
                 else -> SixMonthSingleCurveChart(
                     points = trendPoints,
                     lineColor = accentColor,
@@ -738,12 +806,16 @@ private fun StatisticsDirectionOverviewCard(
 @Composable
 private fun HomeCategoryPreviewRow(
     rank: CategoryRank,
-    maxAmount: Long,
+    totalAmount: Long,
     accentColor: Color,
     state: FoundationState,
     amountMinWidth: Dp = 0.dp,
 ) {
-    val ratio = (rank.amountMinor.toDouble() / maxAmount.toDouble()).toFloat().coerceIn(0.06f, 1f)
+    val ratio = if (totalAmount > 0L) {
+        (rank.amountMinor.toDouble() / totalAmount.toDouble()).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val amountText = statisticAmount(rank.amountMinor, state)
     Row(
         modifier = Modifier
@@ -768,13 +840,15 @@ private fun HomeCategoryPreviewRow(
                 .clip(RoundedCornerShape(3.dp))
                 .background(accentColor.copy(alpha = 0.14f)),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(ratio)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(accentColor),
-            )
+            if (ratio > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ratio)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(accentColor),
+                )
+            }
         }
         Text(
             text = amountText,
@@ -1315,6 +1389,9 @@ internal fun StatisticsMonthlyDetailScreen(
             item(key = "monthly-summary") {
                 val totalMinor = if (isExpense) details?.expenseMinor else details?.incomeMinor
                 val count = if (isExpense) details?.expenseBillCount else details?.incomeBillCount
+                val unsettledOnly = isExpense && details != null &&
+                    details.expenseBillCount == 0L &&
+                    (details.pendingCount > 0L || details.conflictCount > 0L)
                 Card(modifier = Modifier.fillMaxWidth().testTag("当月详情汇总"), insideMargin = PaddingValues(0.dp)) {
                     Column(
                         modifier = Modifier.padding(CountUiDefaults.CardPadding),
@@ -1325,11 +1402,11 @@ internal fun StatisticsMonthlyDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "${period.displayLabel}${if (isExpense) "净支出" else "普通收入"}",
+                                text = "${period.displayLabel}${if (isExpense) "支出" else "普通收入"}",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
-                            if (isExpense && (details?.pendingCount ?: 0L) > 0L) StatusHintPill("含待结算")
+                            if (isExpense && (details?.pendingCount ?: 0L) > 0L) StatusHintPill("待结算 · 未计入")
                             if (isExpense && (details?.conflictCount ?: 0L) > 0L) {
                                 StatusHintPill("含关联异常 ${details?.conflictCount} 笔", isError = true)
                             }
@@ -1343,17 +1420,50 @@ internal fun StatisticsMonthlyDetailScreen(
                             )
                             else -> {
                                 Text(
-                                    text = statisticAmount(totalMinor, state),
+                                    text = if (unsettledOnly) "待确定" else statisticAmount(totalMinor, state),
                                     style = MiuixTheme.textStyles.title1,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = accentColor,
+                                    color = when {
+                                        unsettledOnly -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                        totalMinor == 0L -> MiuixTheme.colorScheme.onSurface
+                                        else -> accentColor
+                                    },
                                     modifier = Modifier.testTag("当月详情总额"),
                                 )
-                                Text(
-                                    text = "共 ${count ?: 0L} 笔",
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
+                                if (!unsettledOnly) {
+                                    Text(
+                                        text = "共 ${count ?: 0L} 笔",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                } else if (details.pendingCount == 0L && details.conflictCount > 0L) {
+                                    Text(
+                                        text = "关联异常 ${details.conflictCount} 笔 · 尚未计入支出",
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                                if (isExpense && details.pendingCount > 0L) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFE9A139)),
+                                        )
+                                        Text(
+                                            text = "${details.pendingCount} 笔待结算 · ${statisticAmount(details.pendingNetMinor, state)} 未计入",
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            modifier = Modifier.semantics {
+                                                contentDescription = "${details.pendingCount} 笔待结算，${statisticAmount(details.pendingNetMinor, state)} 未计入，已从账户付出，尚未计入支出"
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1376,8 +1486,8 @@ internal fun StatisticsMonthlyDetailScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 val centerLabel = when (period) {
-                                    is StatisticsPeriod.Month -> "${period.yearMonth.monthValue}月${if (isExpense) "净支出" else "收入"}"
-                                    is StatisticsPeriod.Year -> "${period.year}年${if (isExpense) "净支出" else "收入"}"
+                                    is StatisticsPeriod.Month -> "${period.yearMonth.monthValue}月${if (isExpense) "支出" else "收入"}"
+                                    is StatisticsPeriod.Year -> "${period.year}年${if (isExpense) "支出" else "收入"}"
                                 }
                                 val selectedSlice = selectedShare?.let { shares.getOrNull(it) }
                                 DonutShareChart(
@@ -1502,11 +1612,12 @@ internal fun StatisticsCategoryDetailScreen(
     val rootItemsForSub = remember(details, isExpense) {
         if (details == null) emptyList()
         else if (isExpense) {
-            details.expenseEntries.map { entry ->
-                val amount = requireNotNull(details.expenseProjections[entry.transaction.id]) {
+            details.expenseEntries.mapNotNull { entry ->
+                val proj = requireNotNull(details.expenseProjections[entry.transaction.id]) {
                     "支出净额缺失"
-                }.temporaryNetMinor
-                entry.transaction.categoryId to amount
+                }
+                if (proj.budgetStatus != "FINAL") return@mapNotNull null
+                entry.transaction.categoryId to requireNotNull(proj.finalPersonalMinor)
             }
         } else {
             details.incomeEntries.map { it.categoryId to it.contributionMinor }
@@ -1639,7 +1750,7 @@ internal fun StatisticsCategoryDetailScreen(
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
-                            if (activePendingCount > 0L) StatusHintPill("含待结算")
+                            if (activePendingCount > 0L) StatusHintPill("待结算 · 未计入")
                             if (activePeriodConflictCount > 0L) {
                                 StatusHintPill("含关联异常 $activePeriodConflictCount 笔", isError = true)
                             }
@@ -1658,22 +1769,31 @@ internal fun StatisticsCategoryDetailScreen(
                                 } else {
                                     selectedSubRank?.amountMinor ?: 0L
                                 }
-                                val summaryText = if (!showSubSummary) {
-                                    if (rootRank != null) "占$scopeUnit${if (isExpense) "支出" else "收入"} ${rootRank.percentText} · 共 ${rootRank.billCount} 笔"
-                                    else "${scopeUnit}暂无金额 · ${filteredEntries.size} 笔"
+                                val pendingOnly = isExpense && activePendingCount > 0L && if (!showSubSummary) {
+                                    rootRank == null
                                 } else {
-                                    val subRank = selectedSubRank
-                                    if (subRank != null && subRank.amountMinor > 0L) {
-                                        "占本类支出 ${subRank.percentText} · 共 ${subRank.billCount} 笔"
-                                    } else {
-                                        "${scopeUnit}暂无金额 · ${filteredEntries.size} 笔"
+                                    (selectedSubRank?.billCount ?: 0L) == 0L
+                                }
+                                val summaryText = when {
+                                    pendingOnly -> "待结算 ${activePendingCount} 笔 · 尚未计入支出"
+                                    !showSubSummary -> {
+                                        if (rootRank != null) "占$scopeUnit${if (isExpense) "支出" else "收入"} ${rootRank.percentText} · 共 ${rootRank.billCount} 笔"
+                                        else "${scopeUnit}暂无金额 · ${filteredEntries.size} 笔"
+                                    }
+                                    else -> {
+                                        val subRank = selectedSubRank
+                                        if (subRank != null && subRank.amountMinor > 0L) {
+                                            "占本类支出 ${subRank.percentText} · 共 ${subRank.billCount} 笔"
+                                        } else {
+                                            "${scopeUnit}暂无金额 · ${filteredEntries.size} 笔"
+                                        }
                                     }
                                 }
                                 Text(
-                                    text = statisticAmount(totalMinor, state),
+                                    text = if (pendingOnly) "待确定" else statisticAmount(totalMinor, state),
                                     style = MiuixTheme.textStyles.title1,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = accentColor,
+                                    color = if (pendingOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else accentColor,
                                     modifier = Modifier.testTag("分类详情总额"),
                                 )
                                 Text(
@@ -1773,7 +1893,7 @@ private fun CategorySixMonthTrendCard(
                     modifier = Modifier.weight(1f, fill = false).testTag("分类趋势标题"),
                 )
                 if (error == null && loaded && series != null) {
-                    if (series.totalPendingCount > 0L) StatusHintPill("含待结算")
+                    if (series.totalPendingCount > 0L) StatusHintPill("待结算 · 未计入")
                     if (series.totalConflictCount > 0L) {
                         StatusHintPill("含关联异常 ${series.totalConflictCount} 笔", isError = true)
                     }
@@ -1939,7 +2059,7 @@ internal fun StatisticsMonthlyTrendDetailScreen(
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         modifier = Modifier.testTag("逐月趋势月均"),
                                     )
-                                    if (isExpense && trend.totalPendingCount > 0L) StatusHintPill("含待结算")
+                                    if (isExpense && trend.totalPendingCount > 0L) StatusHintPill("待结算 · 未计入")
                                 }
                             }
                             SixMonthSingleCurveChart(
@@ -2135,7 +2255,7 @@ internal fun StatisticsSurplusTrendDetailScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    StatusHintPill("含待结算")
+                                    StatusHintPill("待结算 · 未计入")
                                 }
                             }
                             Box(
@@ -2288,10 +2408,17 @@ private fun SurplusSummaryTile(
 
 @Composable
 private fun StatusHintPill(text: String, isError: Boolean = false) {
-    val container = if (isError) MiuixTheme.colorScheme.error.copy(alpha = 0.14f)
-    else MiuixTheme.colorScheme.primaryContainer
-    val content = if (isError) MiuixTheme.colorScheme.error
-    else MiuixTheme.colorScheme.onPrimaryContainer
+    val isDark = LocalCountDarkTheme.current
+    val container = when {
+        isError -> MiuixTheme.colorScheme.error.copy(alpha = 0.14f)
+        isDark -> Color(0xFF4A351D)
+        else -> Color(0xFFFFF2DB)
+    }
+    val content = when {
+        isError -> MiuixTheme.colorScheme.error
+        isDark -> Color(0xFFFFC271)
+        else -> Color(0xFF965709)
+    }
     Surface(color = container, shape = RoundedCornerShape(6.dp)) {
         Text(
             text = text,

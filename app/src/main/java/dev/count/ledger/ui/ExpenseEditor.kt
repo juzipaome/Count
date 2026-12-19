@@ -960,11 +960,55 @@ internal fun ExpenseEditor(
                 else -> null
             }
             val advisoryText = initialDraftPayload?.advisoryNotice?.takeIf { it.isNotBlank() }
-            val displayBannerTitle = note.trim().ifBlank { merchant.ifBlank { draftBannerTitle.substringBefore("草稿") } }
+            val sourceScene = initialDraftPayload?.sceneTag?.takeIf { it.isNotBlank() }
+                ?: if (automationDraft.pageType == dev.count.ledger.automation.WeChatPaymentParser.PAGE_HISTORY_DETAIL) {
+                    if (draftPlatform.isWallet) "历史账单补录" else "账单补录"
+                } else {
+                    when (type) {
+                        "INCOME" -> "收入识别"
+                        "TRANSFER" -> "转账识别"
+                        "RECEIPT" -> "${subReceiptLabel}识别"
+                        else -> "支付识别"
+                    }
+                }
+            val originalRecognized = initialDraftPayload?.note?.trim().orEmpty()
+                .ifBlank { initialDraftPayload?.merchant?.trim().orEmpty() }
+            val noteModified = originalRecognized.isNotBlank() && note.trim() != originalRecognized
+            val unmatchedChannelHint = initialDraftPayload?.paymentChannelHint?.takeIf { it.isNotBlank() }
+                ?.takeIf { matchedAccountName == null }
+            val secondaryLines = if (advisoryText != null) {
+                listOfNotNull(
+                    "$platformShort · $sourceScene",
+                    advisoryText,
+                    "识别到付款方式：$unmatchedChannelHint".takeIf { unmatchedChannelHint != null },
+                )
+            } else {
+                listOfNotNull(
+                    "识别到付款方式：$unmatchedChannelHint".takeIf { unmatchedChannelHint != null },
+                    "原始识别：$originalRecognized".takeIf { noteModified },
+                )
+            }
             val details = listOfNotNull(
-                draftBannerTitle, displayBannerTitle.takeIf { it.isNotBlank() }, bannerSummary, draftDetailText.takeIf { it.isNotBlank() },
+                draftBannerTitle,
+                originalRecognized.takeIf { it.isNotBlank() }?.let { "原始识别：$it" },
+                merchant.takeIf { it.isNotBlank() && it != originalRecognized }?.let { "商户：$it" },
+                bannerSummary,
+                draftDetailText.takeIf { it.isNotBlank() },
             ).joinToString("\n")
-            Card(modifier = Modifier.fillMaxWidth().testTag("自动草稿识别提示"), insideMargin = PaddingValues(0.dp)) {
+            val isDark = LocalCountDarkTheme.current
+            val cardColors = if (advisoryText != null) {
+                CardDefaults.defaultColors(
+                    color = if (isDark) Color(0xFF382A19) else Color(0xFFFFF6E8),
+                )
+            } else {
+                CardDefaults.defaultColors()
+            }
+            val warningTextColor = if (isDark) Color(0xFFFFB463) else Color(0xFFB85A00)
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("自动草稿识别提示"),
+                colors = cardColors,
+                insideMargin = PaddingValues(0.dp),
+            ) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     endActions = {
@@ -972,32 +1016,30 @@ internal fun ExpenseEditor(
                     },
                 ) {
                     Text(
-                        if (advisoryText != null) "疑似重复 · 待核对" else displayBannerTitle,
-                        style = MiuixTheme.textStyles.main, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        if (advisoryText != null) "疑似重复 · 待核对" else "$platformShort · $sourceScene",
+                        style = MiuixTheme.textStyles.main,
+                        color = if (advisoryText != null) warningTextColor else Color.Unspecified,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    val sourceScene = initialDraftPayload?.sceneTag?.takeIf { it.isNotBlank() }
-                        ?: if (automationDraft.pageType == dev.count.ledger.automation.WeChatPaymentParser.PAGE_HISTORY_DETAIL) {
-                            if (draftPlatform.isWallet) "历史账单补录" else "账单补录"
-                        } else {
-                            when (type) {
-                                "INCOME" -> "收入识别"
-                                "TRANSFER" -> "转账识别"
-                                "RECEIPT" -> "${subReceiptLabel}识别"
-                                else -> "支付识别"
-                            }
-                        }
-                    Text(
-                        amountWarning ?: advisoryText ?: "$platformShort · $sourceScene",
-                        style = MiuixTheme.textStyles.body2,
-                        color = if (amountWarning != null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
+                    if (secondaryLines.isNotEmpty()) {
+                        Text(
+                            secondaryLines.joinToString("\n"),
+                            style = MiuixTheme.textStyles.body2,
+                            color = if (advisoryText != null) warningTextColor else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
                 }
                 if (advisoryText != null && onResolveSameDraft != null) {
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = "是同一笔（绑定单号并跳过）",
-                        summary = "若下方保存按钮为另一笔独立交易可正常保存；确认是同一笔点击此处即可静默归并",
+                        title = "是同一笔 · 静默归并",
+                        summary = if (amountWarning != null) {
+                            "确认金额后若是另一笔独立交易，请点击「入账」（收起键盘时为「确认入账」）"
+                        } else {
+                            "若是另一笔独立交易，直接点击「入账」（收起键盘时为「确认入账」）"
+                        },
                         modifier = Modifier.testTag("确认是同一笔"),
                         enabled = !busy,
                         onClick = onResolveSameDraft,
@@ -1039,6 +1081,13 @@ internal fun ExpenseEditor(
             sharedOptionsError = sharedReceiptOptionsErrorState,
         )
     } else {
+        val draftAmountWarning = if (isAutomationDraft) {
+            when (initialDraftPayload?.amountStatus) {
+                AmountExtractionStatus.AMBIGUOUS -> "识别到多个金额，请核对"
+                AmountExtractionStatus.MISSING -> "未识别到金额，请补充"
+                else -> null
+            }
+        } else null
         RecordingForm(
             saveLabel = if (isAutomationDraft) "确认入账" else "保存",
             enabled = !busy && (!isAdjustment || (!state.hidden && previewBalance != null && adjustmentDelta != null && adjustmentDelta != 0L)),
@@ -1050,6 +1099,7 @@ internal fun ExpenseEditor(
                 "INCOME" -> "收入金额"
                 else -> "实付金额"
             },
+            amountWarning = draftAmountWarning,
             header = {
                 typeTabs()
                 draftBanner(null)
@@ -1146,21 +1196,74 @@ internal fun ExpenseEditor(
                     }
                     time = it
                 }
+                val quickAddAccount = LocalQuickAddAccount.current
+                LaunchedEffect(quickAddAccount?.createdAccount) {
+                    val token = quickAddAccount?.createdAccount ?: return@LaunchedEffect
+                    val slot = token.substringBefore(':')
+                    val newId = token.substringAfter(':').toLongOrNull() ?: return@LaunchedEffect
+                    when (slot) {
+                        "primary" -> {
+                            accountId = newId.toString()
+                            accountUserTouched = true
+                            accountIsMemorySuggested = false
+                            quickAddAccount.clearCreated()
+                        }
+                        "transfer_in" -> {
+                            toAccountId = newId.toString()
+                            toOpeningDate = LocalDate.now().minusDays(1).toString()
+                            toOpeningAmount = ""
+                            quickAddAccount.clearCreated()
+                        }
+                    }
+                }
                 val accounts = state.accounts.filter { !it.archived || it.id.toString() == accountId }
                     .map { it.id.toString() to it.name }
+                val accountTypesById = state.accounts.associate { it.id.toString() to it.accountType }
+                val hasArchivedOnly = accounts.isEmpty() && state.accounts.any { it.archived }
+                val transferInAccounts = state.accounts.filter {
+                    (!it.archived || it.id.toString() == toAccountId) && account != null && it.id != account.id
+                }.map { it.id.toString() to it.name }
                 if (!isAdjustment) {
                     RecordingChoicePair(
                         first = { modifier, compact ->
-                            ChoiceField(if (isTransfer) "转出账户" else "收支账户", accountId, accounts,
-                                inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true,
-                                highlightEmpty = isAutomationDraft, selected = selectAccount)
+                            ChoiceField(
+                                label = if (isTransfer) "转出账户" else "收支账户",
+                                value = accountId,
+                                choices = accounts,
+                                inCard = !compact,
+                                modifier = modifier,
+                                compact = compact,
+                                singleLineValue = true,
+                                highlightEmpty = isAutomationDraft,
+                                emptyLabel = if (isAutomationDraft) "待选账户" else "请选择",
+                                emptyActionLabel = if (quickAddAccount != null) "＋ 添加账户" else null,
+                                onEmptyAction = quickAddAccount?.let { host -> { host.requestAdd("primary") } },
+                                emptySheetHint = if (hasArchivedOnly) "当前账户均已停用，可前往账户页重新启用，或直接新增账户。" else null,
+                                accountTypesById = accountTypesById,
+                                selected = selectAccount,
+                            )
                         },
                         second = { modifier, compact ->
                             if (isTransfer) {
-                                ChoiceField("转入账户", toAccountId, state.accounts.filter {
-                                    (!it.archived || it.id.toString() == toAccountId) && account != null && it.id != account.id
-                                }.map { it.id.toString() to it.name }, inCard = !compact, modifier = modifier, compact = compact,
-                                    singleLineValue = true, highlightEmpty = isAutomationDraft) {
+                                ChoiceField(
+                                    label = "转入账户",
+                                    value = toAccountId,
+                                    choices = transferInAccounts,
+                                    inCard = !compact,
+                                    modifier = modifier,
+                                    compact = compact,
+                                    singleLineValue = true,
+                                    highlightEmpty = isAutomationDraft,
+                                    emptyLabel = if (isAutomationDraft) "待选账户" else "请选择",
+                                    emptyActionLabel = if (quickAddAccount != null) "＋ 添加账户" else null,
+                                    onEmptyAction = quickAddAccount?.let { host -> { host.requestAdd("transfer_in") } },
+                                    emptySheetHint = when {
+                                        account == null -> "请先选择转出账户，或先添加账户。"
+                                        transferInAccounts.isEmpty() -> "转账需要两个不同账户，请先添加另一个账户。"
+                                        else -> null
+                                    },
+                                    accountTypesById = accountTypesById,
+                                ) {
                                     toAccountId = it
                                     toOpeningDate = LocalDate.now().minusDays(1).toString()
                                     toOpeningAmount = ""

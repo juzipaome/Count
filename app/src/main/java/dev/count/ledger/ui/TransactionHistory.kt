@@ -5,10 +5,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import dev.count.ledger.data.billLocation
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -147,18 +153,49 @@ private fun amountLabel(transaction: BusinessTransaction, state: FoundationState
 }
 
 @Composable
-private fun BillMetadata(time: String, note: String?, account: String, singleLine: Boolean) {
+private fun BillMetadata(
+    time: String,
+    note: String?,
+    account: String,
+    singleLine: Boolean,
+    accountType: String? = null,
+    trailingText: String? = null,
+) {
     val style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp)
     val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val lines = if (singleLine) 1 else Int.MAX_VALUE
-    Row(Modifier.fillMaxWidth().testTag("账单附加信息"),
-        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-        Text(listOfNotNull(time, note?.takeIf(String::isNotBlank)).joinToString(" · "),
-            Modifier.weight(1f).alignByBaseline(), style = style, color = color, maxLines = lines,
-            overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip)
-        if (account.isNotBlank()) Text(account, Modifier.widthIn(max = if (singleLine) 124.dp else 156.dp).alignByBaseline(),
-            style = style, color = color, textAlign = TextAlign.End, maxLines = lines,
-            overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip)
+    Row(
+        Modifier.fillMaxWidth().testTag("账单附加信息"),
+        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            listOfNotNull(time, note?.takeIf(String::isNotBlank)).joinToString(" · "),
+            Modifier.weight(1f),
+            style = style,
+            color = color,
+            maxLines = lines,
+            overflow = if (singleLine) TextOverflow.Ellipsis else TextOverflow.Clip,
+        )
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = style,
+                color = color,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+            )
+        } else if (account.isNotBlank()) {
+            TailPreservingAccountText(
+                text = account,
+                accountType = accountType,
+                style = style,
+                color = color,
+                modifier = Modifier.widthIn(max = if (singleLine) 124.dp else 156.dp),
+                textAlign = TextAlign.End,
+                maxLines = lines,
+            )
+        }
     }
 }
 
@@ -249,6 +286,7 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
         else -> entry.categoryIconKey
     }
     val returned = expense?.takeIf { !hasIncomeContribution && it.budgetStatus != "CONFLICT" && it.returnedMinor > 0 }
+    val isPendingExpense = expense != null && !hasIncomeContribution && expense.budgetStatus == "PENDING"
     val discount = transaction.discountMinor.takeIf { !hasIncomeContribution && transaction.type == "EXPENSE" && it > 0 }
     val priceNotes = when {
         incomeContributionMinor != null -> listOfNotNull(
@@ -257,11 +295,13 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
             "原${typeName(transaction.type)} ${Money.formatDisplay(transaction.settlementMinor)}",
         ).joinToString(" · ")
         else -> listOfNotNull(
+            if (isPendingExpense) "待结算 · 未计入" else null,
             discount?.let { "优惠 ${Money.formatDisplay(it)}" },
-            returned?.let { "返还 ${Money.formatDisplay(it.returnedMinor)}" },
+            returned?.let { "已收回 ${Money.formatDisplay(it.returnedMinor)}" },
         ).joinToString(" · ")
     }
-    val original = if (!hasIncomeContribution && priceNotes.isNotEmpty()) {
+    val hasPriceDelta = discount != null || returned != null
+    val original = if (!hasIncomeContribution && hasPriceDelta) {
         runCatching { Math.addExact(transaction.settlementMinor, discount ?: 0) }.getOrNull()
             ?.let { Money.formatDisplay(it) }
     } else null
@@ -373,15 +413,26 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
             }
         }
         Spacer(Modifier.height(2.dp))
+        val singleAccountType = entry.singleAccountId?.let { aid -> state.accounts.firstOrNull { it.id == aid }?.accountType }
+        val hideRepeatedAccount = accountId != null && transaction.type != "TRANSFER"
+        val inlineBalance = if (hideRepeatedAccount && priceNotes.isEmpty()) balanceLabel else null
+        val footerBalance = if (inlineBalance == null) balanceLabel else null
         if (transaction.type == "TRANSFER") {
             TransferMetadata(accountDirection?.let { "$time · $it" } ?: time, entry.accountName, entry.targetAccountName)
         } else {
-            BillMetadata(time, transaction.note, entry.accountName.orEmpty(), singleLine = true)
+            BillMetadata(
+                time = time,
+                note = transaction.note,
+                account = if (hideRepeatedAccount) "" else entry.accountName.orEmpty(),
+                singleLine = true,
+                accountType = singleAccountType,
+                trailingText = inlineBalance,
+            )
         }
-        if (priceNotes.isNotEmpty() || balanceLabel != null) {
+        if (priceNotes.isNotEmpty() || footerBalance != null) {
             Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
                 Text(priceNotes, Modifier.weight(1f), style = style, color = muted)
-                balanceLabel?.let { Text(it, style = style, color = muted, textAlign = TextAlign.End) }
+                footerBalance?.let { Text(it, style = style, color = muted, textAlign = TextAlign.End) }
             }
         }
     }
@@ -413,7 +464,7 @@ internal fun DailyGroupHeader(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (summary != null && (summary.hasIncome || summary.hasExpense || summary.hasConflictExpense)) {
+        if (summary != null && (summary.hasIncome || summary.hasExpense || summary.hasPendingExpense || summary.hasConflictExpense)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -447,6 +498,9 @@ internal fun DailyGroupHeader(
                     }
                 } else if (summary.hasConflictExpense) {
                     Text("含异常", style = MiuixTheme.textStyles.footnote1, color = muted)
+                }
+                if (summary.hasPendingExpense) {
+                    Text("另 ${summary.pendingCount} 笔待结算", style = MiuixTheme.textStyles.footnote1, color = muted)
                 }
             }
         }
@@ -640,6 +694,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
             val transaction = detail.transaction
             val expense = detail.expense
             val category = transaction.categoryId?.let { cid -> state.categories.firstOrNull { it.id == cid } }
+            val links = detail.links.filter { !it.receiptDeleted && it.linkState == "ACTIVE" }
             item(key = "headline") {
                 val conflict = expense?.budgetStatus == "CONFLICT"
                 val net = expense?.temporaryNetMinor
@@ -652,18 +707,30 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 val headlineAmountColor = when {
                     conflict -> MiuixTheme.colorScheme.error
                     transaction.type == "EXPENSE" -> expenseColor
-                    transaction.type == "INCOME" || transaction.type in receiptTypes -> incomeColor
+                    transaction.type == "INCOME" -> incomeColor
                     else -> MiuixTheme.colorScheme.onSurface
                 }
                 val headlineLabel = if ((transaction.type == "EXPENSE" || transaction.type == "INCOME") && category != null) {
                     "${typeName(transaction.type)} · ${category.name}"
                 } else typeName(transaction.type)
+                var breakdownExpanded by rememberSaveable(transaction.id) { mutableStateOf(false) }
+                val hasDiscount = transaction.type == "EXPENSE" && transaction.discountMinor > 0L
+                val hasFlowEvents = transaction.type == "EXPENSE" && links.isNotEmpty()
                 Column(Modifier.fillMaxWidth().padding(vertical = CountUiDefaults.CardInset),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-                    BadgeTile(headlineIconKey, transaction.type)
-                    Text(headlineLabel, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        style = MiuixTheme.textStyles.body2)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BadgeTile(headlineIconKey, transaction.type)
+                        Text(
+                            headlineLabel,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            style = MiuixTheme.textStyles.body1,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                     Text(
                         text = when {
                             conflict -> "关联待处理"
@@ -677,16 +744,132 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                     if (expense != null) {
                         val isPending = expense.status == "PENDING"
                         val hasReturn = expense.returnedMinor > 0
-                        if (conflict) {
-                            Text("原始支付 ${detailAmount(expense.grossMinor, state)}",
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1)
-                        } else if (isPending || hasReturn) {
-                            Text(if (isPending) "当前净支出 · 待结算" else "实际支出",
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2)
-                            if (hasReturn) {
-                                Text("原始支付 ${detailAmount(expense.grossMinor, state)} · 返还 ${detailAmount(expense.returnedMinor, state)}",
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1,
-                                    textAlign = TextAlign.Center)
+                        if (conflict || isPending || hasReturn || hasDiscount || hasFlowEvents) {
+                            if (!conflict && (isPending || hasReturn)) {
+                                Text(
+                                    if (isPending) "待结算 · 未计入" else "最终承担",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    style = MiuixTheme.textStyles.body2,
+                                )
+                            }
+                            val summaryLine = buildList {
+                                if (conflict || isPending || hasReturn || hasFlowEvents) add("实付 ${detailAmount(expense.grossMinor, state)}")
+                                if (hasReturn) add("已收回 ${detailAmount(expense.returnedMinor, state)}")
+                                if (hasDiscount && !conflict && !isPending && !hasReturn && !hasFlowEvents) {
+                                    add("已优惠 ${Money.formatDisplay(transaction.discountMinor)} · 查看明细")
+                                }
+                            }.joinToString(" · ")
+                            val canExpand = hasDiscount || hasFlowEvents
+                            if (summaryLine.isNotEmpty()) {
+                                val angle by animateFloatAsState(
+                                    targetValue = if (breakdownExpanded) -90f else 90f,
+                                    animationSpec = CountMotion.StateChange,
+                                    label = "金额明细箭头",
+                                )
+                                Row(
+                                    modifier = (if (canExpand) {
+                                        Modifier.clip(RoundedCornerShape(8.dp))
+                                            .clickable { breakdownExpanded = !breakdownExpanded }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("资金流水开关")
+                                    } else Modifier),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        summaryLine,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    if (canExpand) {
+                                        FormChoiceChevron(Modifier.rotate(angle))
+                                    }
+                                }
+                            }
+                            if (canExpand) {
+                                AnimatedVisibility(
+                                    visible = breakdownExpanded,
+                                    enter = CountMotion.GroupEnter,
+                                    exit = CountMotion.GroupExit,
+                                ) {
+                                    val events = if (hasFlowEvents) {
+                                        (links.map { link ->
+                                            transaction.copy(
+                                                id = link.receiptId,
+                                                type = link.receiptType,
+                                                occurredAt = link.receiptOccurredAt,
+                                                utcOffsetMin = link.receiptUtcOffsetMin,
+                                                timePrecision = link.receiptTimePrecision,
+                                                settlementMinor = link.amountMinor,
+                                            )
+                                        } + transaction).sortedWith(compareBy({ it.occurredAt }, { it.id }))
+                                    } else {
+                                        emptyList()
+                                    }
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        insideMargin = PaddingValues(0.dp),
+                                    ) {
+                                        var wroteRow = false
+                                        if (hasDiscount) {
+                                            val originalPrice = runCatching {
+                                                Math.addExact(transaction.settlementMinor, transaction.discountMinor)
+                                            }.getOrNull()
+                                            if (originalPrice != null) {
+                                                BillDetailRow(label = "原价", value = Money.formatDisplay(originalPrice))
+                                                wroteRow = true
+                                            }
+                                            if (wroteRow) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                            BillDetailRow(
+                                                label = "优惠",
+                                                value = Money.formatDisplay(transaction.discountMinor),
+                                                modifier = Modifier.testTag("账单优惠金额"),
+                                            )
+                                            wroteRow = true
+                                            if (!hasFlowEvents) {
+                                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                                BillDetailRow(
+                                                    label = "实付",
+                                                    value = Money.formatDisplay(transaction.settlementMinor),
+                                                )
+                                            }
+                                        }
+                                        events.forEach { event ->
+                                            if (wroteRow) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
+                                            val original = event.id == transaction.id
+                                            BasicComponent(
+                                                insideMargin = CountUiDefaults.RowPadding,
+                                                modifier = Modifier.testTag(if (original) "原始支付" else "返还记录-${event.id}"),
+                                                startAction = {
+                                                    BadgeTile(if (original) category?.iconKey else "__receipt__", event.type)
+                                                },
+                                                endActions = {
+                                                    Text(
+                                                        amountLabel(event, state),
+                                                        style = MiuixTheme.textStyles.body2,
+                                                        fontWeight = FontWeight.Medium,
+                                                        textAlign = TextAlign.End,
+                                                    )
+                                                    if (!original) FormChoiceChevron()
+                                                },
+                                                onClick = if (original) null else ({ openLinked(event.id) }),
+                                            ) {
+                                                Text(
+                                                    if (original) "原始支付" else typeName(event.type),
+                                                    style = MiuixTheme.textStyles.body1,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                                Text(
+                                                    localTime(event).format(if (event.timePrecision == "DAY") groupDate else detailTime),
+                                                    style = MiuixTheme.textStyles.footnote1,
+                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                            wroteRow = true
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -710,9 +893,8 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         BillDetailRow("账户", accountName(detail.entries.firstOrNull()?.accountId))
                     }
-                    if (transaction.type == "EXPENSE" || transaction.type == "INCOME") {
-                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                        BillDetailRow("分类", category?.name ?: "未分类")
+                    if (transaction.type != "TRANSFER" && transaction.type != "EXPENSE" && transaction.type != "INCOME") {
+                        // Category already shown in headline for EXPENSE/INCOME; keep fallback untouched.
                     }
                     transaction.merchant?.let { merchantText ->
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -773,21 +955,11 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 "不计入收支".takeIf { transaction.excludeFromStats },
                 "不计入预算".takeIf { transaction.excludeFromBudget },
             )
-            val hasDiscountRow = transaction.type == "EXPENSE" && transaction.discountMinor > 0L
-            if (hasDiscountRow || sourceDisplay != null || exclusionMarks.isNotEmpty()) item(key = "other-meta") {
+            if (sourceDisplay != null || exclusionMarks.isNotEmpty()) item(key = "other-meta") {
                 SmallTitle(text = "其他")
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     var hasOtherRow = false
-                    if (hasDiscountRow) {
-                        BillDetailRow(
-                            label = "优惠金额",
-                            value = Money.formatDisplay(transaction.discountMinor),
-                            modifier = Modifier.testTag("账单优惠金额"),
-                        )
-                        hasOtherRow = true
-                    }
                     if (sourceDisplay != null) {
-                        if (hasOtherRow) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         BillDetailRow(
                             label = "来源",
                             value = sourceDisplay,
@@ -820,37 +992,9 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                     openSource = openLinked,
                 )
             }
-            val links = detail.links.filter { !it.receiptDeleted && it.linkState == "ACTIVE" }
             if (transaction.type == "EXPENSE") item(key = "refund-and-settlement") {
                 SmallTitle(text = "退款与结算")
                 Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing)) {
-                    if (links.isNotEmpty()) {
-                        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                            val events = (links.map { link ->
-                                transaction.copy(id = link.receiptId, type = link.receiptType,
-                                    occurredAt = link.receiptOccurredAt, utcOffsetMin = link.receiptUtcOffsetMin,
-                                    timePrecision = link.receiptTimePrecision, settlementMinor = link.amountMinor)
-                            } + transaction).sortedWith(compareBy({ it.occurredAt }, { it.id }))
-                            events.forEachIndexed { index, event ->
-                                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
-                                val original = event.id == transaction.id
-                                BasicComponent(insideMargin = CountUiDefaults.RowPadding,
-                                    modifier = Modifier.testTag(if (original) "原始支付" else "返还记录-${event.id}"),
-                                    startAction = { BadgeTile(if (original) category?.iconKey else "__receipt__", event.type) },
-                                    endActions = {
-                                        Text(amountLabel(event, state), style = MiuixTheme.textStyles.body2,
-                                            fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
-                                        if (!original) FormChoiceChevron()
-                                    },
-                                    onClick = if (original) null else ({ openLinked(event.id) })) {
-                                    Text(if (original) "原始支付" else typeName(event.type),
-                                        style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium)
-                                    Text(localTime(event).format(if (event.timePrecision == "DAY") groupDate else detailTime),
-                                        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                }
-                            }
-                        }
-                    }
                     if (detail.settlementCases.isNotEmpty()) {
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             detail.settlementCases.forEachIndexed { index, case ->
@@ -859,19 +1003,22 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                                 val name = if (value.kind == "AA") "AA" else "报销"
                                 val isOpen = value.status == "OPEN"
                                 val caseTitle = if (isOpen) "待$name" else "$name · 已结束"
-                                val receivedLine = listOfNotNull(
-                                    paidShares(detail.transaction.settlementMinor, value.aaParticipants,
-                                        case.allocatedMinor, value.expectedReceiptMinor),
-                                    if (case.allocatedMinor > 0) "已收回\u00A0${detailAmount(case.allocatedMinor, state)}" else null,
-                                ).joinToString(" · ")
-                                val remainingLine = listOfNotNull(
-                                    value.expectedReceiptMinor?.let { "预计\u00A0${detailAmount(it, state)}" },
-                                    case.remainingMinor?.takeIf { it > 0 }?.let { "未收\u00A0${detailAmount(it, state)}" },
-                                ).joinToString(" · ")
-                                val caseSummary = listOf(receivedLine, remainingLine)
-                                    .filter { it.isNotEmpty() }
-                                    .joinToString("\n")
-                                    .ifEmpty { if (isOpen) "点击管理事项" else null }
+                                val shares = paidShares(
+                                    detail.transaction.settlementMinor,
+                                    value.aaParticipants,
+                                    case.allocatedMinor,
+                                    value.expectedReceiptMinor,
+                                )
+                                val expectedRemaining = case.remainingMinor?.takeIf { it > 0 }
+                                val caseSummary = listOfNotNull(
+                                    shares ?: if (case.allocatedMinor > 0) "已收回\u00A0${detailAmount(case.allocatedMinor, state)}" else null,
+                                    when {
+                                        expectedRemaining != null -> "预计还差\u00A0${detailAmount(expectedRemaining, state)}"
+                                        value.expectedReceiptMinor == null && isOpen -> "预计未填"
+                                        value.expectedReceiptMinor != null && value.expectedReceiptMinor > 0L && case.allocatedMinor >= value.expectedReceiptMinor -> "已收齐"
+                                        else -> null
+                                    },
+                                ).joinToString(" · ").ifEmpty { if (isOpen) "点击管理事项" else null }
                                 BasicComponent(
                                     insideMargin = CountUiDefaults.RowPadding,
                                     title = caseTitle,

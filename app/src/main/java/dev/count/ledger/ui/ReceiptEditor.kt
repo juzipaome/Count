@@ -539,6 +539,23 @@ internal fun ReceiptFormSection(
             error = exception.message ?: "请检查到账信息"
         }
     }
+    val draftAmountWarning = if (isAutomationDraft) {
+        when (initialDraftPayload?.amountStatus) {
+            AmountExtractionStatus.AMBIGUOUS -> "识别到多个金额，请核对"
+            AmountExtractionStatus.MISSING -> "未识别到金额，请补充"
+            else -> null
+        }
+    } else null
+    val quickAddAccount = LocalQuickAddAccount.current
+    LaunchedEffect(quickAddAccount?.createdAccount) {
+        val token = quickAddAccount?.createdAccount ?: return@LaunchedEffect
+        val slot = token.substringBefore(':')
+        val newId = token.substringAfter(':').toLongOrNull() ?: return@LaunchedEffect
+        if (slot == "receipt") {
+            accountId = newId.toString()
+            quickAddAccount.clearCreated()
+        }
+    }
     RecordingForm(
         saveLabel = if (isAutomationDraft) "确认入账" else "保存",
         enabled = !busy,
@@ -546,6 +563,7 @@ internal fun ReceiptFormSection(
         save = ::submitReceipt,
         amount = amountState,
         amountLabel = "实收金额",
+        amountWarning = draftAmountWarning,
         header = {
             header()
             draftBanner(type)
@@ -583,9 +601,23 @@ internal fun ReceiptFormSection(
         }
         RecordingChoicePair(
             first = { modifier, compact ->
-                ChoiceField("收款账户", accountId, accountChoices.map { it.id.toString() to it.name },
-                    inCard = !compact, modifier = modifier, compact = compact, singleLineValue = true,
-                    highlightEmpty = automationDraft != null) { selectedId ->
+                ChoiceField(
+                    label = "收款账户",
+                    value = accountId,
+                    choices = accountChoices.map { it.id.toString() to it.name },
+                    inCard = !compact,
+                    modifier = modifier,
+                    compact = compact,
+                    singleLineValue = true,
+                    highlightEmpty = automationDraft != null,
+                    emptyLabel = if (automationDraft != null) "待选账户" else "请选择",
+                    emptyActionLabel = if (quickAddAccount != null) "＋ 添加账户" else null,
+                    onEmptyAction = quickAddAccount?.let { host -> { host.requestAdd("receipt") } },
+                    emptySheetHint = if (accountChoices.isEmpty() && state.accounts.any { it.archived }) {
+                        "当前账户均已停用，可前往账户页重新启用，或直接新增账户。"
+                    } else null,
+                    accountTypesById = state.accounts.associate { it.id.toString() to it.accountType },
+                ) { selectedId ->
                     accountId = selectedId
                     openingDate = LocalDate.now().minusDays(1).toString()
                     openingAmount = ""

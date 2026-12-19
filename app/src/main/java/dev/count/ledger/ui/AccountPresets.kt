@@ -139,6 +139,33 @@ internal object BankCardTailNameHelper {
         return "$trimmedBase($cleanTail)"
     }
 
+    fun bankTailSuffix(rawName: String, accountType: String): Pair<String, String>? {
+        if (accountType != "BANK") return null
+        val (base, tail) = split(rawName, accountType)
+        if (base.isEmpty() || tail.length != 4) return null
+        return base to "($tail)"
+    }
+
+    fun ellipsizeMiddleAccountName(
+        rawName: String,
+        accountType: String,
+        maxWidthPx: Float,
+        measure: (String) -> Float,
+    ): String {
+        if (maxWidthPx <= 0f || measure(rawName) <= maxWidthPx) return rawName
+        val (base, tail) = bankTailSuffix(rawName, accountType) ?: return rawName
+        val suffix = "…$tail"
+        if (measure(suffix) >= maxWidthPx) return tail
+        var low = 0
+        var high = base.length
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            val candidate = base.substring(0, mid).trimEnd() + suffix
+            if (measure(candidate) <= maxWidthPx) low = mid else high = mid - 1
+        }
+        return if (low == 0) tail else base.substring(0, low).trimEnd() + suffix
+    }
+
     private fun normalizeDigits(text: String): String {
         val sb = StringBuilder(text.length)
         for (ch in text) {

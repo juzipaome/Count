@@ -1,15 +1,29 @@
 package dev.count.ledger.ui
 
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.count.ledger.core.Money
@@ -22,6 +36,107 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.symbol.toImageVector
+
+private val BudgetPendingDotColor = Color(0xFFE9A139)
+
+private fun formatBudgetPeriodLabel(
+    scopeText: String,
+    cycle: String,
+    startDate: LocalDate,
+    endDate: LocalDate,
+    today: LocalDate,
+): String {
+    if (cycle == "MONTH") {
+        return if (startDate.year == today.year) {
+            "$scopeText · ${startDate.monthValue}月"
+        } else {
+            "$scopeText · ${startDate.year}年${startDate.monthValue}月"
+        }
+    }
+    val startText = if (startDate.year == today.year && endDate.year == today.year) {
+        startDate.toString().removePrefix("${startDate.year}-")
+    } else {
+        startDate.toString()
+    }
+    val endText = if (startDate.year == endDate.year) {
+        endDate.toString().removePrefix("${endDate.year}-")
+    } else {
+        endDate.toString()
+    }
+    return "$scopeText · $startText 至 $endText"
+}
+
+@Composable
+private fun BudgetPinnedBadge(homeVisible: Boolean, isDark: Boolean) {
+    val bgColor = if (homeVisible) {
+        MiuixTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)
+    } else {
+        MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.12f)
+    }
+    val fgColor = when {
+        !homeVisible -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+        isDark -> lerp(MiuixTheme.colorScheme.primary, Color.White, 0.42f)
+        else -> MiuixTheme.colorScheme.primary
+    }
+    val badgeText = if (homeVisible) "首页" else "首页已隐藏"
+    val a11yText = if (homeVisible) "已固定到首页" else "已固定到首页（首页显示已关闭）"
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .semantics(mergeDescendants = true) { contentDescription = a11yText },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = MiuixIcons.Symbol.Pin.toImageVector(),
+            contentDescription = null,
+            modifier = Modifier.size(11.dp),
+            tint = fgColor,
+        )
+        Text(
+            text = badgeText,
+            style = MiuixTheme.textStyles.footnote1,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun BudgetCompactProgressTrack(fillFraction: Float, isOverBudget: Boolean) {
+    val trackColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.16f)
+    val fillColor = if (isOverBudget) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary
+    val clamped = fillFraction.coerceIn(0f, 1f)
+    val pct = (clamped * 100f).toInt().coerceIn(0, 100)
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(5.dp)
+            .semantics {
+                contentDescription = if (isOverBudget) "预算进度已超支" else "预算已用 ${pct}%"
+            },
+    ) {
+        val radius = size.height / 2f
+        val corner = CornerRadius(radius, radius)
+        drawRoundRect(
+            color = trackColor,
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = corner,
+        )
+        if (clamped > 0f) {
+            drawRoundRect(
+                color = fillColor,
+                topLeft = Offset.Zero,
+                size = Size(size.width * clamped, size.height),
+                cornerRadius = corner,
+            )
+        }
+    }
+}
 
 @Composable
 internal fun BudgetManagement(
@@ -37,6 +152,9 @@ internal fun BudgetManagement(
 ) {
     val formatAmount: (Long) -> String = { minor -> Money.formatDisplay(minor) }
     val categoriesById = remember(state.categories) { state.categories.associateBy { it.id } }
+    val isDark = LocalCountDarkTheme.current
+    val primaryColor = MiuixTheme.colorScheme.primary
+    val pinnedRowBg = primaryColor.copy(alpha = if (isDark) 0.09f else 0.045f)
     val effectivePinnedId = state.pinnedHomeBudgetId?.takeIf { id ->
         progress.error == null && progress.values.any { it.plan.id == id }
     }
@@ -60,6 +178,7 @@ internal fun BudgetManagement(
                         val planProgress = progress.values.firstOrNull { it.plan.id == plan.id }
                         val isActive = !archived && periods.error == null && active != null
                         val isPinned = isActive && effectivePinnedId == plan.id
+                        val showPinnedHighlight = isPinned && state.showHomeBudget
                         val scopeText = if (plan.scopeType == "TOTAL") "总额"
                         else plan.categoryId?.let { cid ->
                             categoriesById[cid]?.let { cat ->
@@ -67,84 +186,163 @@ internal fun BudgetManagement(
                                 if (parent != null) "$parent / ${cat.name}" else cat.name
                             }
                         } ?: "分类"
-                        val status = when {
+                        val summaryLine1 = when {
                             archived -> "已归档"
                             periods.error != null -> "期间读取失败"
-                            active != null -> {
-                                val startDate = LocalDate.parse(active.startDate)
-                                val endDate = LocalDate.parse(active.endDate).minusDays(1)
-                                val endText = if (startDate.year == endDate.year) {
-                                    endDate.toString().removePrefix("${endDate.year}-")
-                                } else {
-                                    endDate.toString()
-                                }
-                                val line1 = "$scopeText · 本期 $startDate 至 $endText"
-                                val line2 = when {
-                                    progress.error != null -> progress.error
-                                    planProgress != null -> {
-                                        val overAmount = if (planProgress.remaining < 0L) {
-                                            runCatching { Math.negateExact(planProgress.remaining) }.getOrNull()
-                                        } else null
-                                        val remainingText = when {
-                                            planProgress.remaining < 0L && overAmount == null -> "预算金额超出整数范围"
-                                            overAmount != null -> "已超支 ${formatAmount(overAmount)}"
-                                            else -> "剩余 ${formatAmount(planProgress.remaining)}"
-                                        }
-                                        "额度 ${formatAmount(active.limitMinor)} · 已用 ${formatAmount(planProgress.confirmed)} · $remainingText"
-                                    }
-                                    else -> "额度 ${formatAmount(active.limitMinor)}"
-                                }
-                                val line3 = if (progress.error == null && planProgress != null) {
-                                    buildList {
-                                        if (planProgress.pendingCount > 0L) {
-                                            add("待结算 ${planProgress.pendingCount} 笔 · 临时净额 ${formatAmount(planProgress.pending)}")
-                                        }
-                                        if (planProgress.conflictCount > 0L) {
-                                            add("关联异常 ${planProgress.conflictCount} 笔")
-                                        }
-                                        if (plan.scopeType == "CATEGORY" && planProgress.unclassifiedConfirmed > 0L) {
-                                            add("未分类已确认 ${formatAmount(planProgress.unclassifiedConfirmed)}")
-                                        }
-                                    }.joinToString(" · ").takeIf { it.isNotEmpty() }
-                                } else null
-                                listOfNotNull(line1, line2, line3).joinToString("\n")
-                            }
+                            active != null -> formatBudgetPeriodLabel(
+                                scopeText = scopeText,
+                                cycle = plan.cycle,
+                                startDate = LocalDate.parse(active.startDate),
+                                endDate = LocalDate.parse(active.endDate).minusDays(1),
+                                today = today,
+                            )
                             all.any { it.startDate > date } -> "未开始"
                             else -> "已结束"
                         }
+                        val isOverBudget = planProgress != null && planProgress.remaining < 0L
+                        val rowModifier = Modifier
+                            .then(
+                                if (showPinnedHighlight) {
+                                    Modifier
+                                        .background(pinnedRowBg)
+                                        .clipToBounds()
+                                        .drawWithContent {
+                                            drawContent()
+                                            val barWidth = 3.dp.toPx()
+                                            val barInset = 12.dp.toPx()
+                                            val barHeight = (size.height - barInset * 2f).coerceAtLeast(0f)
+                                            if (barHeight > 0f) {
+                                                drawRoundRect(
+                                                    color = primaryColor,
+                                                    topLeft = Offset(-barWidth, barInset),
+                                                    size = Size(barWidth * 2f, barHeight),
+                                                    cornerRadius = CornerRadius(barWidth, barWidth),
+                                                )
+                                            }
+                                        }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .testTag("预算-${plan.id}")
                         BasicComponent(
                             insideMargin = CountUiDefaults.RowPadding,
                             onClick = if (archived || periods.error != null) null else { { onEdit(plan) } },
-                            modifier = Modifier.testTag("预算-${plan.id}"),
+                            modifier = rowModifier,
                             bottomAction = {
-                                val lines = status.split('\n')
-                                Text(lines.first(), fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                if (lines.size > 1) {
-                                    Row(Modifier.fillMaxWidth()) {
-                                        lines[1].split(" · ").forEach { item ->
-                                            Text(item, modifier = Modifier.weight(1f),
-                                                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                Text(
+                                    summaryLine1,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                                if (!archived && periods.error == null && active != null) {
+                                    when {
+                                        progress.error != null -> Text(
+                                            progress.error,
+                                            style = MiuixTheme.textStyles.body2,
+                                            color = MiuixTheme.colorScheme.error,
+                                        )
+                                        planProgress != null -> {
+                                            val overAmount = if (planProgress.remaining < 0L) {
+                                                runCatching { Math.negateExact(planProgress.remaining) }.getOrNull()
+                                            } else null
+                                            val (heroLabel, heroValue) = when {
+                                                planProgress.remaining < 0L && overAmount == null -> "异常" to "溢出"
+                                                overAmount != null -> "已超支" to formatAmount(overAmount)
+                                                else -> "剩余" to formatAmount(planProgress.remaining)
+                                            }
+                                            val fillFraction = if (active.limitMinor <= 0L) {
+                                                0f
+                                            } else {
+                                                (planProgress.confirmed.toDouble() / active.limitMinor.toDouble())
+                                                    .toFloat()
+                                                    .coerceIn(0f, 1f)
+                                            }
+                                            FlowRow(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    verticalAlignment = Alignment.Bottom,
+                                                ) {
+                                                    Text(
+                                                        text = heroLabel,
+                                                        style = MiuixTheme.textStyles.footnote1,
+                                                        color = if (isOverBudget) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                        modifier = Modifier.alignByBaseline(),
+                                                    )
+                                                    Text(
+                                                        text = heroValue,
+                                                        style = MiuixTheme.textStyles.title3,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (isOverBudget) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.alignByBaseline(),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "已用 ${formatAmount(planProgress.confirmed)} / ${formatAmount(active.limitMinor)}",
+                                                    style = MiuixTheme.textStyles.footnote1,
+                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                                )
+                                            }
+                                            Box(Modifier.padding(top = 6.dp)) {
+                                                BudgetCompactProgressTrack(
+                                                    fillFraction = fillFraction,
+                                                    isOverBudget = isOverBudget,
+                                                )
+                                            }
+                                            val hasPending = planProgress.pendingCount > 0L
+                                            val hasConflict = planProgress.conflictCount > 0L
+                                            val hasUnclassified = plan.scopeType == "CATEGORY" && planProgress.unclassifiedConfirmed > 0L
+                                            if (hasPending || hasConflict || hasUnclassified) {
+                                                FlowRow(
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    if (hasPending) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        ) {
+                                                            Box(
+                                                                Modifier
+                                                                    .size(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(BudgetPendingDotColor),
+                                                            )
+                                                            Text(
+                                                                text = "待结算 ${planProgress.pendingCount} 笔 · ${formatAmount(planProgress.pending)}",
+                                                                style = MiuixTheme.textStyles.footnote1,
+                                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                            )
+                                                        }
+                                                    }
+                                                    if (hasConflict) {
+                                                        Text(
+                                                            text = "关联异常 ${planProgress.conflictCount} 笔",
+                                                            style = MiuixTheme.textStyles.footnote1,
+                                                            color = MiuixTheme.colorScheme.error,
+                                                        )
+                                                    }
+                                                    if (hasUnclassified) {
+                                                        Text(
+                                                            text = "未分类已确认 ${formatAmount(planProgress.unclassifiedConfirmed)}",
+                                                            style = MiuixTheme.textStyles.footnote1,
+                                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
-                                    }
-                                }
-                                if (lines.size > 2) {
-                                    Text(lines.drop(2).joinToString("\n"), fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                }
-                                if (isPinned) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-                                    ) {
-                                        Icon(MiuixIcons.Symbol.Pin.toImageVector(), contentDescription = null,
-                                            modifier = Modifier.size(CountUiDefaults.TrailingIconSize),
-                                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                        Text(
-                                            if (state.showHomeBudget) "已固定到首页" else "已固定到首页（首页显示已关闭）",
+                                        else -> Text(
+                                            text = "额度 ${formatAmount(active.limitMinor)}",
+                                            style = MiuixTheme.textStyles.body2,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            style = MiuixTheme.textStyles.footnote1,
+                                            modifier = Modifier.padding(top = 4.dp),
                                         )
                                     }
                                 }
@@ -181,8 +379,21 @@ internal fun BudgetManagement(
                                 }
                             },
                         ) {
-                            Text(plan.name, fontSize = MiuixTheme.textStyles.headline1.fontSize,
-                                fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    plan.name,
+                                    fontSize = MiuixTheme.textStyles.headline1.fontSize,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                                if (isPinned) {
+                                    BudgetPinnedBadge(homeVisible = state.showHomeBudget, isDark = isDark)
+                                }
+                            }
                         }
                     }
                 }
