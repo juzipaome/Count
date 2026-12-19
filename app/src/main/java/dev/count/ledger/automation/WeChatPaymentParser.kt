@@ -2020,14 +2020,21 @@ object WeChatPaymentParser {
             if (!line.startsWith(label)) return@firstOrNull false
             val afterLabel = line.removePrefix(label)
             if (afterLabel.isEmpty()) return@firstOrNull true
-            // Compound UI headings like "支付方式/期望时间等" or "支付方式、发票" are NOT payment method values.
+            // Compound UI headings like "支付方式/期望时间等"、"支付方式 / 期望时间" or "支付方式、发票" are NOT payment method values.
             val firstChar = afterLabel[0]
             if (firstChar == '/' || firstChar == '／' || firstChar == '、' ||
                 firstChar == '及' || firstChar == '和' || firstChar == '与' || firstChar == '或' || firstChar == '|'
             ) {
                 return@firstOrNull false
             }
-            val remainder = afterLabel.trimStart(':', '：', ' ')
+            val trimmedAfter = afterLabel.trimStart()
+            if (trimmedAfter.isNotEmpty()) {
+                val trimmedFirst = trimmedAfter[0]
+                if (trimmedFirst == '/' || trimmedFirst == '／' || trimmedFirst == '、' || trimmedFirst == '|') {
+                    return@firstOrNull false
+                }
+            }
+            val remainder = trimmedAfter.trimStart(':', '：', ' ')
             !remainder.startsWith("设置") &&
                 !remainder.startsWith("管理") &&
                 !remainder.endsWith("等")
