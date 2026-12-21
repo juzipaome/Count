@@ -949,6 +949,7 @@ private fun FilterDatePickerBody(
                 },
                 modifier = Modifier.weight(1f).testTag("$label-月份"),
                 range = 1..12,
+                wrapAround = true,
                 label = { String.format(Locale.ROOT, "%02d", it) },
             )
             NumberPicker(
@@ -956,6 +957,7 @@ private fun FilterDatePickerBody(
                 onValueChange = { day = it },
                 modifier = Modifier.weight(1f).testTag("$label-日期"),
                 range = 1..YearMonth.of(year, month).lengthOfMonth(),
+                wrapAround = true,
                 label = { String.format(Locale.ROOT, "%02d", it) },
             )
         }

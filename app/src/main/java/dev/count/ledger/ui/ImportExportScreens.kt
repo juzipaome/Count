@@ -1968,6 +1968,7 @@ private fun YearMonthPickerSheet(
                     onValueChange = { month = it },
                     modifier = Modifier.weight(1f),
                     range = 1..12,
+                    wrapAround = true,
                     label = { String.format(Locale.ROOT, "%02d月", it) },
                 )
             }

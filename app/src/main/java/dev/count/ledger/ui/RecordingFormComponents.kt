@@ -681,6 +681,7 @@ internal fun DateTimePickerField(
                     { month = it; day = day.coerceAtMost(YearMonth.of(year, it).lengthOfMonth()) },
                     modifier = Modifier.weight(1f).testTag("$label-月份"),
                     range = 1..12,
+                    wrapAround = true,
                     label = { String.format(Locale.ROOT, "%02d", it) },
                 )
                 NumberPicker(
@@ -688,6 +689,7 @@ internal fun DateTimePickerField(
                     { day = it },
                     modifier = Modifier.weight(1f).testTag("$label-日期"),
                     range = 1..YearMonth.of(year, month).lengthOfMonth(),
+                    wrapAround = true,
                     label = { String.format(Locale.ROOT, "%02d", it) },
                 )
             }
@@ -699,6 +701,7 @@ internal fun DateTimePickerField(
                         { hour = it },
                         modifier = Modifier.weight(1f).testTag("$label-小时"),
                         range = 0..23,
+                        wrapAround = true,
                         label = { String.format(Locale.ROOT, "%02d", it) },
                     )
                     Text(":", style = MiuixTheme.textStyles.body1)
@@ -707,6 +710,7 @@ internal fun DateTimePickerField(
                         { minute = it },
                         modifier = Modifier.weight(1f).testTag("$label-分钟"),
                         range = 0..59,
+                        wrapAround = true,
                         label = { String.format(Locale.ROOT, "%02d", it) },
                     )
                 }

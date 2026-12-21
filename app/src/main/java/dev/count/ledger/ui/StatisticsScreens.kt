@@ -246,6 +246,7 @@ internal fun MonthSwitcherBar(
                     onValueChange = { pickerMonth = it },
                     modifier = Modifier.weight(1f).testTag("统计月份-月份"),
                     range = 1..12,
+                    wrapAround = true,
                     label = { "${it}月" },
                 )
             }
@@ -395,7 +396,7 @@ internal fun PeriodSwitcherBar(
                     onValueChange = { pickerMonth = it },
                     modifier = Modifier.weight(1f).testTag("统计月份-月份"),
                     range = 0..12,
-                    wrapAround = false,
+                    wrapAround = true,
                     label = { if (it == 0) "全年" else "${it}月" },
                 )
             }
