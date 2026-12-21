@@ -45,6 +45,8 @@ val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     file(releaseStorePath).isFile
 
+val miuixVersion = "0.9.5-rc06"
+
 android {
     namespace = "dev.count.ledger"
     compileSdk {
@@ -57,6 +59,7 @@ android {
         versionCode = 48
         versionName = "0.10.8-schema13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "MIUIX_VERSION", "\"$miuixVersion\"")
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
     }
@@ -120,8 +123,6 @@ val prepareDebugKey = tasks.register<Exec>("prepareDebugKey") {
         "-keysize", "2048", "-validity", "10000", "-dname", "CN=Android Debug,O=Android,C=US")
 }
 tasks.matching { it.name == "validateSigningDebug" }.configureEach { dependsOn(prepareDebugKey) }
-
-val miuixVersion = "0.9.5-rc04"
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

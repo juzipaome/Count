@@ -1,10 +1,7 @@
 package dev.count.ledger.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -224,18 +221,15 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SmallTitle(text = label, modifier = Modifier.weight(1f))
-                    Text(
+                    SectionTitle(text = label, modifier = Modifier.weight(1f))
+                    TextButton(
                         text = "多选",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !busy, role = androidx.compose.ui.semantics.Role.Button) {
-                                selecting = type
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .testTag("多选-$type"),
+                        onClick = { selecting = type },
+                        enabled = !busy,
+                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                        insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        textStyle = MiuixTheme.textStyles.body2,
+                        modifier = Modifier.testTag("多选-$type"),
                     )
                 }
             }
@@ -254,8 +248,8 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
                         val headlineAmount: String?
                         when {
                             expected == null -> {
-                                headlineLabel = "已收"
-                                headlineAmount = Money.formatDisplay(received)
+                                headlineLabel = if (received == 0L) "待回款" else "已收回"
+                                headlineAmount = if (received == 0L) null else Money.formatDisplay(received)
                             }
                             received > expected -> {
                                 headlineLabel = "超出预计"
@@ -278,7 +272,7 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
                         val readablePrimary = if (isDark) {
                             lerp(MiuixTheme.colorScheme.primary, Color.White, 0.42f)
                         } else {
-                            MiuixTheme.colorScheme.primary
+                            lerp(MiuixTheme.colorScheme.primary, Color.Black, 0.22f)
                         }
                         val actionCapsuleBg = MiuixTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
                         val headlineAmountColor = when {
@@ -293,12 +287,12 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
                         ).joinToString(" · ")
                         val progressLine = listOfNotNull(
                             shares,
-                            if (expected == null) "预计未填"
+                            if (expected == null) "未填预计金额"
                             else if (received > 0L || shares == null) "已收回 ${Money.formatDisplay(received)}"
                             else null,
                             if (aa && expected != null && expected > 0L && received >= expected) "AA 未结束" else null,
                         ).joinToString(" · ")
-                        Row(
+                        AdaptiveValueRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .combinedClickable(
@@ -309,80 +303,78 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
                                     },
                                 )
                                 .padding(horizontal = CountUiDefaults.CardInset, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = tx.merchant ?: row.categoryName ?: "支出",
-                                    style = MiuixTheme.textStyles.headline1,
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = detailLine,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                                if (progressLine.isNotEmpty()) {
+                            align = Alignment.Top,
+                            label = {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
                                     Text(
-                                        text = progressLine,
+                                        text = tx.merchant ?: row.categoryName ?: "支出",
+                                        style = MiuixTheme.textStyles.headline1,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = detailLine,
                                         style = MiuixTheme.textStyles.footnote1,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
-                                }
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.Bottom,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    if (headlineAmount != null) {
+                                    if (progressLine.isNotEmpty()) {
                                         Text(
-                                            text = headlineLabel,
+                                            text = progressLine,
                                             style = MiuixTheme.textStyles.footnote1,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(bottom = 1.dp),
-                                        )
-                                        Text(
-                                            text = headlineAmount,
-                                            style = MiuixTheme.textStyles.body1,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            color = headlineAmountColor,
-                                            maxLines = 1,
-                                        )
-                                    } else {
-                                        Text(
-                                            text = headlineLabel,
-                                            style = MiuixTheme.textStyles.body1,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            color = headlineAmountColor,
-                                            maxLines = 1,
                                         )
                                     }
                                 }
-                                Text(
-                                    text = "登记回款",
-                                    style = MiuixTheme.textStyles.body2,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                    color = readablePrimary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(actionCapsuleBg)
-                                        .clickable(enabled = !busy, role = androidx.compose.ui.semantics.Role.Button) {
-                                            onReceive(tx.id, type)
+                            },
+                            value = {
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Bottom,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (headlineAmount != null) {
+                                            Text(
+                                                text = headlineLabel,
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                                modifier = Modifier.padding(bottom = 1.dp),
+                                            )
+                                            Text(
+                                                text = headlineAmount,
+                                                style = MiuixTheme.textStyles.body1,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                color = headlineAmountColor,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = headlineLabel,
+                                                style = MiuixTheme.textStyles.body1,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                color = headlineAmountColor,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                            )
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        .testTag("登记回款-$type-${tx.id}"),
-                                )
-                            }
-                        }
+                                    }
+                                    TextButton(
+                                        text = "登记回款",
+                                        enabled = !busy,
+                                        onClick = { onReceive(tx.id, type) },
+                                        cornerRadius = 16.dp,
+                                        minHeight = 32.dp,
+                                        insideMargin = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                        textStyle = MiuixTheme.textStyles.body2,
+                                        colors = ButtonDefaults.textButtonColors(color = actionCapsuleBg, textColor = readablePrimary),
+                                        modifier = Modifier.testTag("登记回款-$type-${tx.id}"),
+                                    )
+                                }
+                            },
+                        )
                     }
                 }
             }

@@ -59,7 +59,6 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
@@ -292,12 +291,12 @@ internal fun BackupSettingsScreen(
             Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
         }
 
-        SmallTitle("手动备份与恢复")
+        SectionTitle("手动备份与恢复")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "立即备份（ZIP）",
-                summary = "通过系统文件选择器导出包含完整账本、标签、预算与回收站的 ZIP 归档（可选密码加密）",
+                summary = "保存完整账本，含标签、预算和回收站。可设密码加密",
                 enabled = !working,
                 modifier = Modifier.testTag("操作-立即备份"),
                 endActions = {
@@ -320,7 +319,7 @@ internal fun BackupSettingsScreen(
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "从备份恢复",
-                summary = "锁定并核对备份清单、账务流水与约束；支持 Schema 1–${dev.count.ledger.data.LedgerDatabase.CURRENT_SCHEMA_VERSION} 升级迁移，覆盖前自动生成恢复前快照",
+                summary = "支持旧版备份。恢复前会校验文件并保存当前账本快照",
                 enabled = !working,
                 modifier = Modifier.testTag("操作-从备份恢复"),
                 endActions = {
@@ -337,12 +336,12 @@ internal fun BackupSettingsScreen(
         }
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SmallTitle("自动备份")
+        SectionTitle("自动备份")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "备份目录",
-                summary = config.treeLabel?.let { "已选目录：$it" } ?: "未选择（需授权读写持久化目录以保存自动备份）",
+                summary = config.treeLabel?.let { "已选目录：$it" } ?: "请选择文件夹并允许读写",
                 enabled = !working,
                 modifier = Modifier.testTag("设置-自动备份目录"),
                 endActions = {
@@ -420,7 +419,7 @@ internal fun BackupSettingsScreen(
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "立即执行一次自动备份",
-                    summary = "按当前自动备份配置立即写入所选目录并轮转保留最近 7 份自动备份",
+                    summary = "保存到所选文件夹，保留最近 7 份",
                     enabled = !working,
                     modifier = Modifier.testTag("操作-立即自动备份"),
                     endActions = {
@@ -459,13 +458,13 @@ internal fun BackupSettingsScreen(
         }
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SmallTitle("本机恢复前快照")
+        SectionTitle("本机恢复前快照")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             if (localSnapshots.isEmpty()) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "暂无恢复前快照",
-                    summary = "每次执行恢复前，系统会在应用私有目录独立保存一份当时账本快照，不受恢复切换影响",
+                    summary = "恢复前会在本机保存一份快照，方便回退",
                 )
             } else {
                 localSnapshots.forEachIndexed { index, snapshot ->
@@ -491,13 +490,13 @@ internal fun BackupSettingsScreen(
         }
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SmallTitle("近期备份记录")
+        SectionTitle("近期备份记录")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             if (recentBackups.isEmpty()) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "暂无备份记录",
-                    summary = "完成手动备份、自动备份或恢复前快照后，会在此记录状态与体积",
+                    summary = "备份完成后可在这里查看结果和文件大小",
                 )
             } else {
                 recentBackups.forEachIndexed { index, record ->
@@ -631,7 +630,7 @@ internal fun BackupSettingsScreen(
     CountGlassDialog(
         show = showAutoEncryptDialog,
         title = if (config.autoEncryptEnabled) "修改自动备份密码" else "开启自动备份加密",
-        summary = "自动备份密码将使用 Android KeyStore AES-256 密钥加密保存在本机，不会写入备份文件内部。",
+        summary = "密码仅在本机加密保存。换机恢复时需要输入密码，请妥善保管。",
         onDismissRequest = {
             if (!working) {
                 showAutoEncryptDialog = false

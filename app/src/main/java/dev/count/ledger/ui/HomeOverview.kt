@@ -348,13 +348,8 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                     presentation.budgetRemainingText != null &&
                     presentation.budgetTrack != null
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
+                    AdaptiveValueRow(align = Alignment.Bottom, labelPolicy = ValueRowLabel.KeepTogether, label = {
                         Column(
-                            modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
@@ -371,6 +366,7 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                                 modifier = Modifier.testTag("首页概览-预算剩余"),
                             )
                         }
+                    }, value = {
                         Column(
                             horizontalAlignment = Alignment.End,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -389,7 +385,7 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                                 modifier = Modifier.testTag("首页概览-预算已用"),
                             )
                         }
-                    }
+                    })
                     BudgetProgressTrack(track = presentation.budgetTrack)
                 }
                 if (presentation.notices.isNotEmpty()) {
@@ -398,12 +394,8 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
             }
             HorizontalDivider()
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
-        ) {
+        AdaptiveValueRow(align = Alignment.Top, labelPolicy = ValueRowLabel.KeepTogether, label = {
             Column(
-                modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
             ) {
@@ -421,8 +413,8 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                     modifier = Modifier.testTag("首页概览-本月支出"),
                 )
             }
+        }, value = {
             Column(
-                modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing / 2),
             ) {
@@ -440,7 +432,7 @@ private fun HomeOverviewCardContent(presentation: HomeOverviewPresentation) {
                     modifier = Modifier.testTag("首页概览-本月结余"),
                 )
             }
-        }
+        })
         if (!presentation.showBudgetSection && presentation.notices.isNotEmpty()) {
             HomeOverviewNotices(presentation.notices)
         }

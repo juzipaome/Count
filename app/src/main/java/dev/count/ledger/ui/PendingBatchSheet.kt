@@ -174,7 +174,7 @@ internal fun PendingBatchSheet(
             onDismissRequest = { confirmEnd = false }) {
             Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                 CountDialogButton(text = "取消", onClick = { confirmEnd = false }, modifier = Modifier.weight(1f))
-                CountDialogButton(text = "确认结束", enabled = !busy, role = GlassDialogButtonRole.Destructive,
+                CountDialogButton(text = "确认结束", enabled = !busy, role = if (incomplete > 0) GlassDialogButtonRole.Destructive else GlassDialogButtonRole.Primary,
                     modifier = Modifier.weight(1f), onClick = {
                         confirmEnd = false
                         onClose(type, selected, onDismiss)

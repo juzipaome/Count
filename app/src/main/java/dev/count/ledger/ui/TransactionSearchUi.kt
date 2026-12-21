@@ -78,6 +78,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 
 private val regularFilterTypes = listOf(
     "EXPENSE" to "支出",
@@ -1044,9 +1049,10 @@ private fun CategoryFilterGroup(
 internal fun SelectableFilterChip(
     label: String,
     selected: Boolean,
-    inheritedSelected: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    inheritedSelected: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val containerColor = when {
         selected -> MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
@@ -1069,7 +1075,16 @@ internal fun SelectableFilterChip(
         border = border,
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .alpha(if (enabled) 1f else 0.5f)
+            .semantics {
+                this.selected = selected || inheritedSelected
+                stateDescription = when {
+                    inheritedSelected -> "已随大类选中"
+                    selected -> "已选中"
+                    else -> "未选中"
+                }
+            }
+            .toggleable(value = selected || inheritedSelected, enabled = enabled, role = Role.Checkbox) { onClick() },
     ) {
         Text(
             text = label,

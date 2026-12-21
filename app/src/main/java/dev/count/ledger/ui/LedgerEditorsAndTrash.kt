@@ -77,6 +77,11 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 
 internal val accountTypes = linkedMapOf(
     "CASH" to "现金",
@@ -747,11 +752,10 @@ internal fun ChoiceField(
     label: String,
     value: String,
     choices: List<Pair<String, String>>,
-    inCard: Boolean = true,
     modifier: Modifier = Modifier,
+    inCard: Boolean = true,
     compact: Boolean = false,
     trigger: (@Composable (() -> Unit) -> Unit)? = null,
-    leadingPreview: (@Composable (String) -> Unit)? = null,
     preference: Boolean = false,
     singleLineValue: Boolean = false,
     highlightEmpty: Boolean = false,
@@ -759,7 +763,7 @@ internal fun ChoiceField(
     emptyActionLabel: String? = null,
     onEmptyAction: (() -> Unit)? = null,
     emptySheetHint: String? = null,
-    accountTypesById: Map<String, String>? = null,
+    accountsById: Map<Long, Account> = emptyMap(),
     selected: (String) -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -787,7 +791,7 @@ internal fun ChoiceField(
         choices.isEmpty() && emptyActionLabel != null -> emptyActionLabel
         else -> emptyLabel
     }
-    val matchedAccountType = matchedChoice?.let { accountTypesById?.get(it.first) }
+    val matchedAccount = matchedChoice?.first?.toLongOrNull()?.let(accountsById::get)
     val showEmptyAlert = highlightEmpty && matchedChoice == null && !(choices.isEmpty() && emptyActionLabel != null)
     val valueColorOverride = if (choices.isEmpty() && emptyActionLabel != null) MiuixTheme.colorScheme.primary else null
     val resolvedValueColor = valueColorOverride
@@ -799,7 +803,7 @@ internal fun ChoiceField(
             holdDown = holdDown,
             valueError = showEmptyAlert,
             valueColorOverride = valueColorOverride,
-            accountType = matchedAccountType,
+            accountType = matchedAccount?.accountType,
             onClick = openPicker,
         )
         else if (singleLineValue) BasicComponent(
@@ -811,7 +815,7 @@ internal fun ChoiceField(
             Text(label, style = MiuixTheme.textStyles.headline1)
             TailPreservingAccountText(
                 text = displayValue,
-                accountType = matchedAccountType,
+                accountType = matchedAccount?.accountType,
                 style = MiuixTheme.textStyles.body2,
                 color = resolvedValueColor,
                 maxLines = 1,
@@ -828,7 +832,7 @@ internal fun ChoiceField(
             insideMargin = CountUiDefaults.RowPadding,
             title = label,
             summary = displayValue,
-            startAction = if (leadingPreview != null) ({ leadingPreview(value) }) else null,
+            startAction = matchedAccount?.let { account -> { BadgeTile(account.iconKey) } },
             holdDownState = holdDown,
             endActions = { FormChoiceChevron() },
             onClick = openPicker,
@@ -845,9 +849,12 @@ internal fun ChoiceField(
             search = search,
             searchChanged = { search = it },
             selected = choose,
+            currentValue = value,
             dismiss = dismiss,
             searchable = choices.size > 10,
-            leadingPreview = leadingPreview,
+            leadingPreview = if (accountsById.isEmpty()) null else ({ key ->
+                key.toLongOrNull()?.let(accountsById::get)?.let { BadgeTile(it.iconKey) }
+            }),
             emptyHint = emptySheetHint,
             emptyActionLabel = emptyActionLabel,
             onEmptyAction = onEmptyAction?.let { action ->
@@ -869,6 +876,7 @@ private fun ChoiceContent(
     selected: (String) -> Unit,
     dismiss: () -> Unit,
     searchable: Boolean,
+    currentValue: String? = null,
     leadingPreview: (@Composable (String) -> Unit)? = null,
     emptyHint: String? = null,
     emptyActionLabel: String? = null,
@@ -910,14 +918,24 @@ private fun ChoiceContent(
                 modifier = Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = 8.dp),
             )
         } else {
-            LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表")) {
+            val initial = filtered.indexOfFirst { it.first == currentValue }.coerceAtLeast(0)
+            val listState = rememberLazyListState(initialFirstVisibleItemIndex = initial)
+            LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表"),
+                state = listState) {
                 items(filtered, key = { it.first }) { item ->
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
                         title = item.second,
+                        titleColor = BasicComponentDefaults.titleColor(
+                            if (item.first == currentValue) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                        ),
+                        endActions = if (item.first == currentValue) ({
+                            Icon(MiuixIcons.Symbol.Ok.toImageVector(), contentDescription = null,
+                                tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }) else null,
                         startAction = if (leadingPreview != null) ({ leadingPreview(item.first) }) else null,
                         onClick = { selected(item.first) },
-                        modifier = Modifier.testTag("选项-${item.first}"),
+                        modifier = Modifier.testTag("选项-${item.first}").semantics { this.selected = item.first == currentValue },
                     )
                 }
             }

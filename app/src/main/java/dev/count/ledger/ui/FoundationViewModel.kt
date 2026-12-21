@@ -346,9 +346,11 @@ class FoundationViewModel(
     private val historyScroll = mutableMapOf<Long?, Pair<Int, Int>>()
     fun historyLimit(accountId: Long?): StateFlow<Int> = historyLimits.getOrPut(accountId) { MutableStateFlow(50) }
     fun history(accountId: Long?): StateFlow<List<LedgerEntrySummary>> = historyFlows.getOrPut(accountId) {
+        // The home card already has the first rows of the unfiltered history during expansion.
+        val initialRows = if (accountId == null) recentTransactions.value else emptyList()
         historyLimit(accountId).flatMapLatest { limit -> repository.ledger.entrySummaries(accountId, limit + 1) }
             .catch { error -> _error.value = error.message ?: "历史账单读取失败"; emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), initialRows)
     }
     fun accountHistory(accountId: Long): StateFlow<AccountHistoryResult> = accountHistoryFlows.getOrPut(accountId) {
         repository.ledger.accountHistory(accountId)

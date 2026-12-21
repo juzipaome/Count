@@ -9,7 +9,7 @@
 [![Version](https://img.shields.io/badge/Version-0.10.8--schema13-245EDB?style=flat-square)](CHANGELOG.md)
 [![Room Schema](https://img.shields.io/badge/Room%20Schema-13-3482FF?style=flat-square)](app/schemas/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
-[![Miuix](https://img.shields.io/badge/Miuix-0.9.5--rc04-0F9D58?style=flat-square)](https://github.com/compose-miuix-ui/miuix)
+[![Miuix](https://img.shields.io/badge/Miuix-0.9.5--rc06-0F9D58?style=flat-square)](https://github.com/compose-miuix-ui/miuix)
 [![Android](https://img.shields.io/badge/Android-11%2B%20(API%2030%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
 [![Privacy](https://img.shields.io/badge/Network-No%20INTERNET%20Permission-00897B?style=flat-square)](#核心功能)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square)](LICENSE)
@@ -47,7 +47,7 @@
 | 维度 | 选型与基线 |
 | --- | --- |
 | **语言与架构** | Kotlin `2.4.21` · ViewModel + StateFlow · Repository + Room 事务 |
-| **UI 与导航** | Jetpack Compose（BOM `2026.09.00`）· Miuix `0.9.5-rc04`（OS4 Glass + Preference + Symbol Icons + `miuix-nav` 类型化路由与展开动效） |
+| **UI 与导航** | Jetpack Compose（BOM `2026.09.00`）· Miuix `0.9.5-rc06`（OS4 Glass + Preference + Symbol Icons + `miuix-nav` 类型化路由与展开动效） |
 | **数据存储** | Room（Schema 1–13 及逐版本显式 SQL 迁移）· 整数分精确金额（`ExactBalance` / `Money`） |
 | **构建配置** | `minSdk 30` · `targetSdk 36` · `compileSdk 37.2` · AGP `9.4.1` · Gradle `9.7.1` · JVM `21` |
 

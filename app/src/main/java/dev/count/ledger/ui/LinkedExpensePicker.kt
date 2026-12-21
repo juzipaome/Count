@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -238,14 +239,14 @@ internal fun LinkedExpensePickerList(
                             {
                                 Icon(
                                     MiuixIcons.Symbol.Ok.toImageVector(),
-                                    contentDescription = "已选择",
+                                    contentDescription = null,
                                     tint = MiuixTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
                         } else null,
                         onClick = { onSelect(null) },
-                        modifier = Modifier.testTag("选项-none"),
+                        modifier = Modifier.testTag("选项-none").semantics { selected = isSelected },
                     )
                     if (filtered.isNotEmpty() || showFallback) {
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -264,14 +265,14 @@ internal fun LinkedExpensePickerList(
                             {
                                 Icon(
                                     MiuixIcons.Symbol.Ok.toImageVector(),
-                                    contentDescription = "已选择",
+                                    contentDescription = null,
                                     tint = MiuixTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
                         } else null,
                         onClick = { onSelect(fallbackId) },
-                        modifier = Modifier.testTag("选项-$fallbackId"),
+                        modifier = Modifier.testTag("选项-$fallbackId").semantics { selected = isSelected },
                     )
                     if (filtered.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -328,36 +329,39 @@ private fun LinkedExpenseOptionRow(
     BasicComponent(
         insideMargin = CountUiDefaults.RowPadding,
         onClick = onClick,
-        modifier = Modifier.testTag("选项-${tx.id}"),
+        modifier = Modifier.testTag("选项-${tx.id}").semantics { this.selected = selected },
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                style = MiuixTheme.textStyles.body1,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = amountText,
-                style = MiuixTheme.textStyles.body1,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.End,
-            )
-            if (selected) {
-                Icon(
-                    MiuixIcons.Symbol.Ok.toImageVector(),
-                    contentDescription = "已选择",
-                    tint = MiuixTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
+        AdaptiveValueRow(
+            label = {
+                Text(
+                    text = title,
+                    style = MiuixTheme.textStyles.body1,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
+            },
+            value = {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+                    Text(
+                        text = amountText,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MiuixTheme.textStyles.body1,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.End,
+                    )
+                    if (selected) {
+                        Icon(
+                            MiuixIcons.Symbol.Ok.toImageVector(),
+                            contentDescription = null,
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            },
+        )
         Spacer(Modifier.height(2.dp))
         Text(
             text = subtitle,

@@ -2,14 +2,14 @@
 
 若本地存在 `docs/INDEX.md`，请先阅读该目录了解当前进度并**按任务按需查阅**对应专题文档（如 `docs/LOCAL_AGENTS.md`、`docs/ANDROID_UI.md`、`docs/ANDROID_MOTION.md` 等），**不要在启动时将全部本地文档加载进上下文**。
 
-> 本文档为 Count 公开仓库的统一开发规范，涵盖架构边界、构建校验、财务与数据库安全、Miuix `0.9.5-rc04` UI 规范及动画协作规范。开始任何改动前请先通读核心铁律与对应模块约束。
+> 本文档为 Count 公开仓库的统一开发规范，涵盖架构边界、构建校验、财务与数据库安全、Miuix `0.9.5-rc06` UI 规范及动画协作规范。开始任何改动前请先通读核心铁律与对应模块约束。
 
 ---
 
 ## 0. 核心铁律
 
 1. **禁止材料降级与视觉混用**
-   - 应用 UI 统一基于 Jetpack Compose + Miuix `0.9.5-rc04`（`miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol`、`miuix-nav`）。
+   - 应用 UI 统一基于 Jetpack Compose + Miuix `0.9.5-rc06`（`miuix-ui`、`miuix-glass`、`miuix-preference`、`miuix-icons-symbol`、`miuix-nav`）。
    - 严禁将 Material3 作为应用主要视觉体系或跨页混用，不得删除 Miuix 运行所需传递依赖；`app/src/main` 必须保持零 `androidx.compose.material(3)?` 视觉导入。
 2. **严守财务精度与数据库安全**
    - 人民币单币种整数分（`Long`）存储，金额列保持 `INTEGER` `typeof` 守卫。
@@ -62,10 +62,10 @@ rg -n '^\s*import\s+androidx\.compose\.material(3)?\.' app/src/main
 
 ---
 
-## 3. UI 与组件规范（Miuix `0.9.5-rc04`）
+## 3. UI 与组件规范（Miuix `0.9.5-rc06`）
 
 1. **官方示例优先复用**
-   - UI、导航、手势与动画优先核对 Miuix `0.9.5-rc04` 源码与官方示例 APP（如 `AppContent.kt`、`MainPage.kt`、`GlassPage.kt`），能直接移植的完整场景接法优先复用并保留来源及版权说明。
+   - UI、导航、手势与动画优先核对 Miuix `0.9.5-rc06` 源码与官方示例 APP（如 `AppContent.kt`、`MainPage.kt`、`GlassPage.kt`），能直接移植的完整场景接法优先复用并保留来源及版权说明。
    - 只有确认固定版本 API 与示例均无覆盖时，才以 Compose Foundation 在现有主题容器下做最小补充，不得绕过成熟 Miuix 组件自绘整套控件。
    - 统一复用 [CountTheme.kt](app/src/main/java/dev/count/ledger/ui/CountTheme.kt)、[CountUiDefaults.kt](app/src/main/java/dev/count/ledger/ui/CountUiDefaults.kt) 与 [CountMotion.kt](app/src/main/java/dev/count/ledger/ui/CountMotion.kt)，禁止逐页重建密度和配色规范。
 2. **页面外壳与弹层分工**
@@ -74,6 +74,7 @@ rg -n '^\s*import\s+androidx\.compose\.material(3)?\.' app/src/main
    - **动作菜单**统一使用 `GlassIconButton` + `glassPopupAnchor` + `GlassIconDropdownMenu`（借助 `TopLayer` 提升至全屏）；**表单选择**（账户类型、左右分栏两级分类选择器、图标网格、年月日 `NumberPicker` 滚轮、`LinkedExpensePicker`）统一使用 `GlassBottomSheet`；**确认提示**使用 `GlassDialog` / `GlassDialogButton`；**方向分段**使用 `GlassTabRow`；**搜索栏**统一复用 `CountSearchBar`（`SearchBar` / `InputField`）。不得为图省事用底部面板替代锚定动作菜单，也不得用普通 `TabRow` 替代双项 `GlassTabRow`。
 3. **布局密度与信息层级**
    - 当前密度基线：页面左右边距 `12dp`（`PagePadding`）、卡片正文水平内边距 `16dp`（`CardInset`）、卡片组间距 `16dp`（`SectionSpacing`）、`BasicComponent` 保持原生 `56dp` 最小行高不强行截断、编辑字段间距 `12dp`、前置图标底座 `36dp`（图形/眼睛 `20dp`）、顶栏多动作间距 `8dp`。
+   - 已含页面边距的分组标题使用 SectionTitle，与正文同为 28dp 起点。账户名称与余额优先同行，空间不足时余额换行靠右。
    - 账户页按类型使用连续分组卡片（组标题与小计同行、小加号新增、纯眼睛仅控制账户余额可见性、小箭头折叠、预设模板收口在账户类型选择内部，内置 73 组预设含 20 组平台账户）。开启金额隐藏时立即移除具体账户/分账户逐笔/预检明文数值与无障碍语义（总金额与确认汇总显示星号），并禁用余额调整保存。
    - 首页保留唯一预算+月度概览卡（支持在设置中控制首页预算显示开关，无激活预算时自动隐藏），其余支出/收入/转账/返还/预算/统计与导入预检金额正常显示；面向用户的关联列表与提示统一展示可读摘要，不向用户暴露内部 `#ID`。
 
@@ -94,7 +95,7 @@ rg -n '^\s*import\s+androidx\.compose\.material(3)?\.' app/src/main
 
 ## 5. 变更交付前自检
 
-- [ ] 核对同场景 Miuix `0.9.5-rc04` 官方示例接法，未混用 Material/Material3（`app/src/main` 零命中）。
+- [ ] 核对同场景 Miuix `0.9.5-rc06` 官方示例接法，未混用 Material/Material3（`app/src/main` 零命中）。
 - [ ] 检查深浅主题对比度、卡片外沿/正文起点对齐、顶栏与系统导航栏安全区、键盘弹起后的保存区与列表滚动。
 - [ ] 检查锚定菜单坐标、外部点击/系统返回/选中关闭与重开；检查表单面板搜索、取消与状态保留；检查金额隐藏对列表/明细/无障碍语义的即时清除。
 - [ ] 确认未破坏 [app/proguard-rules.pro](app/proguard-rules.pro) 中的 Room、序列化路由（`CountRoute`）、Miuix 与系统入口保留规则，离线 Debug/Release 构建、Lint 与 `python tools/create_seed.py --check` 全部通过。

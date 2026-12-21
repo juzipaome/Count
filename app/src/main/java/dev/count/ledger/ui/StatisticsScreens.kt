@@ -454,9 +454,10 @@ internal fun StatisticsHomeContent(
         summary.expenseBillCount == 0L &&
         (summary.pendingCount > 0L || summary.conflictCount > 0L)
     val emptyTrendText = if (period.isYear) "全年暂无记录" else "近 6 个月暂无记录"
-    val expenseTrendHasRecords = trend?.points?.any {
-        it.expenseBillCount > 0L || it.expensePendingCount > 0L || it.expenseConflictCount > 0L
-    } ?: false
+    val expenseTrendHasConfirmed = trend?.points?.any { it.expenseBillCount > 0L } == true
+    val expenseTrendHasUnsettled = trend?.points?.any {
+        it.expensePendingCount > 0L || it.expenseConflictCount > 0L
+    } == true
     val incomeTrendHasRecords = trend?.points?.any { it.incomeBillCount > 0L } ?: false
     val surplusTrendHasRecords = trend?.points?.any {
         it.expenseBillCount > 0L || it.expensePendingCount > 0L || it.expenseConflictCount > 0L || it.incomeBillCount > 0L
@@ -473,8 +474,8 @@ internal fun StatisticsHomeContent(
             ranks = summary?.ranks.orEmpty(),
             trendPoints = trend?.points?.map { it.month to it.expenseMinor }
                 ?: fallbackMonths.map { it to 0L },
-            trendHasRecords = expenseTrendHasRecords,
-            emptyTrendText = emptyTrendText,
+            trendHasRecords = expenseTrendHasConfirmed,
+            emptyTrendText = if (expenseTrendHasUnsettled) "暂无已确定支出" else emptyTrendText,
             pendingCount = summary?.pendingCount ?: 0L,
             pendingNetMinor = summary?.pendingNetMinor ?: 0L,
             unsettledOnly = expenseUnsettledOnly,
@@ -488,7 +489,11 @@ internal fun StatisticsHomeContent(
             cardTag = "统计首页-支出卡片",
             overviewTag = "统计首页-支出入口",
             trendTag = "统计首页-逐月支出入口",
-            emptyPreviewText = if (period.isYear) "本年暂无支出" else "本月暂无支出",
+            emptyPreviewText = when {
+                expenseUnsettledOnly || (summary?.expenseBillCount ?: 0L) > 0L -> null
+                period.isYear -> "本年暂无支出"
+                else -> "本月暂无支出"
+            },
             onOpenMonthlyDetail = onOpenMonthlyExpense,
             onOpenTrendDetail = onOpenExpenseTrend,
             monthlyRoute = CountRoute.StatisticsMonthly("EXPENSE", period.routeKey),
@@ -632,7 +637,7 @@ private fun StatisticsDirectionOverviewCard(
     cardTag: String,
     overviewTag: String,
     trendTag: String,
-    emptyPreviewText: String,
+    emptyPreviewText: String?,
     onOpenMonthlyDetail: () -> Unit,
     onOpenTrendDetail: () -> Unit,
     monthlyRoute: CountRoute,
@@ -702,7 +707,7 @@ private fun StatisticsDirectionOverviewCard(
                                 modifier = Modifier
                                     .size(5.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFE9A139)),
+                                    .background(PendingDotColor),
                             )
                             Text(
                                 text = "${pendingCount} 笔待结算 · ${statisticAmount(pendingNetMinor, state)} 未计入",
@@ -716,7 +721,7 @@ private fun StatisticsDirectionOverviewCard(
                     }
                     val topThree = ranks.take(3)
                     if (topThree.isEmpty()) {
-                        Text(
+                        if (emptyPreviewText != null) Text(
                             text = emptyPreviewText,
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -726,6 +731,11 @@ private fun StatisticsDirectionOverviewCard(
                         val amountStyle = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium)
                         val textMeasurer = rememberTextMeasurer()
                         val density = LocalDensity.current
+                        val nameStyle = MiuixTheme.textStyles.footnote1
+                        val nameWidth = remember(topThree, nameStyle, density) {
+                            val maxPx = topThree.maxOf { textMeasurer.measure(it.name, nameStyle).size.width }
+                            with(density) { (maxPx.toDp() + 2.dp).coerceAtLeast(68.dp) }
+                        }
                         val amountMinWidth = remember(topThree, amountStyle, density) {
                             val maxPx = topThree.maxOfOrNull { rank ->
                                 textMeasurer.measure(statisticAmount(rank.amountMinor, state), amountStyle).size.width
@@ -740,6 +750,7 @@ private fun StatisticsDirectionOverviewCard(
                                     accentColor = accentColor,
                                     state = state,
                                     amountMinWidth = amountMinWidth,
+                                    nameWidth = nameWidth,
                                 )
                             }
                         }
@@ -762,15 +773,27 @@ private fun StatisticsDirectionOverviewCard(
                 .padding(horizontal = CountUiDefaults.CardInset, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val maxTrend = trendPoints.maxOfOrNull { it.second } ?: 0L
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = trendTitle,
-                    style = MiuixTheme.textStyles.body1,
-                    fontWeight = FontWeight.Medium,
+                AdaptiveValueRow(
                     modifier = Modifier.weight(1f),
+                    labelPolicy = ValueRowLabel.KeepTogether,
+                    label = {
+                        Text(trendTitle, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium)
+                    },
+                    value = {
+                        if (trendLoaded && trendError == null && trendHasRecords && maxTrend > 0L) {
+                            Text(
+                                text = "最高 ${Money.formatDisplay(maxTrend)}",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                textAlign = TextAlign.End,
+                            )
+                        }
+                    },
                 )
                 SmallTrailingChevron()
             }
@@ -785,7 +808,7 @@ private fun StatisticsDirectionOverviewCard(
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
-                trendLoaded && trendPoints.all { it.second == 0L } -> Text(
+                trendLoaded && maxTrend == 0L -> Text(
                     text = "各月净额均为 0.00",
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -809,7 +832,8 @@ private fun HomeCategoryPreviewRow(
     totalAmount: Long,
     accentColor: Color,
     state: FoundationState,
-    amountMinWidth: Dp = 0.dp,
+    amountMinWidth: Dp,
+    nameWidth: Dp,
 ) {
     val ratio = if (totalAmount > 0L) {
         (rank.amountMinor.toDouble() / totalAmount.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -817,25 +841,9 @@ private fun HomeCategoryPreviewRow(
         0f
     }
     val amountText = statisticAmount(rank.amountMinor, state)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics(mergeDescendants = true) {
-                contentDescription = "${rank.name} $amountText ${rank.percentText}"
-            },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = rank.name,
-            style = MiuixTheme.textStyles.footnote1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(68.dp),
-        )
+    val bar: @Composable (Modifier) -> Unit = { modifier ->
         Box(
-            modifier = Modifier
-                .weight(1f)
+            modifier = modifier
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp))
                 .background(accentColor.copy(alpha = 0.14f)),
@@ -850,20 +858,53 @@ private fun HomeCategoryPreviewRow(
                 )
             }
         }
-        Text(
-            text = amountText,
-            style = MiuixTheme.textStyles.footnote1,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-            modifier = Modifier.widthIn(min = amountMinWidth),
-        )
-        Text(
-            text = rank.percentText,
-            style = MiuixTheme.textStyles.footnote1,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            textAlign = TextAlign.End,
-            modifier = Modifier.widthIn(min = 42.dp),
-        )
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+            contentDescription = "${rank.name} $amountText ${rank.percentText}"
+        },
+    ) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        if (maxWidth < amountMinWidth + nameWidth + 138.dp * scale) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AdaptiveValueRow(label = {
+                    Text(rank.name, style = MiuixTheme.textStyles.footnote1)
+                }, value = {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        Text(amountText, style = MiuixTheme.textStyles.footnote1, fontWeight = FontWeight.Medium)
+                        Text(rank.percentText, style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                })
+                bar(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = rank.name,
+                    style = MiuixTheme.textStyles.footnote1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(nameWidth),
+                )
+                bar(Modifier.weight(1f))
+                Text(
+                    text = amountText,
+                    style = MiuixTheme.textStyles.footnote1,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.widthIn(min = amountMinWidth),
+                )
+                Text(
+                    text = rank.percentText,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.widthIn(min = 42.dp),
+                )
+            }
+        }
     }
 }
 
@@ -883,9 +924,9 @@ private fun SurplusStatusHeadline(
         }
         else -> Triple("收支持平", "0.00", MiuixTheme.colorScheme.onSurface)
     }
-    Row(
-        verticalAlignment = Alignment.Bottom,
+    FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.Bottom,
     ) {
         Text(
             text = label,
@@ -1226,7 +1267,7 @@ internal fun SixMonthDualCurveChart(
     val maxVal = points.maxOfOrNull { maxOf(it.incomeMinor, it.expenseMinor) }?.coerceAtLeast(0L) ?: 0L
     val ceiling = nicePositiveCeiling(maxVal)
     val yLabels = if (maxVal == 0L) listOf("", "", "0.00")
-    else listOf(Money.format(ceiling), Money.format(ceiling / 2L), "0.00")
+    else listOf(Money.formatDisplay(ceiling), Money.formatDisplay(ceiling / 2L), "0.00")
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -1406,7 +1447,6 @@ internal fun StatisticsMonthlyDetailScreen(
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
-                            if (isExpense && (details?.pendingCount ?: 0L) > 0L) StatusHintPill("待结算 · 未计入")
                             if (isExpense && (details?.conflictCount ?: 0L) > 0L) {
                                 StatusHintPill("含关联异常 ${details?.conflictCount} 笔", isError = true)
                             }
@@ -1452,7 +1492,7 @@ internal fun StatisticsMonthlyDetailScreen(
                                             modifier = Modifier
                                                 .size(5.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0xFFE9A139)),
+                                                .background(PendingDotColor),
                                         )
                                         Text(
                                             text = "${details.pendingCount} 笔待结算 · ${statisticAmount(details.pendingNetMinor, state)} 未计入",
@@ -1506,7 +1546,7 @@ internal fun StatisticsMonthlyDetailScreen(
                 }
                 if (ranks.isNotEmpty()) {
                     item(key = "ranking") {
-                        SmallTitle(text = if (isExpense) "支出分类排行" else "收入分类排行", insideMargin = PaddingValues(horizontal = 0.dp, vertical = 8.dp))
+                        SectionTitle(text = if (isExpense) "支出分类排行" else "收入分类排行")
                         Card(modifier = Modifier.fillMaxWidth().testTag("分类排行卡片"), insideMargin = PaddingValues(0.dp)) {
                             ranks.forEachIndexed { index, rank ->
                                 if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -1545,7 +1585,7 @@ internal fun StatisticsMonthlyDetailScreen(
                 }
                 if (entries.isNotEmpty()) {
                     item(key = "bills-header") {
-                        SmallTitle(text = "账单明细", insideMargin = PaddingValues(horizontal = 0.dp, vertical = 4.dp))
+                        SectionTitle(text = "账单明细")
                     }
                 }
             }
@@ -1821,7 +1861,7 @@ internal fun StatisticsCategoryDetailScreen(
             }
             if (error == null && displaySubcategories.isNotEmpty()) {
                 item(key = "subcategories") {
-                    SmallTitle(text = "小类构成（点击筛选账单）", insideMargin = PaddingValues(horizontal = 0.dp, vertical = 8.dp))
+                    SectionTitle(text = "小类构成（点击筛选账单）")
                     Card(modifier = Modifier.fillMaxWidth().testTag("小类构成卡片"), insideMargin = PaddingValues(0.dp)) {
                         displaySubcategories.forEachIndexed { index, sub ->
                             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -1849,14 +1889,13 @@ internal fun StatisticsCategoryDetailScreen(
             }
             if (error == null && filteredEntries.isNotEmpty()) {
                 item(key = "bills-header") {
-                    SmallTitle(
+                    SectionTitle(
                         text = if (selectedSubcategoryId != null) {
                             val label = if (isExpense) activeTrendName else (effectiveById[selectedSubcategoryId]?.name ?: "小类")
                             "${label}账单"
                         } else {
                             "对应账单"
                         },
-                        insideMargin = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -2403,29 +2442,6 @@ private fun SurplusSummaryTile(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun StatusHintPill(text: String, isError: Boolean = false) {
-    val isDark = LocalCountDarkTheme.current
-    val container = when {
-        isError -> MiuixTheme.colorScheme.error.copy(alpha = 0.14f)
-        isDark -> Color(0xFF4A351D)
-        else -> Color(0xFFFFF2DB)
-    }
-    val content = when {
-        isError -> MiuixTheme.colorScheme.error
-        isDark -> Color(0xFFFFC271)
-        else -> Color(0xFF965709)
-    }
-    Surface(color = container, shape = RoundedCornerShape(6.dp)) {
-        Text(
-            text = text,
-            style = MiuixTheme.textStyles.footnote1,
-            color = content,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
     }
 }
 

@@ -326,7 +326,7 @@ internal fun AutomationSettingsPage(
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "开启自动记账",
-                summary = "关闭后暂停全部自动识别，保留已选平台与已有草稿",
+                summary = "关闭后保留已选平台和草稿",
                 modifier = Modifier.testTag("自动记账总开关状态"),
                 enabled = !busy,
                 onClick = {
@@ -751,7 +751,7 @@ internal fun AutomationDraftsPage(
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
                         title = "暂无待确认草稿",
-                        summary = "识别到已开启平台的支付完成页面或单笔账单/支付凭据页后，草稿会先在此等待确认。",
+                        summary = "识别到交易后，草稿会出现在这里。确认后才会入账。",
                     )
                 }
             }
@@ -1081,25 +1081,26 @@ internal fun AutomationDraftsPage(
                                     },
                                     onClick = if (onLongPressDraft == null) onRowClick else null,
                                     interactionSource = if (onLongPressDraft == null) null else interactionSource,
-                                    endActions = {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
+                                    endActions = if (selectionMode) null else ({ FormChoiceChevron() }),
+                                ) {
+                                    AdaptiveValueRow(
+                                        labelPolicy = ValueRowLabel.Ellipsize,
+                                        label = {
+                                            Text(
+                                                text = titleText,
+                                                style = MiuixTheme.textStyles.headline1,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        value = {
                                             Text(
                                                 text = amountLabel,
                                                 style = MiuixTheme.textStyles.main,
                                                 color = amountColor,
+                                                textAlign = TextAlign.End,
                                             )
-                                            if (!selectionMode) FormChoiceChevron()
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        text = titleText,
-                                        style = MiuixTheme.textStyles.headline1,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        },
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1144,7 +1145,7 @@ internal fun AutomationDraftsPage(
     CountGlassDialog(
         show = target != null,
         title = "忽略自动记账草稿",
-        summary = "忽略后该草稿不会记入正式账本；若后续再次打开该笔交易或账单详情，仍会重新识别。",
+        summary = "忽略后不会入账。再次打开这笔交易的详情时，仍可重新识别。",
         onDismissRequest = { pendingDismiss = null },
     ) {
         Row(horizontalArrangement = Arrangement.SpaceBetween) {

@@ -186,19 +186,19 @@ internal fun CountInfoIcon(
     text: String,
     modifier: Modifier = Modifier,
     contentDescription: String = "${title}说明",
+    topBar: Boolean = false,
 ) {
     var show by remember { mutableStateOf(false) }
-    IconButton(
-        onClick = { show = true },
-        modifier = modifier.size(28.dp),
-    ) {
+    val glyph: @Composable () -> Unit = {
         Icon(
             imageVector = MiuixIcons.Symbol.Info.toImageVector(),
             contentDescription = contentDescription,
-            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-            modifier = Modifier.size(18.dp),
+            tint = if (topBar) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantActions,
+            modifier = Modifier.size(if (topBar) CountUiDefaults.GlassActionGlyphSize else 18.dp),
         )
     }
+    if (topBar) CountGlassIconButton(onClick = { show = true }, modifier = modifier, content = glyph)
+    else IconButton(onClick = { show = true }, modifier = modifier.size(28.dp), content = glyph)
     CountGlassDialog(
         show = show,
         title = title,

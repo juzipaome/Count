@@ -530,7 +530,7 @@ internal fun LicensesScreen(
                     ) {
                         ArrowPreference(
                             insideMargin = CountUiDefaults.RowPadding,
-                            title = "Miuix 0.9.5-rc04",
+                            title = "Miuix ${BuildConfig.MIUIX_VERSION}",
                             summary = "HyperOS 风格 Compose UI 与 Glass 组件库 · Apache-2.0",
                             onClick = { openExternalUrl("https://github.com/compose-miuix-ui/miuix") },
                         )

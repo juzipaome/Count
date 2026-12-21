@@ -231,7 +231,7 @@ internal fun MemoryRulesRoute(
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "启用分类与账户记忆",
-                    summary = "自动学习已确认的商户分类与小类常用账户；关闭后仅暂停学习与预填，不删除已有规则",
+                    summary = "记住常用分类和账户。关闭后停止学习和预填，保留已有规则",
                     modifier = Modifier.testTag("分类与账户记忆开关状态"),
                     enabled = !busy,
                     onClick = { model.setAutomationMemoryEnabled(!state.automationMemoryEnabled) },
@@ -254,8 +254,8 @@ internal fun MemoryRulesRoute(
                         HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         BasicComponent(
                             insideMargin = CountUiDefaults.RowPadding,
-                            title = "内置关键词兜底",
-                            summary = "未命中个人规则时，按常见商户与商品词自动匹配现有分类",
+                            title = "智能分类匹配",
+                            summary = "没有个人规则匹配时，根据商户和商品关键词推荐分类",
                             modifier = Modifier.testTag("内置关键词兜底开关状态"),
                             enabled = !busy,
                             onClick = { model.setBuiltinCategoryLexiconEnabled(!state.builtinCategoryLexiconEnabled) },
@@ -267,7 +267,7 @@ internal fun MemoryRulesRoute(
                                     modifier = Modifier
                                         .testTag("开关-内置关键词兜底")
                                         .semantics {
-                                            contentDescription = "内置关键词兜底"
+                                            contentDescription = "智能分类匹配"
                                             stateDescription = if (state.builtinCategoryLexiconEnabled) "已开启" else "已关闭"
                                         },
                                 )
@@ -348,7 +348,7 @@ internal fun MemoryRulesRoute(
                                             insideMargin = CountUiDefaults.RowPadding,
                                             title = if (query.isEmpty()) "暂无商户或关键词规则" else "未找到匹配的记忆规则",
                                             summary = if (query.isEmpty()) {
-                                                "自动记账确认入账后会自动学习商户分类，也可点击右上角「+」手动添加包含关键词的规则。"
+                                                "确认入账后自动学习，也可点右上角「＋」添加规则。"
                                             } else {
                                                 "可更换关键词或清空搜索条件查看全部规则。"
                                             },
@@ -715,6 +715,7 @@ internal fun MemoryRulesRoute(
                 label = "常用账户",
                 value = prefAccountId,
                 choices = accountChoices,
+                accountsById = accountsById,
             ) { selectedAccId ->
                 prefAccountId = selectedAccId
                 prefSheetError = null

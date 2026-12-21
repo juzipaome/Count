@@ -401,8 +401,9 @@ internal fun ExpenseEditor(
         ?.let { Money.format(AaSplit(it, activeCount).expectedMinor) }.orEmpty()
     val reimbursementExpected = if (activeRate == null) manualReimbursement else total
         ?.let { Money.format(reimbursementMinor(it, activeRate)) }.orEmpty()
-    val account = state.accounts.firstOrNull { it.id.toString() == accountId }
-    val toAccount = state.accounts.firstOrNull { it.id.toString() == toAccountId }
+    val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val account = accountId.toLongOrNull()?.let(accountsById::get)
+    val toAccount = toAccountId.toLongOrNull()?.let(accountsById::get)
     val isTransfer = type == "TRANSFER"
     val isAdjustment = type == "ADJUSTMENT"
     val isReceipt = type == "RECEIPT"
@@ -1034,11 +1035,11 @@ internal fun ExpenseEditor(
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = "是同一笔 · 静默归并",
+                        title = "确认是同一笔",
                         summary = if (amountWarning != null) {
-                            "确认金额后若是另一笔独立交易，请点击「入账」（收起键盘时为「确认入账」）"
+                            "合并后不会重复入账。若是另一笔，请核对金额后入账"
                         } else {
-                            "若是另一笔独立交易，直接点击「入账」（收起键盘时为「确认入账」）"
+                            "合并后不会重复入账。若是另一笔，请直接入账"
                         },
                         modifier = Modifier.testTag("确认是同一笔"),
                         enabled = !busy,
@@ -1115,7 +1116,13 @@ internal fun ExpenseEditor(
                         )
                     }
                 } else {
-                    ChoiceField("账户", accountId, state.accounts.filter { !it.archived || it.id.toString() == accountId }.map { it.id.toString() to it.name }) {
+                    ChoiceField(
+                        label = "账户",
+                        value = accountId,
+                        choices = state.accounts.filter { !it.archived || it.id.toString() == accountId }
+                            .map { it.id.toString() to it.name },
+                        accountsById = accountsById,
+                    ) {
                         accountId = it
                         accountUserTouched = true
                         accountIsMemorySuggested = false
@@ -1218,7 +1225,6 @@ internal fun ExpenseEditor(
                 }
                 val accounts = state.accounts.filter { !it.archived || it.id.toString() == accountId }
                     .map { it.id.toString() to it.name }
-                val accountTypesById = state.accounts.associate { it.id.toString() to it.accountType }
                 val hasArchivedOnly = accounts.isEmpty() && state.accounts.any { it.archived }
                 val transferInAccounts = state.accounts.filter {
                     (!it.archived || it.id.toString() == toAccountId) && account != null && it.id != account.id
@@ -1239,7 +1245,7 @@ internal fun ExpenseEditor(
                                 emptyActionLabel = if (quickAddAccount != null) "＋ 添加账户" else null,
                                 onEmptyAction = quickAddAccount?.let { host -> { host.requestAdd("primary") } },
                                 emptySheetHint = if (hasArchivedOnly) "当前账户均已停用，可前往账户页重新启用，或直接新增账户。" else null,
-                                accountTypesById = accountTypesById,
+                                accountsById = accountsById,
                                 selected = selectAccount,
                             )
                         },
@@ -1262,7 +1268,7 @@ internal fun ExpenseEditor(
                                         transferInAccounts.isEmpty() -> "转账需要两个不同账户，请先添加另一个账户。"
                                         else -> null
                                     },
-                                    accountTypesById = accountTypesById,
+                                    accountsById = accountsById,
                                 ) {
                                     toAccountId = it
                                     toOpeningDate = LocalDate.now().minusDays(1).toString()
@@ -1368,7 +1374,7 @@ internal fun ExpenseEditor(
                         FormText(discount, { discount = it }, "优惠金额（可选）", KeyboardType.Decimal)
                     }
                     if (supportsBillLocation && !original?.merchant.isNullOrBlank()) {
-                        SmallTitle("商户与地点")
+                        SectionTitle("商户与地点")
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             Box(Modifier.padding(horizontal = CountUiDefaults.CardInset, vertical = CountUiDefaults.ListSpacing)) {
                                 FormText(merchant, { merchant = it }, "商户（可选）")
@@ -1380,7 +1386,7 @@ internal fun ExpenseEditor(
                         BillLocationField(visiblePlace, busy, model) { userPlace = it }
                     }
                     if (type == "EXPENSE" && !isAutomationDraft && editing?.items?.isNotEmpty() == true) {
-                        SmallTitle("商品")
+                        SectionTitle("商品")
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             productNames.forEachIndexed { index, name ->
                                 if (index > 0) {
@@ -1450,7 +1456,7 @@ internal fun ExpenseEditor(
                             )
                         }
                     }
-                    SmallTitle("标签")
+                    SectionTitle("标签")
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         LightweightTagSelector(
                             selectedTags = selectedTags,
@@ -1462,7 +1468,7 @@ internal fun ExpenseEditor(
                         )
                     }
                     if (type == "EXPENSE" || type == "INCOME") {
-                        SmallTitle(if (type == "EXPENSE") "统计与预算" else "统计")
+                        SectionTitle(if (type == "EXPENSE") "统计与预算" else "统计")
                         Card(modifier = Modifier.fillMaxWidth().testTag("账单统计开关"), insideMargin = PaddingValues(0.dp)) {
                             LedgerSwitchRow(
                                 label = "不计入收支",

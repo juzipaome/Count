@@ -10,11 +10,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,6 +40,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
 
 @Composable
 internal fun IconPickerField(
@@ -110,19 +109,14 @@ internal fun IconPickerField(
                 label = "搜索全部图标（中/英文）",
             )
             if (search.isBlank()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = CountUiDefaults.CardInset),
-                ) {
-                    items(BadgeIcons.groups, key = { it }) { grp ->
-                        SelectableFilterChip(
-                            label = grp,
-                            selected = grp == activeGroup,
-                            onClick = { activeGroup = grp },
-                            modifier = Modifier.testTag("图标分组-$grp"),
-                        )
-                    }
-                }
+                val groups = BadgeIcons.groups
+                GlassScrollableTabRow(
+                    tabs = groups,
+                    selectedIndex = groups.indexOf(activeGroup).coerceAtLeast(0),
+                    onSelect = { activeGroup = groups[it] },
+                    backdrop = null,
+                    modifier = Modifier.fillMaxWidth().testTag("图标分组"),
+                )
             }
             if (displayed.isEmpty()) {
                 Box(

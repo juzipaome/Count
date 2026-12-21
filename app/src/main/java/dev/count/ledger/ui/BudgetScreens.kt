@@ -37,7 +37,7 @@ import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.symbol.toImageVector
 
-private val BudgetPendingDotColor = Color(0xFFE9A139)
+
 
 private fun formatBudgetPeriodLabel(
     scopeText: String,
@@ -168,7 +168,7 @@ internal fun BudgetManagement(
         listOf(false, true).forEach { archived ->
             val group = plans.filter { it.archived == archived }
             if (group.isNotEmpty()) {
-                Text(if (archived) "已归档" else "进行中", style = MiuixTheme.textStyles.title4)
+                SectionTitle(if (archived) "已归档" else "进行中")
                 Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     group.forEachIndexed { index, plan ->
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -312,7 +312,7 @@ internal fun BudgetManagement(
                                                                 Modifier
                                                                     .size(6.dp)
                                                                     .clip(CircleShape)
-                                                                    .background(BudgetPendingDotColor),
+                                                                    .background(PendingDotColor),
                                                             )
                                                             Text(
                                                                 text = "待结算 ${planProgress.pendingCount} 笔 · ${formatAmount(planProgress.pending)}",

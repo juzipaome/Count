@@ -131,10 +131,13 @@ internal fun ReceiptPartsEditor(
     }
     fun title(option: ReceiptExpenseOption) = expensePrimaryTitle(option.transaction.merchant, option.categoryName)
     val showRows = managing || parts.size > 1
-    fun pick() {
+    // A local function reference can compare equal after the linked expense changes.
+    // Read the latest confirmed selection on open, leaving edits local until confirmation.
+    val confirmedIds by rememberUpdatedState(parts.map { it.expenseId }.ifEmpty { listOfNotNull(targetId) })
+    val pick: () -> Unit = {
         focus.clearFocus()
         keyboard?.hide()
-        selection = parts.map { it.expenseId }.ifEmpty { listOfNotNull(targetId) }
+        selection = confirmedIds
         query = ""
         picking = true
     }
@@ -158,7 +161,7 @@ internal fun ReceiptPartsEditor(
                 if (showRows) Text("已选 ${parts.size} 笔", color = MiuixTheme.colorScheme.primary)
                 FormChoiceChevron()
             },
-            onClick = ::pick,
+            onClick = pick,
         )
     }
     fun chooseAaEnd(ids: Set<Long>, end: Boolean) {
@@ -241,7 +244,7 @@ internal fun ReceiptPartsEditor(
         enabled = !busy && (selectable.isNotEmpty() || parts.isNotEmpty()),
         insideMargin = CountUiDefaults.RowPadding,
         endActions = { FormChoiceChevron() },
-        onClick = ::pick,
+        onClick = pick,
     )
     if (onCommit != null) Box(Modifier.padding(CountUiDefaults.CardPadding)) {
         TextButton(text = "保存全部分配", modifier = Modifier.fillMaxWidth(), enabled = !busy && invalid == null &&

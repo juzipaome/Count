@@ -233,7 +233,8 @@ internal fun ReceiptFormSection(
     var confirm by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingSummary by remember { mutableStateOf("") }
-    val account = state.accounts.firstOrNull { it.id.toString() == accountId }
+    val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val account = accountId.toLongOrNull()?.let(accountsById::get)
     val accountChoices = state.accounts.filter {
         !it.archived || it.id.toString() == accountId
     }
@@ -616,7 +617,7 @@ internal fun ReceiptFormSection(
                     emptySheetHint = if (accountChoices.isEmpty() && state.accounts.any { it.archived }) {
                         "当前账户均已停用，可前往账户页重新启用，或直接新增账户。"
                     } else null,
-                    accountTypesById = state.accounts.associate { it.id.toString() to it.accountType },
+                    accountsById = accountsById,
                 ) { selectedId ->
                     accountId = selectedId
                     openingDate = LocalDate.now().minusDays(1).toString()

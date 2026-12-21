@@ -89,7 +89,6 @@ import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -386,21 +385,21 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
         interactionSource = if (onLongClick == null) null else interactionSource,
         modifier = rowModifier,
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-            verticalAlignment = Alignment.CenterVertically) {
+        AdaptiveValueRow(labelPolicy = ValueRowLabel.Ellipsize, label = {
             if (transferNote == null) {
-                Text(title, Modifier.weight(1f), style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium,
+                Text(title, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
-                Row(Modifier.weight(1f)) {
+                Row {
                     Text(title, Modifier.alignByBaseline(), style = MiuixTheme.textStyles.body1,
                         fontWeight = FontWeight.Medium, maxLines = 1)
                     Text(" · $transferNote", Modifier.alignByBaseline(), style = style,
                         color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }, value = {
             if (original != null) {
-                FlowRow(Modifier.widthIn(max = 192.dp),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing, Alignment.End)) {
                     Text(original, Modifier.alignByBaseline(), style = style.copy(textDecoration = TextDecoration.LineThrough),
                         color = muted, textAlign = TextAlign.End)
@@ -411,7 +410,7 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
                 Text(amount, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold,
                     color = amountColor, textAlign = TextAlign.End)
             }
-        }
+        })
         Spacer(Modifier.height(2.dp))
         val singleAccountType = entry.singleAccountId?.let { aid -> state.accounts.firstOrNull { it.id == aid }?.accountType }
         val hideRepeatedAccount = accountId != null && transaction.type != "TRANSFER"
@@ -439,6 +438,7 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 internal fun DailyGroupHeader(
     date: LocalDate,
     summary: DailyLedgerSummary?,
@@ -447,64 +447,60 @@ internal fun DailyGroupHeader(
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
     val incomeColor = rememberIncomeColor()
     val expenseColor = rememberExpenseColor()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .testTag("日分组头-$date"),
-        horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = formatDailyGroupTitle(date, today),
-            modifier = Modifier.weight(1f),
-            style = MiuixTheme.textStyles.body2,
-            fontWeight = FontWeight.SemiBold,
-            color = muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (summary != null && (summary.hasIncome || summary.hasExpense || summary.hasPendingExpense || summary.hasConflictExpense)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (summary.hasIncome) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("收", style = MiuixTheme.textStyles.footnote1, color = muted)
-                        Text(
-                            text = summary.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
-                            style = MiuixTheme.textStyles.footnote1,
-                            fontWeight = FontWeight.Medium,
-                            color = incomeColor,
-                        )
+    AdaptiveValueRow(
+        modifier = Modifier.padding(vertical = 8.dp).testTag("日分组头-$date"),
+        labelPolicy = ValueRowLabel.Ellipsize,
+        label = {
+            Text(
+                text = formatDailyGroupTitle(date, today),
+                style = MiuixTheme.textStyles.body2,
+                fontWeight = FontWeight.SemiBold,
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }, value = {
+            if (summary != null && (summary.hasIncome || summary.hasExpense || summary.hasPendingExpense || summary.hasConflictExpense)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    if (summary.hasIncome) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("收", style = MiuixTheme.textStyles.footnote1, color = muted)
+                            Text(
+                                text = summary.incomeMinor?.let(Money::formatDisplay) ?: "溢出",
+                                style = MiuixTheme.textStyles.footnote1,
+                                fontWeight = FontWeight.Medium,
+                                color = incomeColor,
+                            )
+                        }
                     }
-                }
-                if (summary.hasExpense) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("支", style = MiuixTheme.textStyles.footnote1, color = muted)
-                        Text(
-                            text = summary.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
-                            style = MiuixTheme.textStyles.footnote1,
-                            fontWeight = FontWeight.Medium,
-                            color = expenseColor,
-                        )
+                    if (summary.hasExpense) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("支", style = MiuixTheme.textStyles.footnote1, color = muted)
+                            Text(
+                                text = summary.expenseMinor?.let(Money::formatDisplay) ?: "溢出",
+                                style = MiuixTheme.textStyles.footnote1,
+                                fontWeight = FontWeight.Medium,
+                                color = expenseColor,
+                            )
+                        }
+                    } else if (summary.hasConflictExpense) {
+                        Text("含异常", style = MiuixTheme.textStyles.footnote1, color = muted)
                     }
-                } else if (summary.hasConflictExpense) {
-                    Text("含异常", style = MiuixTheme.textStyles.footnote1, color = muted)
-                }
-                if (summary.hasPendingExpense) {
-                    Text("另 ${summary.pendingCount} 笔待结算", style = MiuixTheme.textStyles.footnote1, color = muted)
+                    if (summary.hasPendingExpense) {
+                        Text("另 ${summary.pendingCount} 笔待结算", style = MiuixTheme.textStyles.footnote1, color = muted)
+                    }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 internal fun LazyListScope.groupedTransactionItems(
@@ -876,7 +872,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 }
             }
             item(key = "bill") {
-                SmallTitle(text = "基本信息")
+                SectionTitle(text = "基本信息")
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     fun accountName(id: Long?) = state.accounts.firstOrNull { it.id == id }?.name ?: "账户不存在"
                     val timeLabel = localTime(transaction).format(if (transaction.timePrecision == "DAY") groupDate else detailTime)
@@ -931,7 +927,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 }
             }
             if (detail.items.isNotEmpty()) item(key = "products") {
-                SmallTitle(text = "商品")
+                SectionTitle(text = "商品")
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     detail.items.forEachIndexed { index, item ->
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -956,7 +952,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 "不计入预算".takeIf { transaction.excludeFromBudget },
             )
             if (sourceDisplay != null || exclusionMarks.isNotEmpty()) item(key = "other-meta") {
-                SmallTitle(text = "其他")
+                SectionTitle(text = "其他")
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     var hasOtherRow = false
                     if (sourceDisplay != null) {
@@ -993,7 +989,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 )
             }
             if (transaction.type == "EXPENSE") item(key = "refund-and-settlement") {
-                SmallTitle(text = "退款与结算")
+                SectionTitle(text = "退款与结算")
                 Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing)) {
                     if (detail.settlementCases.isNotEmpty()) {
                         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -1080,7 +1076,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
                 val allocatedTotal = detail.links.filter { !it.expenseDeleted && it.linkState == "ACTIVE" }
                     .sumOf { it.amountMinor }
                 val unallocatedTotal = detail.unallocatedMinor ?: 0L
-                SmallTitle(text = "分配到消费")
+                SectionTitle(text = "分配到消费")
                 Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     BillDetailRow(
                         label = "分配摘要",
@@ -1202,7 +1198,7 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
                 val name = if (isAa) "AA" else "报销"
                 val open = value.status == "OPEN"
                 val title = if (open) "待$name" else "$name · 已结束"
-                SmallTitle(text = title)
+                SectionTitle(text = title)
                 paidShares(detail.transaction.settlementMinor, value.aaParticipants,
                     case.allocatedMinor, value.expectedReceiptMinor)?.let { BillDetailRow("AA 进度", it) }
                 if (case.allocatedMinor > 0) {
@@ -1289,15 +1285,20 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
         }
     }
     val confirming = detail.settlementCases.firstOrNull { it.value.kind == confirmKind }
+    val incomplete = confirming?.value?.status == "OPEN" && (confirming.remainingMinor?.let { it > 0L } ?: true)
     CountGlassDialog(show = confirming != null, title = if (confirming?.value?.status == "OPEN") "结束结算事项" else "重新打开事项",
-        summary = if (confirming?.value?.status == "OPEN") "结束后按已实际到账金额确定个人承担；不会新增账户流水。"
+        summary = if (confirming?.value?.status == "OPEN") {
+            val warning = if (incomplete) "尚未收齐或未填预计金额。" else ""
+            "${warning}结束后按实际回款计算个人支出，不新增到账。"
+        }
             else "重新打开后该消费恢复待结算状态；已有真实到账和分配保持不变。",
         onDismissRequest = { confirmKind = null }) {
         Row(horizontalArrangement = Arrangement.SpaceBetween) {
             CountDialogButton(text = "取消", onClick = { confirmKind = null }, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(20.dp))
             CountDialogButton(text = if (confirming?.value?.status == "OPEN") "确认结束" else "确认重新打开",
-                enabled = !busy, role = GlassDialogButtonRole.Primary, modifier = Modifier.weight(1f), onClick = {
+                enabled = !busy, role = if (incomplete) GlassDialogButtonRole.Destructive else GlassDialogButtonRole.Primary,
+                modifier = Modifier.weight(1f), onClick = {
                     confirming?.let { onClosed(it.value.kind, it.value.version, it.value.status == "OPEN") }
                     confirmKind = null
                 })

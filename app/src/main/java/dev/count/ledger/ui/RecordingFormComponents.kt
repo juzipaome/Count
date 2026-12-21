@@ -129,6 +129,7 @@ internal fun RecordingForm(
     val amountText = amount?.text?.toString()
     val calculation = remember(amountText) { amountText?.let(::previewCalculation) }
     val actionLabel = if (calculation == null) saveLabel else "="
+    // Keep save available so the form can explain missing fields.
     val actionEnabled = enabled && (calculation == null || calculation.result != null)
     val focusManager = LocalFocusManager.current
     val onAction: () -> Unit = {
@@ -329,7 +330,8 @@ internal fun LightweightTagSelector(
                 SelectableFilterChip(
                     label = tagName,
                     selected = selected,
-                    onClick = { if (enabled) onToggle(tagName) },
+                    enabled = enabled,
+                    onClick = { onToggle(tagName) },
                     modifier = Modifier.testTag("表单标签-$tagName"),
                 )
             }
@@ -365,11 +367,11 @@ internal fun MoreRecordingInfo(
         ) {
             if (useSheet && summary != null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("更多")
+                    Text("更多信息")
                     Text(summary, style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
-                Text("更多")
+                Text(if (expanded && !useSheet) "收起" else "更多信息")
                 if (!useSheet) {
                     val angle by animateFloatAsState(if (expanded) -90f else 90f, CountMotion.StateChange, label = "更多信息箭头")
                     FormChoiceChevron(Modifier.rotate(angle))

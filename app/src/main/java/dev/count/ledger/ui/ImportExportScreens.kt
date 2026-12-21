@@ -6,7 +6,6 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -103,7 +101,6 @@ import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NumberPicker
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -115,6 +112,7 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
 
 private val xlsxFileDateFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
 private val previewTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
@@ -525,7 +523,10 @@ private fun ImportExportHubContent(
             Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
         }
 
-        SmallTitle("XLSX 多工作表导出")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionTitle("导出 Excel 表格")
+            CountInfoIcon("表格内容", "包含账单明细、返还关联明细和账户汇总，金额保留两位小数。重新导入账单明细时可保留标签和计入标记。")
+        }
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             ChoiceField(
                 label = "导出范围",
@@ -566,7 +567,7 @@ private fun ImportExportHubContent(
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "包含回收站已删除账单",
-                summary = "默认不导出已删除账单；开启后额外导出并标注状态，不影响账户余额",
+                summary = "已删除账单会单独标记，不影响余额",
                 enabled = !working,
                 endActions = {
                     Switch(
@@ -588,24 +589,24 @@ private fun ImportExportHubContent(
                     onClick = onRequestExport,
                     modifier = Modifier.fillMaxWidth().testTag("操作-导出XLSX"),
                 ) {
-                    Text("导出 XLSX 表格（3 个工作表）")
+                    Text("导出 XLSX 表格")
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "包含「账单明细」「返还关联明细」「账户汇总」，所有金额精确保留两位小数，支持在 Excel/WPS 中直接统计；回导「账单明细」保留账单明细、标签与计入标记，待报销/待AA、返还关联与归类收入等完整账务状态请使用「备份与恢复」。",
+            "要保留报销、AA、返还关联和收入归类等完整账务状态，请使用「备份与恢复」。",
             style = MiuixTheme.textStyles.footnote1,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SmallTitle("统一表格导入")
+        SectionTitle("导入账单")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "下载标准模板（.xlsx）",
-                summary = "生成空白标准「账单明细」表头与「填写说明」工作表",
+                summary = "包含空白账单和填写说明",
                 enabled = !working,
                 modifier = Modifier.testTag("操作-下载标准模板"),
                 endActions = {
@@ -790,7 +791,7 @@ private fun ImportPrecheckContent(
 
             if (hasRefundRows || plan.format.platform != null) {
                 item(key = "options") {
-                    SmallTitle("导入策略")
+                    SectionTitle("导入策略")
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         var hasPrevRow = false
                         if (hasRefundRows) {
@@ -836,7 +837,7 @@ private fun ImportPrecheckContent(
 
             if (plan.missingAccounts.isNotEmpty()) {
                 item(key = "missing-accounts") {
-                    SmallTitle("缺失账户映射（${plan.missingAccounts.size}）")
+                    SectionTitle("缺失账户映射（${plan.missingAccounts.size}）")
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         val hasUnresolved = plan.missingAccounts.values.any { it.resolution == AccountResolution.Unresolved }
                         if (hasUnresolved) {
@@ -871,7 +872,7 @@ private fun ImportPrecheckContent(
 
             if (plan.missingCategories.isNotEmpty()) {
                 item(key = "missing-categories") {
-                    SmallTitle("缺失分类映射（${plan.missingCategories.size}）")
+                    SectionTitle("缺失分类映射（${plan.missingCategories.size}）")
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         val hasUncat = plan.missingCategories.values.any { it.resolution == CategoryResolution.Uncategorized }
                         if (hasUncat) {
@@ -906,15 +907,13 @@ private fun ImportPrecheckContent(
             }
 
             item(key = "filters") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PrecheckFilter.entries, key = { it.name }) { filter ->
-                        SelectableFilterChip(
-                            label = filter.label,
-                            selected = activeFilter == filter,
-                            onClick = { activeFilter = filter },
-                        )
-                    }
-                }
+                GlassScrollableTabRow(
+                    tabs = PrecheckFilter.entries.map { it.label },
+                    selectedIndex = activeFilter.ordinal,
+                    onSelect = { activeFilter = PrecheckFilter.entries[it] },
+                    backdrop = null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             if (filteredRows.isEmpty()) {
@@ -1365,13 +1364,16 @@ private fun AccountMappingSheet(
                     .padding(horizontal = CountUiDefaults.CardInset, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectableFilterChip("映射到已有账户", mode == "MAP", onClick = { mode = "MAP" })
-                    SelectableFilterChip("导入时新建资产账户", mode == "CREATE", onClick = { mode = "CREATE" })
-                }
+                GlassScrollableTabRow(
+                    tabs = listOf("使用已有账户", "新建资产账户"),
+                    selectedIndex = if (mode == "MAP") 0 else 1,
+                    onSelect = { mode = if (it == 0) "MAP" else "CREATE" },
+                    backdrop = null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (mode == "MAP") {
                     if (activeAccounts.isEmpty()) {
-                        Text("暂无可用已有资产账户，请切换为「导入时新建资产账户」。", style = MiuixTheme.textStyles.body2)
+                        Text("没有可用账户，请选择「新建资产账户」。", style = MiuixTheme.textStyles.body2)
                     } else {
                         Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                             activeAccounts.forEachIndexed { idx, acc ->
