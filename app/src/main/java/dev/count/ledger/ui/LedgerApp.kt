@@ -488,7 +488,8 @@ private fun LedgerContent(
                         currentRoute is CountRoute.TransactionEdit
                     if (!recording || state.loading) {
                         val bottom = if (!state.loading && currentRoute is CountRoute.Home) 80.dp else 0.dp
-                        SnackbarHost(state = snackbar, modifier = Modifier.imePadding().padding(bottom = bottom))
+                        // Outer Scaffold safeDrawing insets already include IME.
+                        SnackbarHost(state = snackbar, modifier = Modifier.padding(bottom = bottom))
                     }
                 },
             ) {
@@ -2040,7 +2041,16 @@ private fun LedgerContent(
                 entry<CountRoute.History>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     val requestFocus = route.focusSearch
                     var searchBarVisible by rememberSaveable(route) { mutableStateOf(requestFocus) }
-                    var searchExpanded by rememberSaveable(route) { mutableStateOf(requestFocus) }
+                    var pendingSearchFocus by rememberSaveable(route) { mutableStateOf(requestFocus) }
+                    val isTopRoute = backStack.lastOrNull() == route
+                    // Keep searchExpanded transient so depth-culled History does not re-request focus behind Detail.
+                    var searchExpanded by remember(route) { mutableStateOf(isTopRoute && pendingSearchFocus) }
+                    LaunchedEffect(route, isTopRoute, pendingSearchFocus) {
+                        if (isTopRoute && pendingSearchFocus) {
+                            pendingSearchFocus = false
+                            searchExpanded = true
+                        }
+                    }
                     var showFilterSheet by rememberSaveable(route) { mutableStateOf(false) }
                     var filterScrollTrigger by rememberSaveable(route) { mutableIntStateOf(0) }
                     val history by remember { model.history(null) }.collectAsStateWithLifecycle()
