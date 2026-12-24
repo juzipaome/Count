@@ -21,7 +21,9 @@
    - 退款与商品返利按实际抵扣；报销/AA 开放期间不计入首页/日历/统计的已确定支出与正式预算，界面单列展示「待结算」（底层算法与字段仍称临时净额 `temporaryNetMinor`；报销全额覆盖时自动结束，删改回退至 `OPEN`；AA 始终手动结束），全部结束且无异常后确定正式支出与预算并归原消费期间（未确定不等于 `0`）。
    - 账户余额按 `live` 流水与 `occurred_at >= opening_at` 逐笔累计；期初前补录采用方案 A（确认前移期初及新余额后与业务同事务保存），历史纠错超额采用方案 B（允许原地修改、真实到账不截断并统一标记异常）。
    - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
-   - 严禁申请 `INTERNET` 与 `NotificationListenerService`；自动记账保持七平台受限无障碍白名单采集与本地解析；Release 下「本地识别诊断（临时）」开关必须保持默认关闭、仅在内存保留最近 15 条已脱敏记录、关闭或重启即清空，不写磁盘、不进备份、不联网。
+   - P10.5 已替代旧版全面禁止联网的约定。单 APK 可声明 `INTERNET` 和 `ACCESS_NETWORK_STATE`，仅用于可选 AI。AI 默认关闭，用户主动启用后才可向自配的 HTTPS 服务发送任务所需字段，禁止跟随重定向。测试连接仅发送合成文本，密钥不得写入日志或备份。
+   - 禁止通知监听。自动记账保持七平台受限无障碍白名单采集与本地解析。Release 下「本地识别诊断（临时）」默认关闭，仅在内存保留最近 15 条已脱敏记录，关闭或重启即清空，不写磁盘、不进备份。禁止向模型发送诊断记录、原始页面数据或截图。
+   - P9.5 周期记账（已确认，待实现）只在本地执行。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
 
 ---
 
@@ -34,8 +36,9 @@
   - `data/`：Room 实体/DAO/数据库、业务仓库（`FoundationRepository.kt`、`LedgerRepository.kt`、`BudgetRepository.kt`、`StatisticsRepository.kt`、`MemoryRuleRepository.kt`、`RecognitionRepository.kt`、`RecognitionIdentityHelpers.kt`）、搜索/标签与农历（`TransactionSearch.kt`、`ChannelTagResolver.kt`、`BuiltInCategoryLexicon.kt`、`ChineseLunarCalendar.kt`、`DailyLedgerSummary.kt`）。
   - `automation/`：七平台受限无障碍采集与解析、账号匹配、小米超级岛 / Android 16 实时通知、悬浮窗与内存态临时诊断（`AutomationDebugLog.kt`）。
   - `backup/`：ZIP/AES-256-GCM 备份加解密、KeyStore 托管、SAF 轮转、Schema 校验与原子切换恢复（`BackupManager.kt`、`SafBackupStorage.kt`、`BackupSchemaVerifier.kt`、`DatabaseSwapper.kt` 等）。
+  - `ai/`：可选 AI 服务配置、KeyStore 隔离加密、收支/转账草稿辅助与 HTTPS 请求边界（`AiConfig.kt`、`AiDraft.kt`、`AiService.kt`）。
   - `spreadsheet/`：零依赖纯 Kotlin `.xlsx`/CSV 导出与 Count/微信/支付宝统一表格导入规划与提交。
-  - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt` 等）。
+  - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt`、AI 设置/历史整理/分类优化/统计对话页等）。
 - **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–13）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
 
 ---
@@ -69,7 +72,7 @@ rg -n '^\s*import\s+androidx\.compose\.material(3)?\.' app/src/main
    - 只有确认固定版本 API 与示例均无覆盖时，才以 Compose Foundation 在现有主题容器下做最小补充，不得绕过成熟 Miuix 组件自绘整套控件。
    - 统一复用 [CountTheme.kt](app/src/main/java/dev/count/ledger/ui/CountTheme.kt)、[CountUiDefaults.kt](app/src/main/java/dev/count/ledger/ui/CountUiDefaults.kt) 与 [CountMotion.kt](app/src/main/java/dev/count/ledger/ui/CountMotion.kt)，禁止逐页重建密度和配色规范。
 2. **页面外壳与弹层分工**
-   - 根页各自持有带 `progressiveBlur = true` 的 `GlassTopAppBar` 与 `MiuixScrollBehavior`；二级页使用同一玻璃顶栏的紧凑模式；底部主导航使用 `GlassNavigationBar`（仅首页/账户/统计三项，且仅首页 `trailingAction` 显示记账按钮）。
+   - 根页各自持有带 `progressiveBlur = true` 的 `GlassTopAppBar` 与 `MiuixScrollBehavior`；二级页使用同一玻璃顶栏的紧凑模式；底部主导航使用 `GlassNavigationBar`（仅首页/账户/统计三项，首页 `trailingAction` 显示记账按钮，统计页仅在用户启用 AI 后显示分析按钮，账户页无圆球）。
    - 路由统一由 `miuix-nav` `NavDisplay` + 类型化 `@Serializable CountRoute` 管理。
    - **动作菜单**统一使用 `GlassIconButton` + `glassPopupAnchor` + `GlassIconDropdownMenu`（借助 `TopLayer` 提升至全屏）；**表单选择**（账户类型、左右分栏两级分类选择器、图标网格、年月日 `NumberPicker` 滚轮、`LinkedExpensePicker`）统一使用 `GlassBottomSheet`；**确认提示**使用 `GlassDialog` / `GlassDialogButton`；**方向分段**使用 `GlassTabRow`；**搜索栏**统一复用 `CountSearchBar`（`SearchBar` / `InputField`）。不得为图省事用底部面板替代锚定动作菜单，也不得用普通 `TabRow` 替代双项 `GlassTabRow`。
 3. **布局密度与信息层级**
