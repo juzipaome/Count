@@ -22,6 +22,8 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
 -keep,includedescriptorclasses class dev.count.ledger.ui.CountRoute** { *; }
 -keepclassmembers class dev.count.ledger.ui.CountRoute** { *** Companion; }
+-keep,includedescriptorclasses class dev.count.ledger.ui.AiStatsScope** { *; }
+-keepclassmembers class dev.count.ledger.ui.AiStatsScope** { *** Companion; }
 
 # Miuix UI / Glass / Blur / Nav
 -keep class top.yukonga.miuix.** { *; }

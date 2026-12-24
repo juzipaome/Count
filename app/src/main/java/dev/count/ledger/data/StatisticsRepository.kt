@@ -1,8 +1,10 @@
 package dev.count.ledger.data
 
 import java.math.BigInteger
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneOffset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -218,6 +220,11 @@ data class MonthStatisticDetails(
     val pendingNetMinor: Long = 0L,
 )
 
+internal data class RangeStatisticDetails(
+    val total: MonthStatisticDetails,
+    val monthly: List<MonthStatisticDetails>,
+)
+
 class StatisticsRepository(private val database: LedgerDatabase, private val budget: BudgetRepository) {
     private val dao = database.statistics()
     private val ledger = LedgerRepository(database)
@@ -349,7 +356,54 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             }
         }
     }
+
+    internal fun rangeDetails(
+        start: LocalDate,
+        endExclusive: LocalDate,
+        direction: String?,
+        categoryId: Long?,
+        categoryExact: Boolean,
+    ) =
+        combine(dao.periodDetailRows(start.toString(), endExclusive.toString()), database.foundation().categories()) {
+                rows, categories ->
+            val selectedIds = categoryId?.takeUnless { it == 0L }
+                ?.let { if (categoryExact) setOf(it) else categoryIds(it, categories) }.orEmpty()
+            val selectedRows = rows.filter { row ->
+                val transaction = row.entry.transaction
+                val isExpense = transaction.type == "EXPENSE"
+                val rowDirection = if (isExpense) "EXPENSE" else "INCOME"
+                val rowCategory = when (transaction.type) {
+                    "EXPENSE", "INCOME" -> transaction.categoryId
+                    else -> row.receiptIncomeCategoryId
+                }
+                (direction == null || direction == rowDirection) && when (categoryId) {
+                    null -> true
+                    0L -> rowCategory == null
+                    else -> rowCategory != null && rowCategory in selectedIds
+                }
+            }
+            fun aggregate(month: YearMonth, periodRows: List<PeriodDetailRow>) =
+                computePeriodStatisticDetails(StatisticsPeriod.Month(month), periodRows, categories) {
+                    with(ledger) { it.project() }
+                }
+
+            val firstMonth = YearMonth.from(start)
+            val lastMonth = YearMonth.from(endExclusive.minusDays(1))
+            val monthly = if (firstMonth == lastMonth) emptyList() else {
+                val recentStart = maxOf(firstMonth, lastMonth.minusMonths(23))
+                val rowsByMonth = selectedRows.groupBy { YearMonth.from(statisticsDateOf(it.entry.transaction)) }
+                generateSequence(recentStart) { it.plusMonths(1) }.takeWhile { it <= lastMonth }
+                    .map { aggregate(it, rowsByMonth[it].orEmpty()) }.toList()
+            }
+            // The month in the total aggregate is display metadata only.
+            RangeStatisticDetails(aggregate(firstMonth, selectedRows), monthly)
+        }
 }
+
+// Match the statistics DAO's integer epoch-second conversion.
+internal fun statisticsDateOf(transaction: BusinessTransaction): LocalDate =
+    Instant.ofEpochSecond(transaction.occurredAt / 1000)
+        .atOffset(ZoneOffset.ofTotalSeconds(transaction.utcOffsetMin * 60)).toLocalDate()
 
 internal fun computeStatisticsSummary(
     period: StatisticsPeriod,

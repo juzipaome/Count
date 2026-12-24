@@ -54,6 +54,10 @@ interface FoundationDao {
         OR EXISTS(SELECT 1 FROM receipt_income WHERE category_id = :id)""")
     suspend fun hasTransactionReferencesForCategory(id: Long): Boolean
     @Insert suspend fun insertAccount(value: Account): Long
+    @Query("""SELECT EXISTS(SELECT 1 FROM transaction_item WHERE category_id = :id OR suggested_category_id = :id)
+        OR EXISTS(SELECT 1 FROM receipt_income WHERE category_id = :id)""")
+    suspend fun hasItemOrReceiptCategory(id: Long): Boolean
+
     @Insert suspend fun insertCategory(value: Category): Long
     @Query("""UPDATE account SET name=:name, account_type=:type,
         opening_minor=:opening, opening_at=:at, icon_key=:icon, sort_order=:sort, version=:next

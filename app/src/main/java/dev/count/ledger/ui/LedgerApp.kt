@@ -370,6 +370,9 @@ private fun LedgerContent(
             if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
         }
         val currentRoute = backStack.lastOrNull() ?: CountRoute.Home
+        val aiAvailable = remember(currentRoute, currentLedgerInstanceId) {
+            (appContext as? LedgerApplication)?.let { it.ai.enabled(it.currentLedgerInstanceId) } == true
+        }
         val navHostReady = !state.loading && backStack.isNotEmpty()
         val requestedDraftNav by pendingDraftNav.collectAsStateWithLifecycle()
         LaunchedEffect(requestedDraftNav, currentLedgerInstanceId, navHostReady) {
@@ -470,6 +473,7 @@ private fun LedgerContent(
             )
         }
         CompositionLocalProvider(
+            LocalAiStats provides if (aiAvailable) ({ value: AiStatsScope -> navigateTo(CountRoute.AiChat(value)) }) else null,
             LocalCountSnackbarHost provides snackbar,
             LocalQuickAddAccount provides quickAddAccountHost,
         ) {
@@ -485,7 +489,10 @@ private fun LedgerContent(
                         currentRoute is CountRoute.TransactionReceiptNew ||
                         currentRoute is CountRoute.BatchSettlement ||
                         currentRoute is CountRoute.TransactionSettlementNew ||
-                        currentRoute is CountRoute.TransactionEdit
+                        currentRoute is CountRoute.TransactionEdit ||
+                        currentRoute is CountRoute.BudgetEdit ||
+                        currentRoute is CountRoute.AccountEdit ||
+                        currentRoute is CountRoute.CategoryEdit
                     if (!recording || state.loading) {
                         val bottom = if (!state.loading && currentRoute is CountRoute.Home) 80.dp else 0.dp
                         // Outer Scaffold safeDrawing insets already include IME.
@@ -589,6 +596,17 @@ private fun LedgerContent(
                                                 ) {
                                                     Icon(MiuixIcons.Symbol.Add.toImageVector(), contentDescription = "记账",
                                                         modifier = Modifier.size(CountUiDefaults.GlassActionGlyphSize))
+                                                }
+                                            }
+                                        } else if (mainPager.selectedPage == 2 && aiAvailable) {
+                                            {
+                                                val route = CountRoute.AiChat(statisticsPeriod.toAiStatsScope())
+                                                CountGlassIconButton(onClick = { navigateTo(route) }, enabled = !busy,
+                                                    backdrop = navigationBackdrop, size = GlassNavigationBarDefaults.Height,
+                                                    modifier = Modifier.navTransitionSource(route = route,
+                                                        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+                                                        shape = CircleShape, sourceKey = AI_STATS_SOURCE_KEY).testTag("统计AI")) {
+                                                    AiStatsGlyph(Modifier.size(CountUiDefaults.GlassActionGlyphSize))
                                                 }
                                             }
                                         } else null,
@@ -1035,6 +1053,8 @@ private fun LedgerContent(
                                         batchSelection.toggleSelectAll(visibleEntries.map { it.transaction.id })
                                     },
                                 )
+                            } else {
+                                StatisticsAiAction(detailPeriod.toAiStatsScope(direction), enabled = !busy)
                             }
                         },
                         floatingToolbar = {
@@ -1113,6 +1133,7 @@ private fun LedgerContent(
                             period = detailPeriod,
                         )
                     }
+                    var selectedSubcategoryId by rememberStatisticsSubcategory(direction, rootCategoryId, detailPeriod)
                     val batchSelection = rememberLongBatchSelectionState(route)
                     var visibleEntries by remember(route) { mutableStateOf<List<LedgerEntrySummary>>(emptyList()) }
                     val visibleEntriesLoaded = report.period == detailPeriod && (report.value != null || report.error != null)
@@ -1144,6 +1165,15 @@ private fun LedgerContent(
                                         batchSelection.toggleSelectAll(visibleEntries.map { it.transaction.id })
                                     },
                                 )
+                            } else {
+                                StatisticsAiAction(
+                                    scope = detailPeriod.toAiStatsScope(
+                                        direction = direction,
+                                        categoryId = selectedSubcategoryId ?: rootCategoryId ?: AI_STATS_UNCLASSIFIED_CATEGORY_ID,
+                                        categoryExact = selectedSubcategoryId != null,
+                                    ),
+                                    enabled = !busy,
+                                )
                             }
                         },
                         floatingToolbar = {
@@ -1174,6 +1204,8 @@ private fun LedgerContent(
                             state = state,
                             onPeriod = { detailPeriodKey = it.routeKey },
                             onOpenTransaction = { txId -> navigateTo(CountRoute.TransactionDetail(txId)) },
+                            selectedSubcategoryId = selectedSubcategoryId,
+                            onSubcategorySelected = { selectedSubcategoryId = it },
                             selectionMode = batchSelection.active,
                             selectedIds = batchSelection.selectedKeys,
                             onToggleSelection = { batchSelection.toggle(it) },
@@ -1194,8 +1226,22 @@ private fun LedgerContent(
                         "SURPLUS" -> if (detailPeriod.isYear) "全年逐月收支" else "逐月收支"
                         else -> if (detailPeriod.isYear) "全年逐月支出" else "逐月支出"
                     }
-                    SecondaryPage(title = title, onBack = { popBack() }) {
-                        if (kind == "SURPLUS") {
+                    val direction = when (kind) {
+                        "SURPLUS" -> null
+                        "INCOME" -> "INCOME"
+                        else -> "EXPENSE"
+                    }
+                    SecondaryPage(
+                        title = title,
+                        onBack = { popBack() },
+                        actions = {
+                            StatisticsAiAction(
+                                detailPeriod.toAiStatsScope(direction = direction, trend = true),
+                                enabled = !busy,
+                            )
+                        },
+                    ) {
+                        if (direction == null) {
                             StatisticsSurplusTrendDetailScreen(
                                 period = detailPeriod,
                                 report = report,
@@ -1204,14 +1250,13 @@ private fun LedgerContent(
                             )
                         } else {
                             StatisticsMonthlyTrendDetailScreen(
-                                direction = if (kind == "INCOME") "INCOME" else "EXPENSE",
+                                direction = direction,
                                 period = detailPeriod,
                                 report = report,
                                 state = state,
                                 onPeriod = { detailPeriodKey = it.routeKey },
                                 onOpenMonthDetail = { targetMonth ->
-                                    val dir = if (kind == "INCOME") "INCOME" else "EXPENSE"
-                                    navigateTo(CountRoute.StatisticsMonthly(dir, targetMonth.toString()))
+                                    navigateTo(CountRoute.StatisticsMonthly(direction, targetMonth.toString()))
                                 },
                             )
                         }
@@ -1357,6 +1402,14 @@ private fun LedgerContent(
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 ArrowPreference(
                                     insideMargin = CountUiDefaults.RowPadding,
+                                    title = "AI 助手",
+                                    summary = "模型服务、智能记账与用量",
+                                    modifier = Modifier.testTag("设置-AI助手"),
+                                    onClick = { navigateTo(CountRoute.AiSettings) },
+                                )
+                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                ArrowPreference(
+                                    insideMargin = CountUiDefaults.RowPadding,
                                     title = "备份与恢复",
                                     summary = "本地加密备份与自动备份",
                                     modifier = Modifier.testTag("设置-备份与恢复"),
@@ -1456,6 +1509,32 @@ private fun LedgerContent(
                             onLongPressTransaction = { if (!busy) trashSelection.enter(it) },
                             onShowMessage = showMessage,
                         )
+                    }
+                }
+                entry<CountRoute.AiChat>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
+                    SecondaryPage(title = "账单分析", onBack = { popBack() }) {
+                        AiChatPage((appContext as LedgerApplication).ai, model.repository, route.scope,
+                            { navigateTo(CountRoute.TransactionDetail(it)) },
+                            { navigateTo(CountRoute.AiReview(transactionId = it)) })
+                    }
+                }
+                entry<CountRoute.CategoryAudit>(swipeDismiss = swipeBackDirection) {
+                    SecondaryPage(title = "分类体系优化", onBack = { popBack() }) {
+                        CategoryAuditRoute(appContext as LedgerApplication, model.repository, showMessage,
+                            { item, direction -> navigateTo(CountRoute.CategoryEdit(item?.id, direction)) },
+                            { navigateTo(if (aiAvailable) CountRoute.AiReview(transactionId = it) else CountRoute.TransactionDetail(it)) })
+                    }
+                }
+                entry<CountRoute.AiReview>(swipeDismiss = swipeBackDirection) { route ->
+                    val review = remember(route, model) { model.reviewModel(appContext as LedgerApplication, route) }
+                    DisposableEffect(review) { onDispose { review.pause() } }
+                    SecondaryPage(title = "整理历史账单", onBack = { popBack() }) {
+                        AiReviewPage(review, showMessage)
+                    }
+                }
+                entry<CountRoute.AiSettings>(swipeDismiss = swipeBackDirection) {
+                    SecondaryPage(title = "AI 助手", onBack = { popBack() }) {
+                        AiSettingsRoute(showMessage, { navigateTo(CountRoute.CategoryAudit) }) { navigateTo(CountRoute.AiReview()) }
                     }
                 }
                 entry<CountRoute.AutomationSettings>(swipeDismiss = swipeBackDirection) {
@@ -2112,6 +2191,16 @@ private fun LedgerContent(
                                     activeCount = activeFilterCount,
                                     onClick = { showFilterSheet = true },
                                 )
+                                if (aiAvailable) {
+                                    CountGlassMenu(entry = DropdownEntry(items = listOf(
+                                        DropdownItem(text = "整理当前账单", onClick = {
+                                            navigateTo(CountRoute.AiReview(filtered = true))
+                                        }),
+                                    )), enabled = !busy) {
+                                        Icon(MiuixIcons.Symbol.More.toImageVector(), contentDescription = "更多账单操作",
+                                            modifier = Modifier.size(CountUiDefaults.GlassActionGlyphSize))
+                                    }
+                                }
                             }
                         },
                         topBarBottomContent = {
@@ -2311,7 +2400,11 @@ private fun LedgerContent(
                             CountGlassIconButton(onClick = { navigateTo(CountRoute.TransactionEdit(id)) }, enabled = !busy) {
                                 Icon(MiuixIcons.Symbol.Edit.toImageVector(), contentDescription = "编辑账单", modifier = Modifier.size(28.dp))
                             }
-                            CountGlassMenu(entry = DropdownEntry(items = listOf(
+                            CountGlassMenu(entry = DropdownEntry(items = listOfNotNull(
+                                if (aiAvailable && detail?.transaction?.type in setOf("EXPENSE", "INCOME"))
+                                    DropdownItem(text = "AI 检查这笔账单", onClick = {
+                                        navigateTo(CountRoute.AiReview(transactionId = id))
+                                    }) else null,
                                 DropdownItem(text = "删除账单", onClick = {
                                     detail?.transaction?.let { transaction ->
                                         model.softDelete(transaction.id, transaction.version) {

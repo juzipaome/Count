@@ -36,6 +36,15 @@ class FoundationRepository(private val database: LedgerDatabase) {
         return BillLocationSetting.entries.filter { settings.optBoolean(it.key, false) }.toSet()
     }
 
+    suspend fun aiConfig() = dev.count.ledger.ai.AiConfig.read(
+        JSONObject(dao.currentSettings() ?: "{}").optJSONObject("aiService"),
+    )
+
+    suspend fun saveAiConfig(config: dev.count.ledger.ai.AiConfig) = database.withTransaction {
+        val settings = JSONObject(dao.currentSettings() ?: "{}").put("aiService", config.asJson())
+        dao.saveSettings(AppSettings(settingsJson = settings.toString(), updatedAt = System.currentTimeMillis()))
+    }
+
     val amountsHidden = dao.settings().map { json -> JSONObject(json ?: "{}").optBoolean("amounts_hidden", false) }
     val automationMasterEnabled: Flow<Boolean> = dao.settings().map(::readAutomationMasterEnabled)
     val selectedAutomationPlatforms: Flow<Set<AutomationPlatform>> = dao.settings().map(::readSelectedPlatforms)
@@ -307,6 +316,75 @@ class FoundationRepository(private val database: LedgerDatabase) {
 
     suspend fun setCategoryArchived(value: Category, archived: Boolean) = database.withTransaction {
         check(dao.archiveCategory(value.id, archived) == 1) { "分类不存在" }
+    }
+
+    internal data class MergePlan(
+        val source: Category, val target: Category, val bills: List<ReviewChange>,
+        val rules: List<ClassificationRule>, val preference: CategoryAccountPreference?,
+        val pinned: List<Long>, val pinKey: String,
+    )
+
+    internal suspend fun previewMerge(source: Category, target: Category): MergePlan = database.withTransaction {
+        require(source.id != target.id && source.direction == target.direction && !source.archived && !target.archived)
+        for (item in listOf(source, target)) {
+            check(dao.category(item.id) == item && !dao.hasChildCategories(item.id) &&
+                (item.parentId == null || dao.category(item.parentId)?.archived == false)) { "分类已变化，请重新检查" }
+            check(!dao.hasBudgetPlansForCategory(item.id) &&
+                (source.parentId == target.parentId || item.parentId == null || !dao.hasBudgetPlansForCategory(item.parentId))) {
+                "合并会影响预算，请先调整关联预算"
+            }
+        }
+        check(!dao.hasItemOrReceiptCategory(source.id)) { "关联了商品或到账分配，请先逐笔核对" }
+        val memory = database.memoryRules()
+        val preference = memory.findCategoryAccountPreference(source.id)
+        check(preference == null || memory.findCategoryAccountPreference(target.id) == null) { "两个分类都有账户偏好，请先核对" }
+        val pinKey = if (source.direction == "EXPENSE") "pinned_expense_categories" else "pinned_income_categories"
+        val bills = database.ledger().exportTransactions(false).map { it.checked() }.filter { it.categoryId == source.id }
+            .map { ReviewChange(it.id, it.version, target.id, it.note) }
+        MergePlan(source, target, bills, memory.allClassificationRules().filter { it.categoryId == source.id },
+            preference, readPinnedCategoryIds(dao.currentSettings(), pinKey), pinKey)
+    }
+
+    internal suspend fun mergeCategories(plan: MergePlan): suspend () -> Unit = database.withTransaction {
+        val (source, target, bills, rules, preference, pinned, pinKey) = plan
+        check(plan == previewMerge(source, target)) { "影响范围已变化，请重新检查" }
+        val memory = database.memoryRules()
+        val reverse = if (bills.isEmpty()) emptyList() else ledger.applyReview(bills)
+        val moved = rules.map { it.copy(categoryId = target.id) }
+        moved.forEach { check(memory.updateClassificationRule(it) == 1) }
+        val transferred = preference?.copy(categoryId = target.id)
+        if (transferred != null) {
+            check(memory.deleteCategoryAccountPreference(source.id) == 1)
+            memory.upsertCategoryAccountPreference(transferred)
+        }
+        suspend fun pins(ids: List<Long>) {
+            val json = JSONObject(dao.currentSettings() ?: "{}").put(pinKey, org.json.JSONArray(ids))
+            dao.saveSettings(AppSettings(settingsJson = json.toString(), updatedAt = System.currentTimeMillis()))
+        }
+        val newPins = pinned.map { if (it == source.id) target.id else it }.distinct()
+        if (newPins != pinned) pins(newPins)
+        setCategoryArchived(source, true)
+        val undo: suspend () -> Unit = {
+            database.withTransaction {
+                check(dao.category(source.id) == source.copy(archived = true))
+                setCategoryArchived(source, false)
+                val current = previewMerge(source, target)
+                check(current.bills.isEmpty() && current.rules.isEmpty() && current.preference == null)
+                if (reverse.isNotEmpty()) ledger.applyReview(reverse)
+                moved.forEach { check(memory.classificationRule(it.id) == it) }
+                rules.forEach { check(memory.updateClassificationRule(it) == 1) }
+                if (preference != null) {
+                    check(memory.findCategoryAccountPreference(target.id) == transferred)
+                    check(memory.deleteCategoryAccountPreference(target.id) == 1)
+                    memory.upsertCategoryAccountPreference(preference)
+                }
+                if (newPins != pinned) {
+                    check(current.pinned == newPins)
+                    pins(pinned)
+                }
+            }
+        }
+        undo
     }
 
     companion object {

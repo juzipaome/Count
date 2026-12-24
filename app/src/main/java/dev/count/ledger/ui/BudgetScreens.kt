@@ -416,9 +416,19 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
     var amount by rememberSaveable(original?.id, current?.id) { mutableStateOf(current?.let { Money.format(it.limitMinor) } ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     val selectableCategories = remember(state.categories) { filterSelectableCategories(state.categories, "EXPENSE") }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())
-        .navigationBarsPadding().padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + 16.dp),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+    RecordingForm(
+        saveLabel = "保存", enabled = !busy && periods.error == null, error = error,
+        amount = null, amountLabel = "", header = {},
+        save = {
+            try {
+                val from = if (cycle == "MONTH") today.withDayOfMonth(1) else LocalDate.parse(start)
+                val until = if (cycle == "MONTH") from.plusMonths(1) else LocalDate.parse(end).plusDays(1)
+                error = null
+                model.saveBudget(original, name, scope, category.toLongOrNull(), cycle, from, until, amount,
+                    onError = { error = it }, done = onBack)
+            } catch (failure: Exception) { error = failure.message ?: "日期无效" }
+        },
+    ) {
         periods.error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
         FormText(name, { name = it }, "预算名称")
         if (original == null) {
@@ -437,7 +447,7 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
             BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "范围 / 周期",
                 summary = "${if (scope == "TOTAL") "总额" else formatCategoryDisplay(state.categories, category.toLongOrNull(), "")} · ${if (cycle == "MONTH") "每月" else "自定义"}")
         }
-        FormText(amount, { amount = it }, "预算额度", KeyboardType.Decimal)
+        FormText(amount, { amount = it; error = null }, "预算额度", KeyboardType.Decimal)
         if (cycle == "MONTH") {
             val (from, until) = monthRange(today)
             Text("本期 $from 至 ${until.minusDays(1)}", modifier = Modifier.testTag("预算本期"))
@@ -446,17 +456,6 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
             DateTimePickerField(start, "预算开始日期", includeTime = false, modifier = Modifier.testTag("预算开始日期")) { start = it }
             DateTimePickerField(end, "预算结束日期", includeTime = false, modifier = Modifier.testTag("预算结束日期")) { end = it }
         }
-        error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-        Button(colors = ButtonDefaults.buttonColorsPrimary(), enabled = !busy && periods.error == null && amount.isNotBlank(), modifier = Modifier.fillMaxWidth().testTag("保存预算"),
-            onClick = {
-                try {
-                    val from = if (cycle == "MONTH") today.withDayOfMonth(1) else LocalDate.parse(start)
-                    val until = if (cycle == "MONTH") from.plusMonths(1) else LocalDate.parse(end).plusDays(1)
-                    error = null
-                    model.saveBudget(original, name, scope, category.toLongOrNull(), cycle, from, until, amount,
-                        onError = { error = it }, done = onBack)
-                } catch (failure: Exception) { error = failure.message ?: "日期无效" }
-            }) { Text("保存") }
         Spacer(Modifier.height(24.dp))
     }
 }

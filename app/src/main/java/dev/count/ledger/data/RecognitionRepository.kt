@@ -1,6 +1,9 @@
 package dev.count.ledger.data
 
 import androidx.room.withTransaction
+import dev.count.ledger.ai.AiConfig
+import dev.count.ledger.ai.AiDraft
+import dev.count.ledger.ai.TransferEvidence
 import dev.count.ledger.core.Money
 import dev.count.ledger.automation.AmountExtractionStatus
 import dev.count.ledger.automation.AutomationDraftAlert
@@ -51,12 +54,17 @@ sealed interface IngestResult {
         val matchedCategoryId: Long? = null,
         val matchedCategoryName: String? = null,
         val accountSuggestedByMemory: Boolean = false,
+        val confirmedDestination: String? = null,
+        val confirmedDestinationId: Long? = null,
         val backfillReason: HistoryBackfillReason? = null,
         val isSuspectedDuplicate: Boolean = false,
         val advisoryNotice: String? = null,
     ) : IngestResult {
+        internal var transferEvidence: TransferEvidence? = null
         fun toAlert(): AutomationDraftAlert = AutomationDraftAlert(
             taskId = taskId,
+            confirmedDestination = confirmedDestination,
+            confirmedDestinationId = confirmedDestinationId,
             sourcePackage = sourcePackage,
             pageType = pageType,
             transactionType = transactionType,
@@ -77,7 +85,9 @@ sealed interface IngestResult {
         val taskId: String,
         val existingState: String = RecognitionRepository.STATE_NEEDS_REVIEW,
         val updatedAlert: AutomationDraftAlert? = null,
-    ) : IngestResult
+    ) : IngestResult {
+        internal var transferEvidence: TransferEvidence? = null
+    }
     data class Ignored(val reason: String) : IngestResult
 }
 
@@ -753,6 +763,40 @@ class RecognitionRepository(
                     task to p
                 }
             } else emptyList()
+            // 小荷包自动攒常只有创建时间。仅在秒、金额、荷包及两端账户全部吻合时复用原任务。
+            if (platform == AutomationPlatform.ALIPAY && parsed.transactionType == TX_TRANSFER &&
+                parsed.sceneTag == "小荷包" && parsed.matchedTimeLabel == "创建时间" &&
+                parsed.timeHasSeconds && parsed.amountStatus == AmountExtractionStatus.EXACT &&
+                !parsed.merchant.isNullOrBlank() && matchedAccount != null &&
+                !parsed.transferToAccountHint.isNullOrBlank() && liveMinuteCandidates.isNotEmpty() &&
+                !aliasMatchTieDetected && identityConflictAdvisory == null
+            ) {
+                val destination = WeChatAccountMatcher.matchAccount(
+                    parsed.transferToAccountHint, parsed.ephemeralTransferToCardTail4, activeAccounts, platform,
+                )?.id
+                val matches = liveMinuteCandidates.filter { (task, previous) ->
+                    destination != null && destination != matchedAccount.id &&
+                        previous.sceneTag == parsed.sceneTag && previous.observedMerchant == parsed.merchant &&
+                        previous.observedTimeLabel == parsed.matchedTimeLabel && previous.hasExactObservedTimeSeconds &&
+                        previous.observedOccurredAt == parsed.occurredAtEpochMs &&
+                        previous.accountId == matchedAccount.id && previous.toAccountId == destination &&
+                        previous.paymentChannelHint == parsed.paymentChannelHint &&
+                        compareNonRefundIdentityRoles(
+                            task, previous, namespace, rawPrimary, expensePlatformIds, expenseMerchantIds,
+                        ) != false
+                }
+                val owner = matches.singleOrNull()?.first
+                if (owner != null) {
+                    when (val merge = mergeMatchedTaskInTransaction(
+                        ctx, owner, SavedMatchSource.HISTORY_BACKFILL, exactTimeAmountKeyForSupplemental = null,
+                    )) {
+                        is SavedOrDraftMergeOutcome.Merged -> return@withTransaction merge.result
+                        is SavedOrDraftMergeOutcome.Conflict -> identityConflictAdvisory = merge.advisory
+                    }
+                } else if (matches.size > 1) {
+                    historyBackfillAdvisory = "存在多笔相同时间、金额和账户的小荷包记录，请核对是否重复"
+                }
+            }
             val pendingMinute = liveMinuteCandidates.filter { (task, p) ->
                 task.state == STATE_NEEDS_REVIEW &&
                     task.pageType == WeChatPaymentParser.PAGE_HISTORY_DETAIL &&
@@ -1125,6 +1169,8 @@ class RecognitionRepository(
                 namespace = namespace,
             ).copy(
                 toAccountId = matchedToAccount?.id,
+                confirmedInternalTransfer = parsed.confirmedInternalTransfer &&
+                    matchedAccount != null && matchedToAccount != null,
                 categoryId = initialCategoryId,
                 accountSuggestedByMemory = initialAccountSuggestedByMemory,
                 categorySuggestedByMemory = initialCategorySuggestedByMemory,
@@ -1193,6 +1239,8 @@ class RecognitionRepository(
                 matchedAccountName = matchedAccountName,
                 sourcePackage = snapshot.packageName,
                 matchedAccountId = initialAccountId,
+                confirmedDestinationId = payload.toAccountId,
+                confirmedDestination = matchedToAccount?.name?.takeIf { payload.confirmedInternalTransfer },
                 matchedCategoryId = initialCategoryId,
                 matchedCategoryName = matchedCategoryName,
                 accountSuggestedByMemory = initialAccountSuggestedByMemory,
@@ -1209,6 +1257,15 @@ class RecognitionRepository(
                 advisoryNotice = advisory,
             )
         }.also { result ->
+            if (parsed.transactionType == TX_TRANSFER) {
+                when (result) {
+                    is IngestResult.CreatedDraft -> result.transferEvidence = TransferEvidence(result.taskId, result.toAlert().taskVersion, parsed)
+                    is IngestResult.MergedDuplicate -> if (result.existingState == STATE_NEEDS_REVIEW) {
+                        pendingVersion(result.taskId)?.let { result.transferEvidence = TransferEvidence(result.taskId, it, parsed) }
+                    }
+                    is IngestResult.Ignored -> Unit
+                }
+            }
             val justObservedCheckout = snapshot.liveCheckoutAt?.let {
                 it <= snapshot.capturedAtEpochMs && isNearBillTime(it, snapshot.capturedAtEpochMs)
             } == true
@@ -3038,7 +3095,8 @@ class RecognitionRepository(
         val normalizedTimePrecision = payload.timePrecision.takeIf { it in VALID_TIME_PRECISIONS } ?: "MINUTE"
         val normalizedNote = payload.note?.trim()?.takeIf { it.isNotEmpty() }
         val finalNote = if (isReceipt && DraftFieldKeys.NOTE !in payload.editedFields) {
-            normalizedNote ?: payload.merchant?.trim()?.takeIf { it.isNotEmpty() }?.let { "${receiptNotePrefix(txType)}-$it" }
+            normalizedNote?.takeUnless { payload.noteAutoGenerated && it == payload.merchant?.trim() }
+                ?: payload.merchant?.trim()?.takeIf { it.isNotEmpty() }?.let { "${receiptNotePrefix(txType)}-$it" }
         } else {
             normalizedNote
         }
@@ -3235,7 +3293,6 @@ class RecognitionRepository(
                     noteWasAutoGenerated = payload.noteAutoGenerated,
                     noteWasSuggestedByRule = existingTaskPayload?.noteSuggestedByMemory == true || payload.noteSuggestedByMemory,
                     previousNoteBeforeEdit = existingTaskPayload?.note,
-                    accountId = accountId,
                 )
                 newTxId
             }
@@ -3530,6 +3587,7 @@ class RecognitionRepository(
         overrideMarkReimbursement: Boolean? = null,
         overrideMarkAa: Boolean? = null,
         overrideAccountEdited: Boolean = true,
+        expectedFields: String? = null,
     ): QuickConfirmResult = ingestMutex.withLock {
         val task = dao.taskById(taskId)
             ?: return@withLock QuickConfirmResult.Ignored(taskId, "草稿不存在")
@@ -3557,6 +3615,17 @@ class RecognitionRepository(
         val txType = payload.transactionType.takeIf { it in AutomationDraftPayload.SUPPORTED_TRANSACTION_TYPES } ?: TX_EXPENSE
         val supportsCategory = txType == TX_EXPENSE || txType == TX_INCOME
         val supportsSettlement = txType == TX_EXPENSE
+        // Compare the displayed draft before applying the user's overlay selections.
+        if (expectedFields != null) {
+            val current = buildAlert(
+                task, payload,
+                payload.accountId?.let { database.foundation().account(it)?.name },
+                payload.categoryId?.let { database.foundation().category(it)?.name },
+            )
+            if (expectedFields != current.confirmationFields()) {
+                return@withLock QuickConfirmResult.NeedsReview(taskId, "草稿已更新，请核对后入账", current)
+            }
+        }
         val effectiveAccountId = overrideAccountId ?: payload.accountId
         val account = effectiveAccountId?.let { database.foundation().account(it) }
         val effectiveCategoryId = when {
@@ -3689,13 +3758,93 @@ class RecognitionRepository(
         }
     }
 
-    private fun buildAlert(
+    internal suspend fun pendingVersion(taskId: String): Long? =
+        dao.taskById(taskId)?.takeIf { it.state == STATE_NEEDS_REVIEW }?.version
+
+    internal suspend fun prepareAiDraft(taskId: String, config: AiConfig, transfer: TransferEvidence? = null): Pair<Long, AiDraft>? {
+        val task = dao.taskById(taskId)?.takeIf { it.state == STATE_NEEDS_REVIEW } ?: return null
+        val payload = AutomationDraftPayload.fromJsonOrNull(task.parsedJson) ?: return null
+        val platform = AutomationPlatform.fromPackage(task.sourcePackage) ?: return null
+        if (!foundation.isPlatformAutoRecordEnabled(platform)) return null
+        val catalog = database.foundation()
+        val isTransfer = payload.transactionType == TX_TRANSFER
+        if (isTransfer && (transfer == null || transfer.taskId != taskId || transfer.version != task.version ||
+                !config.accounts || payload.accountId != null && payload.toAccountId != null)) return null
+        val accounts = if (config.accounts && (isTransfer || payload.accountId == null)) catalog.activeAccounts() else emptyList()
+        if (isTransfer && listOfNotNull(payload.accountId, payload.toAccountId).any { id -> accounts.none { it.id == id } }) return null
+        val draft = AiDraft.prepare(config, platform, payload,
+            if (!isTransfer && config.categories && payload.categoryId == null) catalog.allCategoriesList() else emptyList(),
+            accounts, transfer,
+        ) ?: return null
+        return task.version to draft
+    }
+
+    internal suspend fun applyAiDraft(
+        taskId: String, config: AiConfig, prepared: Pair<Long, AiDraft>, answer: String, active: () -> Boolean,
+    ): AutomationDraftAlert? = ingestMutex.withLock {
+        database.withTransaction {
+            if (!active()) return@withTransaction null
+            val (version, request) = prepared
+            val task = dao.taskById(taskId) ?: return@withTransaction null
+            if (task.state == STATE_SAVED && task.version == Math.addExact(version, 1L)) {
+                supplementAiNote(task, request, answer, active)
+                return@withTransaction null
+            }
+            if (task.version != version) return@withTransaction null
+            val fresh = prepareAiDraft(taskId, config, request.transfer) ?: return@withTransaction null
+            if (!request.sameCandidates(fresh.second)) return@withTransaction null
+            val previous = AutomationDraftPayload.fromJsonOrNull(task.parsedJson) ?: return@withTransaction null
+            val next = request.applyTo(previous, answer) ?: return@withTransaction null
+            val nextVersion = Math.addExact(version, 1L)
+            if (!active() || dao.updateTaskDraft(taskId, version, nextVersion, next.toJson(), task.extractedText,
+                    System.currentTimeMillis()) != 1) return@withTransaction null
+            buildAlert(task.copy(version = nextVersion), next,
+                next.accountId?.let { database.foundation().account(it)?.name },
+                next.categoryId?.let { database.foundation().category(it)?.name })
+        }
+    }
+
+    // A confirmation may win the race with the reply. Only its unchanged automatic note is eligible.
+    private suspend fun supplementAiNote(
+        task: RecognitionTask, request: AiDraft, answer: String, active: () -> Boolean,
+    ) {
+        val id = task.savedTransactionId ?: return
+        val previous = AutomationDraftPayload.fromJsonOrNull(task.parsedJson) ?: return
+        if (!previous.noteAutoGenerated || previous.transactionType != TX_EXPENSE ||
+            previous.editedFields.any { it == DraftFieldKeys.NOTE || it == DraftFieldKeys.ITEMS || it == DraftFieldKeys.MERCHANT } ||
+            !request.body.has("note") || dao.identitiesForTask(task.id).none {
+                it.identityKind == IDENTITY_TRADE_ID && it.transactionId == id
+            }
+        ) return
+        val note = request.applyTo(previous, answer)?.note?.takeIf { it != previous.note } ?: return
+        val tx = database.ledger().originalTransaction(id)?.checked() ?: return
+        if (tx.isDeleted || tx.source != "AUTOMATION" || tx.type != TX_EXPENSE || tx.note != previous.note ||
+            tx.version != task.baseTransactionVersion || tx.settlementMinor != previous.amountMinor || !active()
+        ) return
+        val now = System.currentTimeMillis()
+        val next = Math.addExact(tx.version, 1L)
+        check(database.ledger().enrichSavedAutomationTransaction(
+            id, tx.version, next, tx.settlementMinor, tx.occurredAt, tx.utcOffsetMin, tx.timePrecision,
+            tx.merchant, note, tx.discountMinor, now,
+        ) == 1)
+        check(active() && dao.updateSavedTaskEnrichment(task.id, task.version, Math.addExact(task.version, 1L),
+            id, next, previous.copy(note = note).toJson(), now) == 1)
+    }
+
+    private suspend fun buildAlert(
         task: RecognitionTask,
         payload: AutomationDraftPayload,
         matchedAccountName: String?,
         matchedCategoryName: String? = null,
     ): AutomationDraftAlert = AutomationDraftAlert(
         taskId = task.id,
+        taskVersion = task.version,
+        confirmedDestinationId = payload.toAccountId,
+        confirmedDestination = payload.toAccountId?.takeIf {
+            payload.transactionType == TX_TRANSFER && payload.confirmedInternalTransfer && it != payload.accountId &&
+                payload.editedFields.none { field -> field in setOf(DraftFieldKeys.TRANSACTION_TYPE,
+                    DraftFieldKeys.ACCOUNT, DraftFieldKeys.TO_ACCOUNT, DraftFieldKeys.AMOUNT) }
+        }?.let { database.foundation().account(it)?.takeUnless { acc -> acc.archived }?.name },
         sourcePackage = task.sourcePackage,
         pageType = task.pageType,
         transactionType = payload.transactionType,
@@ -3769,8 +3918,11 @@ class RecognitionRepository(
         }
         val effectiveTxType = mergedAfterObservation.transactionType
         val merged = if (effectiveTxType == TX_EXPENSE || effectiveTxType == TX_INCOME) {
+            val newEvidence = mergedAfterObservation.items != payloadBeforeMerge.items ||
+                mergedAfterObservation.merchant != payloadBeforeMerge.merchant
             val categoryLocked = DraftFieldKeys.CATEGORY in mergedAfterObservation.editedFields ||
-                (mergedAfterObservation.categoryId != null && !mergedAfterObservation.categorySuggestedByMemory)
+                (mergedAfterObservation.categoryId != null && !mergedAfterObservation.categorySuggestedByMemory &&
+                    !(newEvidence && mergedAfterObservation.aiCategory))
             val accountLocked = DraftFieldKeys.ACCOUNT in mergedAfterObservation.editedFields ||
                 (mergedAfterObservation.accountId != null && !mergedAfterObservation.accountSuggestedByMemory)
             val merchantChanged = mergedAfterObservation.merchant != payloadBeforeMerge.merchant
@@ -3789,13 +3941,13 @@ class RecognitionRepository(
                 parsedNote = parsedNoteForMatch,
                 itemNames = mergedAfterObservation.items.map { it.name },
                 existingAccountId = if (accountLocked) mergedAfterObservation.accountId else null,
-                existingCategoryId = mergedAfterObservation.categoryId,
+                existingCategoryId = mergedAfterObservation.categoryId.takeIf { categoryLocked },
                 allowRematchCategory = !categoryLocked,
             )
             val nextCategoryId = if (categoryLocked) {
                 mergedAfterObservation.categoryId
             } else {
-                suggestion.categoryId ?: mergedAfterObservation.categoryId
+                suggestion.categoryId
             }
             val nextCategorySuggested = !categoryLocked &&
                 nextCategoryId != null &&
@@ -3803,7 +3955,7 @@ class RecognitionRepository(
             val nextAccountId = if (accountLocked) {
                 mergedAfterObservation.accountId
             } else {
-                suggestion.fallbackAccountId ?: mergedAfterObservation.accountId
+                suggestion.fallbackAccountId
             }
             val nextAccountSuggested = !accountLocked &&
                 (suggestion.fallbackAccountId != null ||
@@ -3814,11 +3966,47 @@ class RecognitionRepository(
                 categoryId = nextCategoryId,
                 accountSuggestedByMemory = nextAccountSuggested,
                 categorySuggestedByMemory = nextCategorySuggested,
+                aiCategory = categoryLocked && mergedAfterObservation.aiCategory,
                 noteSuggestedByMemory = false,
                 tagNames = mergedTagNames,
             )
         } else {
-            mergedAfterObservation.copy(tagNames = mergedTagNames)
+            // A later page may change the bank or suffix without producing a new local ID.
+            val platform = AutomationPlatform.fromPackage(existing.sourcePackage)
+            fun resolveAiAccount(ai: Boolean, edited: Boolean, id: Long?, hint: String?, tail: String?): Triple<Long?, Boolean, Boolean> {
+                if (!ai || edited) return Triple(id, ai, true)
+                val account = activeAccounts.firstOrNull { it.id == id }
+                    ?: return Triple(null, false, false)
+                if (hint == null) return Triple(id, true, false)
+                return if (platform != null && WeChatAccountMatcher.compatibleTransferCandidate(hint, tail, account, platform)) {
+                    Triple(id, true, true)
+                } else {
+                    Triple(null, false, false)
+                }
+            }
+            val (nextAccountId, nextAiAccount, sourceStillValid) = resolveAiAccount(
+                mergedAfterObservation.aiAccount,
+                DraftFieldKeys.ACCOUNT in mergedAfterObservation.editedFields,
+                mergedAfterObservation.accountId,
+                parsed.paymentChannelHint,
+                parsed.ephemeralCardTail4,
+            )
+            val (nextToAccountId, nextAiToAccount, destStillValid) = resolveAiAccount(
+                mergedAfterObservation.aiToAccount,
+                DraftFieldKeys.TO_ACCOUNT in mergedAfterObservation.editedFields,
+                mergedAfterObservation.toAccountId,
+                parsed.transferToAccountHint,
+                parsed.ephemeralTransferToCardTail4,
+            )
+            mergedAfterObservation.copy(
+                accountId = nextAccountId,
+                toAccountId = nextToAccountId,
+                aiAccount = nextAiAccount,
+                aiToAccount = nextAiToAccount,
+                tagNames = mergedTagNames,
+                confirmedInternalTransfer = mergedAfterObservation.confirmedInternalTransfer &&
+                    sourceStillValid && destStillValid,
+            )
         }
         val mergedEvidence = if (isCrossPlatform) {
             existing.extractedText
@@ -3827,6 +4015,7 @@ class RecognitionRepository(
         } else {
             normalizedEvidence
         }
+        if (currentPayload == merged && existing.extractedText == mergedEvidence) return null
         check(
             dao.updateTaskDraft(
                 id = existing.id,
@@ -3842,9 +4031,12 @@ class RecognitionRepository(
             currentPayload.amountMinor != merged.amountMinor ||
             currentPayload.amountStatus != merged.amountStatus ||
             currentPayload.accountId != merged.accountId ||
+            currentPayload.toAccountId != merged.toAccountId ||
+            currentPayload.confirmedInternalTransfer != merged.confirmedInternalTransfer ||
             currentPayload.categoryId != merged.categoryId ||
             currentPayload.merchant != merged.merchant ||
             currentPayload.note != merged.note ||
+            currentPayload.items != merged.items ||
             currentPayload.advisoryNotice != merged.advisoryNotice ||
             currentPayload.sceneTag != merged.sceneTag
         if (!alertChanged) return null
@@ -3854,7 +4046,7 @@ class RecognitionRepository(
         val matchedCategoryName = merged.categoryId?.let { id ->
             database.foundation().category(id)?.name
         }
-        return buildAlert(existing, merged, matchedName, matchedCategoryName)
+        return buildAlert(existing, merged, matchedName, matchedCategoryName).copy(taskVersion = existing.version + 1)
     }
 
     private fun isSameUnidentifiedCallback(

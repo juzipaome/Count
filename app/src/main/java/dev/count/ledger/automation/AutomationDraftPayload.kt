@@ -109,6 +109,10 @@ data class AutomationDraftPayload(
     val meituanRetryObservedAt: Long? = null,
     // Pending AA drafts only. The corresponding part continues to hold the actual switch value.
     val explicitAaEndExpenseIds: Set<Long> = emptySet(),
+    val confirmedInternalTransfer: Boolean = false,
+    val aiCategory: Boolean = false,
+    val aiAccount: Boolean = false,
+    val aiToAccount: Boolean = false,
 ) {
     internal fun locationForBill(at: Long = occurredAt): BillLocation? =
         location?.takeIf { locationMeasuredAt == null || isNearBillTime(locationMeasuredAt, at) }
@@ -286,6 +290,10 @@ data class AutomationDraftPayload(
         propBool("exclude_from_budget", excludeFromBudget)
         if (receiptExpenseId != null) propLong("receipt_expense_id", receiptExpenseId)
         if (receiptAllocatedMinor != null) propLong("receipt_allocated_minor", receiptAllocatedMinor)
+        if (aiCategory) propBool("ai_category", true)
+        if (aiAccount) propBool("ai_account", true)
+        if (aiToAccount) propBool("ai_to_account", true)
+        if (confirmedInternalTransfer) propBool("confirmed_internal_transfer", true)
         if (toAccountId != null) propLong("to_account_id", toAccountId)
         propBool("receipt_end_settlement", receiptEndSettlement)
         if (receiptEndSuggested) propBool("receipt_end_suggested", true)
@@ -425,7 +433,7 @@ data class AutomationDraftPayload(
         val incomingEmpiricalAccountMatch =
             DraftFieldKeys.ACCOUNT !in editedFields &&
                 matchedAccountId != null &&
-                (accountId == null || accountSuggestedByMemory)
+                (accountId == null || accountSuggestedByMemory || aiAccount)
         val nextAccountId = when {
             DraftFieldKeys.ACCOUNT in editedFields -> accountId
             transactionType == TX_TYPE_TRANSFER && matchedAccountId != null && matchedAccountId == toAccountId -> accountId
@@ -442,6 +450,7 @@ data class AutomationDraftPayload(
         val nextToAccountId = when {
             DraftFieldKeys.TO_ACCOUNT in editedFields -> toAccountId
             transactionType != TX_TYPE_TRANSFER -> toAccountId
+            aiToAccount && matchedToAccountId != null && matchedToAccountId != nextAccountId -> matchedToAccountId
             toAccountId != null -> toAccountId
             matchedToAccountId != null && matchedToAccountId != nextAccountId -> matchedToAccountId
             else -> null
@@ -608,7 +617,15 @@ data class AutomationDraftPayload(
             amountMinor = nextAmount,
             amountStatus = nextAmountStatus,
             accountId = nextAccountId,
+            aiAccount = aiAccount && !incomingEmpiricalAccountMatch,
             toAccountId = nextToAccountId,
+            aiToAccount = aiToAccount && matchedToAccountId != nextToAccountId && DraftFieldKeys.TO_ACCOUNT !in editedFields,
+            confirmedInternalTransfer = parsed.confirmedInternalTransfer && parsed.amountMinor == nextAmount &&
+                nextToAccountId != null && nextAccountId != null && nextAccountId != nextToAccountId &&
+                ((matchedAccountId == nextAccountId && matchedToAccountId == nextToAccountId) ||
+                    (confirmedInternalTransfer && (aiAccount || aiToAccount) && nextAccountId == accountId &&
+                        nextToAccountId == toAccountId && (matchedAccountId == null || matchedAccountId == accountId) &&
+                        (matchedToAccountId == null || matchedToAccountId == toAccountId))),
             merchant = nextMerchant,
             note = nextNote,
             items = nextItems,
@@ -941,6 +958,10 @@ data class AutomationDraftPayload(
                     observedMerchant = observedMerchant,
                     linkedIdentities = linked,
                     toAccountId = optLong("to_account_id"),
+                    aiCategory = optBool("ai_category", false),
+                    aiAccount = optBool("ai_account", false),
+                    aiToAccount = optBool("ai_to_account", false),
+                    confirmedInternalTransfer = optBool("confirmed_internal_transfer", false),
                     receiptEndSettlement = optBool("receipt_end_settlement", false),
                     receiptEndSuggested = optBool("receipt_end_suggested", false),
                     receiptParts = root["receipt_parts"]?.let { raw ->

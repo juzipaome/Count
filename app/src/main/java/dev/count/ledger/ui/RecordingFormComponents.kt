@@ -76,7 +76,6 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.FabPosition
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.NumberPicker
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.Switch
@@ -669,24 +668,27 @@ internal fun DateTimePickerField(
         ) {
             Text("日期", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                NumberPicker(
+                CountNumberPicker(
                     year,
                     { year = it; day = day.coerceAtMost(YearMonth.of(it, month).lengthOfMonth()) },
+                    accessibilityLabel = "年份",
                     modifier = Modifier.weight(1.4f).testTag("$label-年份"),
                     range = 1900..2100,
                     label = { it.toString() },
                 )
-                NumberPicker(
+                CountNumberPicker(
                     month,
                     { month = it; day = day.coerceAtMost(YearMonth.of(year, it).lengthOfMonth()) },
+                    accessibilityLabel = "月份",
                     modifier = Modifier.weight(1f).testTag("$label-月份"),
                     range = 1..12,
                     wrapAround = true,
                     label = { String.format(Locale.ROOT, "%02d", it) },
                 )
-                NumberPicker(
+                CountNumberPicker(
                     day,
                     { day = it },
+                    accessibilityLabel = "日期",
                     modifier = Modifier.weight(1f).testTag("$label-日期"),
                     range = 1..YearMonth.of(year, month).lengthOfMonth(),
                     wrapAround = true,
@@ -696,18 +698,20 @@ internal fun DateTimePickerField(
             if (includeTime) {
                 Text("时间", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    NumberPicker(
+                    CountNumberPicker(
                         hour,
                         { hour = it },
+                        accessibilityLabel = "小时",
                         modifier = Modifier.weight(1f).testTag("$label-小时"),
                         range = 0..23,
                         wrapAround = true,
                         label = { String.format(Locale.ROOT, "%02d", it) },
                     )
                     Text(":", style = MiuixTheme.textStyles.body1)
-                    NumberPicker(
+                    CountNumberPicker(
                         minute,
                         { minute = it },
+                        accessibilityLabel = "分钟",
                         modifier = Modifier.weight(1f).testTag("$label-分钟"),
                         range = 0..59,
                         wrapAround = true,

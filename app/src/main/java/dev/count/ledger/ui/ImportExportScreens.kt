@@ -100,7 +100,6 @@ import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.NumberPicker
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -1956,16 +1955,18 @@ private fun YearMonthPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NumberPicker(
+                CountNumberPicker(
                     value = year,
                     onValueChange = { year = it },
+                    accessibilityLabel = "年份",
                     modifier = Modifier.weight(1.2f),
                     range = 1900..2100,
                     label = { "${it}年" },
                 )
-                NumberPicker(
+                CountNumberPicker(
                     value = month,
                     onValueChange = { month = it },
+                    accessibilityLabel = "月份",
                     modifier = Modifier.weight(1f),
                     range = 1..12,
                     wrapAround = true,

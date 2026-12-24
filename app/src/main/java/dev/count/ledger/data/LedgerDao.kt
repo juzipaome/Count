@@ -303,6 +303,11 @@ data class CheckedItem(
 
 @Dao
 interface LedgerDao {
+    @Query("""UPDATE business_transaction SET category_id=:categoryId, note=:note,
+        updated_at=:updatedAt, version=:next WHERE id=:id AND version=:version AND is_deleted=0
+        AND type IN ('EXPENSE','INCOME')""")
+    suspend fun updateReviewedFields(id: Long, version: Long, next: Long, categoryId: Long?, note: String?, updatedAt: Long): Int
+
     @Query("""UPDATE business_transaction SET location_name = :name, location_address = :address,
         latitude = :latitude, longitude = :longitude WHERE id = :id AND is_deleted = 0""")
     suspend fun updateBillLocation(id: Long, name: String?, address: String?, latitude: Double?, longitude: Double?): Int

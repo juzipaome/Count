@@ -12,6 +12,7 @@ data class MemoryRuleMatch(
 
 object MemoryRuleMatcher {
     private val whitespaceRegex = Regex("""\s+""")
+    private val genericProduct = Regex("""^(?:规格|型号|默认|商品|套餐|选项|共|等)(?:[\s:：]*[\da-z一二三四五六七八九十件项款套个]*)$""")
 
     fun normalizeMerchantKey(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -33,6 +34,23 @@ object MemoryRuleMatcher {
         if (AutomationDraftPayload.isGenericPlatformMerchant(trimmed)) return false
         val normalized = normalizeMerchantKey(trimmed) ?: return false
         return !AutomationDraftPayload.isGenericPlatformMerchant(normalized)
+    }
+
+    internal fun merchantKey(raw: String?): String? =
+        raw?.takeIf(::isEligibleAutoLearnMerchant)?.let(::normalizeMerchantKey)
+
+    internal fun productKeys(names: List<String>): Set<String> =
+        names.take(12).mapNotNull(::normalizeMerchantKey)
+            .filterTo(mutableSetOf()) { it.length >= 2 && it.any(Char::isLetter) && !genericProduct.matches(it) }
+
+    // The latest matching bills determine the preference without letting one exception replace it.
+    internal fun consistentHistoryChoice(choices: Sequence<Pair<Long, Int>>): Long? {
+        val recent = choices.take(8).toList()
+        val weights = recent.groupingBy { it.first }.fold(0) { sum, choice -> sum + choice.second }
+        val best = weights.maxByOrNull { it.value } ?: return null
+        return best.key.takeIf { winner ->
+            recent.count { it.first == winner } >= 3 && best.value * 4 >= recent.sumOf { it.second } * 3
+        }
     }
 
     fun buildSelectableCategoryIds(
@@ -81,9 +99,9 @@ object MemoryRuleMatcher {
         }
         val best = matched.minWithOrNull(
             compareBy<ClassificationRule>(
+                { if (it.origin == ClassificationRule.ORIGIN_MANUAL) 0 else 1 },
                 { if (it.matchType == ClassificationRule.MATCH_EXACT) 0 else 1 },
                 { if (it.sourcePlatform != null) 0 else 1 },
-                { if (it.origin == ClassificationRule.ORIGIN_MANUAL) 0 else 1 },
                 { -it.normalizedPattern.length },
                 { -it.updatedAt },
                 { -it.id },

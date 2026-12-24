@@ -145,7 +145,17 @@ class MainActivity : ComponentActivity() {
                             onConsumePendingTransactionNav = { pendingTransactionNav.value = null },
                             restoreNotice = app.restoreNotice,
                             onConsumeRestoreNotice = { app.restoreNotice.value = null },
-                            onAppForeground = { app.triggerAutoBackupOnAppOpenIfNeeded() },
+                            onAppForeground = {
+                                app.triggerAutoBackupOnAppOpenIfNeeded()
+                                if (app.ai.monthlyEnabled(app.currentLedgerInstanceId)) app.appScope.launch {
+                                    try {
+                                        dev.count.ledger.ui.generateMonthlyReport(app.ai, repo)
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
                         )
                     }
                 }

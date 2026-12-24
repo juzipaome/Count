@@ -572,7 +572,7 @@ internal fun AutomationSettingsPage(
             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
-                title = "分类与账户记忆",
+                title = "记账习惯",
                 summary = "${if (state.automationMemoryEnabled) "已开启" else "已暂停"} · $memoryRuleCount 条规则 · $categoryAccountPrefCount 条常用",
                 modifier = Modifier.testTag("设置-分类与账户记忆"),
                 onClick = onOpenMemoryRules,
@@ -809,7 +809,6 @@ internal fun AutomationDraftsPage(
                             val matchedAccountName = matchedAccount?.name
                             val matchedAccountType = matchedAccount?.accountType
                             val extraFlags = buildList<Pair<String, Boolean>> {
-                                if (hasAdvisory) add("疑似重复 · 待核对" to true)
                                 if (txType == WeChatPaymentParser.TX_TYPE_INCOME && shortSource.contains("收入").not()) {
                                     add("收入" to false)
                                 }
@@ -873,7 +872,7 @@ internal fun AutomationDraftsPage(
                                     if (missingAccount) null else matchedAccountType,
                                 )
                             }
-                            val extraFlagsAnnotated = if (extraFlags.isNotEmpty() || !payload?.advisoryNotice.isNullOrBlank()) {
+                            val extraFlagsAnnotated = if (extraFlags.isNotEmpty()) {
                                 buildAnnotatedString {
                                     extraFlags.forEachIndexed { partIndex, (partText, isAlert) ->
                                         if (partIndex > 0) append(" · ")
@@ -882,10 +881,6 @@ internal fun AutomationDraftsPage(
                                         } else {
                                             append(partText)
                                         }
-                                    }
-                                    payload?.advisoryNotice?.takeIf { it.isNotBlank() }?.let {
-                                        if (extraFlags.isNotEmpty()) append("\n")
-                                        append(it)
                                     }
                                 }
                             } else null
@@ -1124,6 +1119,9 @@ internal fun AutomationDraftsPage(
                                             textAlign = TextAlign.End,
                                             maxLines = 1,
                                         )
+                                    }
+                                    if (hasAdvisory) {
+                                        StatusHintPill("疑似重复 · 待核对")
                                     }
                                     if (extraFlagsAnnotated != null) {
                                         Text(

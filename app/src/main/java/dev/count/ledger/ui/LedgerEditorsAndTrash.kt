@@ -14,17 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +63,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
@@ -315,11 +312,37 @@ internal fun AccountEditor(
     var sort by rememberSaveable(original?.id) { mutableStateOf((original?.sortOrder ?: 0).toString()) }
     var localError by remember { mutableStateOf<String?>(null) }
     var lastPresetName by rememberSaveable(original?.id) { mutableStateOf<String?>(null) }
-    Column(
-        Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical()
-            .verticalScroll(rememberScrollState()).navigationBarsPadding()
-            .padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + CountUiDefaults.SectionSpacing),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+    val openingLocked = original != null && original.id in state.accountsWithEntries
+    val openingHidden = original != null && !openingLocked && state.hidden
+    RecordingForm(
+        saveLabel = "保存", enabled = !busy, error = localError,
+        amount = null, amountLabel = "", header = {},
+        save = {
+            val order = sort.toIntOrNull()
+            val tailError = BankCardTailNameHelper.validateTail4(type, cardTail4)
+            if (tailError != null) localError = tailError
+            else if (order == null) localError = "排序请填写整数"
+            else {
+                localError = null
+                val finalName = BankCardTailNameHelper.combine(name, cardTail4, type)
+                val saveAmount = if (openingHidden) Money.format(original.openingMinor) else amount
+                val saveDate = if (openingHidden) {
+                    Instant.ofEpochMilli(original.openingAt).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+                } else date
+                model.saveAccount(
+                    original = original,
+                    name = finalName,
+                    type = type,
+                    amount = saveAmount,
+                    date = saveDate,
+                    icon = icon,
+                    sort = order,
+                    preserveOpening = openingLocked || openingHidden,
+                    onSavedId = onSavedId,
+                    done = onBack,
+                )
+            }
+        },
     ) {
         FormText(name, { name = it }, "账户名称")
         AccountTypeField(type) { selectedType, preset ->
@@ -359,8 +382,6 @@ internal fun AccountEditor(
                 )
             }
         }
-        val openingLocked = original != null && original.id in state.accountsWithEntries
-        val openingHidden = original != null && !openingLocked && state.hidden
         if (openingLocked || openingHidden) {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 BasicComponent(
@@ -403,38 +424,6 @@ internal fun AccountEditor(
             sort = value
             localError = if (value.toIntOrNull() == null) localError else null
         }, "排序", KeyboardType.Number)
-        localError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-        Button(
-            colors = ButtonDefaults.buttonColorsPrimary(),
-            onClick = {
-                val order = sort.toIntOrNull()
-                val tailError = BankCardTailNameHelper.validateTail4(type, cardTail4)
-                if (tailError != null) localError = tailError
-                else if (order == null) localError = "排序请填写整数"
-                else {
-                    localError = null
-                    val finalName = BankCardTailNameHelper.combine(name, cardTail4, type)
-                    val saveAmount = if (openingHidden) Money.format(original.openingMinor) else amount
-                    val saveDate = if (openingHidden) {
-                        Instant.ofEpochMilli(original.openingAt).atZone(ZoneId.systemDefault()).toLocalDate().toString()
-                    } else date
-                    model.saveAccount(
-                        original = original,
-                        name = finalName,
-                        type = type,
-                        amount = saveAmount,
-                        date = saveDate,
-                        icon = icon,
-                        sort = order,
-                        preserveOpening = openingLocked || openingHidden,
-                        onSavedId = onSavedId,
-                        done = onBack,
-                    )
-                }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("保存") }
         if (original != null) Button(
             onClick = {
                 if (original.archived) {
@@ -478,6 +467,8 @@ internal fun CategoryEditor(
     var sort by rememberSaveable(original?.id) { mutableStateOf((original?.sortOrder ?: 0).toString()) }
     var localError by remember { mutableStateOf<String?>(null) }
     val hasChildren = original != null && state.categories.any { it.parentId == original.id }
+    // The outgoing editor remains composed during the back transition.
+    var saved by remember(original?.id) { mutableStateOf(false) }
     var directionLockReason by remember(original?.id, hasChildren) {
         mutableStateOf<String?>(if (hasChildren) "已有二级分类，不能修改收支方向" else null)
     }
@@ -487,11 +478,17 @@ internal fun CategoryEditor(
     val parents = listOf("none" to "无，作为一级分类") +
         state.categories.filter { it.parentId == null && it.direction == direction && !it.archived && it.id != original?.id }
             .map { it.id.toString() to it.name }
-    Column(
-        Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical()
-            .verticalScroll(rememberScrollState()).navigationBarsPadding()
-            .padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + CountUiDefaults.SectionSpacing),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+    RecordingForm(
+        saveLabel = "保存", enabled = !busy && !saved, error = localError,
+        amount = null, amountLabel = "", header = {},
+        save = {
+            val order = sort.toIntOrNull()
+            if (order == null) localError = "排序请填写整数"
+            else if (!saved) model.saveCategory(original, name, direction, parent.toLongOrNull(), icon, order) {
+                saved = true
+                onBack()
+            }
+        },
     ) {
         FormText(name, { name = it }, "分类名称")
         val lockReason = directionLockReason
@@ -504,7 +501,19 @@ internal fun CategoryEditor(
                 )
             }
         } else {
-            ChoiceField("方向", direction, listOf("EXPENSE" to "支出", "INCOME" to "收入")) { direction = it; parent = "none" }
+            GlassTabRow(
+                tabs = listOf("支出", "收入"),
+                selectedIndex = if (direction == "EXPENSE") 0 else 1,
+                onSelect = {
+                    val next = if (it == 0) "EXPENSE" else "INCOME"
+                    if (direction != next) {
+                        direction = next
+                        parent = "none"
+                    }
+                },
+                backdrop = null,
+                modifier = Modifier.fillMaxWidth().testTag("分类编辑方向"),
+            )
         }
         if (hasChildren) {
             Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -519,17 +528,6 @@ internal fun CategoryEditor(
         }
         IconPickerField("图标", icon, defaultGroup = "推荐") { icon = it }
         FormText(sort, { sort = it; if (it.toIntOrNull() != null) localError = null }, "排序", KeyboardType.Number)
-        localError?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-        Button(
-            colors = ButtonDefaults.buttonColorsPrimary(),
-            onClick = {
-                val order = sort.toIntOrNull()
-                if (order == null) localError = "排序请填写整数"
-                else model.saveCategory(original, name, direction, parent.toLongOrNull(), icon, order, onBack)
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("保存") }
         if (original != null) Button(
             onClick = {
                 if (original.archived) {

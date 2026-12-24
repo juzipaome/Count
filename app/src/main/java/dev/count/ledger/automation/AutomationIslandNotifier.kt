@@ -137,7 +137,11 @@ object AutomationIslandNotifier {
             PendingIntent.getBroadcast(
                 appContext,
                 requestCodeFor(effectiveLedgerId, alert.taskId, REQUEST_CODE_PRIMARY),
-                createQuickConfirmIntent(appContext, alert.taskId, effectiveLedgerId),
+                createQuickConfirmIntent(appContext, alert.taskId, effectiveLedgerId).apply {
+                    // Distinct immutable actions prevent a queued tap from accepting a newer notification.
+                    identifier = alert.taskVersion.toString()
+                    putExtra(AutomationAlertActionReceiver.EXTRA_CONFIRMATION, alert.confirmationFields())
+                },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         } else {

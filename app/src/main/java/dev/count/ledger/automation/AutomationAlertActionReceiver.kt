@@ -26,7 +26,9 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_LATER -> handleIgnoreDraft(appContext, taskId, expectedLedgerId)
             ACTION_RESOLVE_SAME -> handleResolveSameDraft(appContext, taskId, expectedLedgerId)
-            ACTION_QUICK_CONFIRM -> handleQuickConfirm(appContext, taskId, expectedLedgerId)
+            ACTION_QUICK_CONFIRM -> handleQuickConfirm(
+                appContext, taskId, expectedLedgerId, intent.getStringExtra(EXTRA_CONFIRMATION).orEmpty(),
+            )
         }
     }
 
@@ -132,7 +134,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun handleQuickConfirm(appContext: Context, taskId: String, expectedLedgerId: String) {
+    private fun handleQuickConfirm(appContext: Context, taskId: String, expectedLedgerId: String, expectedFields: String) {
         val app = appContext as? LedgerApplication
         if (app == null) {
             AutomationIslandNotifier.showNeedsReview(
@@ -153,7 +155,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
         val pendingResult: PendingResult? = goAsync()
         receiverScope.launch {
             try {
-                executeQuickConfirm(app, taskId, expectedLedgerId)
+                executeQuickConfirm(app, taskId, expectedLedgerId, expectedFields)
             } finally {
                 pendingResult?.finish()
             }
@@ -164,6 +166,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
         app: LedgerApplication,
         taskId: String,
         expectedLedgerId: String,
+        expectedFields: String? = null,
     ) {
         executeQuickConfirm(
             appContext = app.applicationContext ?: app,
@@ -173,6 +176,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
             isRestoreInProgress = { app.isRestoreInProgress },
             taskId = taskId,
             expectedLedgerId = expectedLedgerId,
+            expectedFields = expectedFields,
         )
     }
 
@@ -184,6 +188,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
         isRestoreInProgress: () -> Boolean,
         taskId: String,
         expectedLedgerId: String,
+        expectedFields: String? = null,
     ) {
         if (!writeGate.tryEnterWrite()) {
             AutomationIslandNotifier.cancelForTask(appContext, taskId, expectedLedgerId)
@@ -209,7 +214,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
                 }
                 return
             }
-            when (val result = repo.recognition.quickConfirmDraft(taskId)) {
+            when (val result = repo.recognition.quickConfirmDraft(taskId, expectedFields = expectedFields)) {
                 is QuickConfirmResult.Saved -> {
                     AutomationIslandNotifier.showSavedConfirmation(
                         context = appContext,
@@ -278,6 +283,7 @@ class AutomationAlertActionReceiver : BroadcastReceiver() {
         const val ACTION_LATER = "dev.count.ledger.action.AUTOMATION_ALERT_LATER"
         const val ACTION_RESOLVE_SAME = "dev.count.ledger.action.AUTOMATION_ALERT_RESOLVE_SAME"
         const val ACTION_QUICK_CONFIRM = "dev.count.ledger.action.AUTOMATION_ALERT_QUICK_CONFIRM"
+        const val EXTRA_CONFIRMATION = "dev.count.ledger.extra.CONFIRMATION"
         const val EXTRA_TASK_ID = "dev.count.ledger.extra.ALERT_TASK_ID"
         const val EXTRA_LEDGER_INSTANCE_ID = "dev.count.ledger.extra.ALERT_LEDGER_INSTANCE_ID"
 

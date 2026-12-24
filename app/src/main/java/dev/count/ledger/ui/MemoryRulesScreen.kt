@@ -1,5 +1,6 @@
 package dev.count.ledger.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,13 +16,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,8 +41,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.data.Account
+import dev.count.ledger.data.Category
 import dev.count.ledger.data.CategoryAccountPreference
 import dev.count.ledger.data.ClassificationRule
+import dev.count.ledger.data.HabitSettings
+import dev.count.ledger.data.LearnedHabit
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -55,6 +64,8 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
@@ -64,6 +75,9 @@ import top.yukonga.miuix.kmp.utils.pagerGestureOverride
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private enum class ClearMemoryMode { AUTO_ONLY, ALL }
+private enum class HabitPage(val title: String) {
+    FIXED("记账习惯"), LEARNED("学习结果"), EXCLUDED("不参与学习的商户"), LEGACY("旧版学习记录"),
+}
 
 @Composable
 internal fun MemoryRulesRoute(
@@ -74,9 +88,46 @@ internal fun MemoryRulesRoute(
     onShowMessage: (String) -> Unit,
     onShowUndo: (String, () -> Unit) -> Unit,
 ) {
-    val rules by model.classificationRules.collectAsStateWithLifecycle()
-    val prefs by model.categoryAccountPreferenceList.collectAsStateWithLifecycle()
+    val allRules by model.classificationRules.collectAsStateWithLifecycle()
+    val allPrefs by model.categoryAccountPreferenceList.collectAsStateWithLifecycle()
+    val settings by model.habitSettings.collectAsStateWithLifecycle(HabitSettings(true, true, emptySet()))
+    var habitPage by rememberSaveable { mutableStateOf(HabitPage.FIXED) }
+    var selectedMerchant by rememberSaveable { mutableStateOf<String?>(null) }
+    var learnedSearch by rememberSaveable { mutableStateOf("") }
+    var excludedSearch by rememberSaveable { mutableStateOf("") }
+    var habitSearchExpanded by remember(habitPage) { mutableStateOf(false) }
+    var learnedHabits by remember { mutableStateOf<List<LearnedHabit>?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var refreshHabits by remember { mutableIntStateOf(0) }
+    var pendingForget by remember { mutableStateOf<String?>(null) }
+    var lastForget by remember { mutableStateOf("") }
+    val rulesAreLegacy = habitPage == HabitPage.LEGACY
+    val rules = allRules.filter { (it.origin != ClassificationRule.ORIGIN_MANUAL) == rulesAreLegacy }
+    val prefs = allPrefs.filter { (it.origin != ClassificationRule.ORIGIN_MANUAL) == rulesAreLegacy }
+    fun back() {
+        when {
+            selectedMerchant != null -> selectedMerchant = null
+            habitPage == HabitPage.LEGACY -> habitPage = HabitPage.LEARNED
+            habitPage != HabitPage.FIXED -> habitPage = HabitPage.FIXED
+            else -> onBack()
+        }
+    }
+    LaunchedEffect(habitPage, settings.excluded, refreshHabits) {
+        if (habitPage != HabitPage.LEARNED) return@LaunchedEffect
+        loadFailed = false
+        try {
+            learnedHabits = model.learnedHabits()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadFailed = true
+        }
+    }
     val pagerState = rememberPagerState { 2 }
+    val fixedRulesListState = rememberLazyListState()
+    val fixedPrefsListState = rememberLazyListState()
+    val legacyRulesListState = rememberLazyListState()
+    val legacyPrefsListState = rememberLazyListState()
     val pagerNav = rememberMainPagerState(pagerState)
     val fling = PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = PagerNavigationSpringSpec)
 
@@ -98,6 +149,7 @@ internal fun MemoryRulesRoute(
     var prefSheetError by remember { mutableStateOf<String?>(null) }
 
     var pendingClearMode by remember { mutableStateOf<ClearMemoryMode?>(null) }
+    BackHandler(habitPage != HabitPage.FIXED && !showRuleSheet && !showPrefSheet && pendingForget == null) { back() }
 
     var ruleSearch by rememberSaveable { mutableStateOf("") }
     var ruleSearchExpanded by remember { mutableStateOf(false) }
@@ -185,10 +237,98 @@ internal fun MemoryRulesRoute(
         showPrefSheet = true
     }
 
+    val habitControls: @Composable () -> Unit = {
+        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "启用分类与账户记忆",
+                summary = "记住常用分类和账户。关闭后停止学习和预填，保留已有规则",
+                modifier = Modifier.testTag("分类与账户记忆开关状态"),
+                enabled = !busy,
+                onClick = { model.setAutomationMemoryEnabled(!state.automationMemoryEnabled) },
+                endActions = {
+                    Switch(
+                        checked = state.automationMemoryEnabled,
+                        enabled = !busy,
+                        onCheckedChange = { model.setAutomationMemoryEnabled(it) },
+                        modifier = Modifier
+                            .testTag("开关-分类与账户记忆")
+                            .semantics {
+                                contentDescription = "启用分类与账户记忆"
+                                stateDescription = if (state.automationMemoryEnabled) "已开启" else "已关闭"
+                            },
+                    )
+                },
+            )
+            AnimatedVisibility(visible = state.automationMemoryEnabled) {
+                Column {
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    SwitchPreference(
+                        title = "自动推荐分类",
+                        summary = "在草稿中推荐或预填分类",
+                        checked = settings.categories,
+                        enabled = !busy,
+                        insideMargin = CountUiDefaults.RowPadding,
+                        onCheckedChange = model::setHabitCategoryRecommendations,
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    SwitchPreference(
+                        title = "自动推荐付款账户",
+                        summary = "付款方式明确时优先采用付款信息",
+                        checked = settings.accounts,
+                        enabled = !busy,
+                        insideMargin = CountUiDefaults.RowPadding,
+                        onCheckedChange = model::setHabitAccountRecommendations,
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "智能分类匹配",
+                        summary = "没有个人规则匹配时，根据商户和商品关键词推荐分类",
+                        modifier = Modifier.testTag("内置关键词兜底开关状态"),
+                        enabled = !busy,
+                        onClick = { model.setBuiltinCategoryLexiconEnabled(!state.builtinCategoryLexiconEnabled) },
+                        endActions = {
+                            Switch(
+                                checked = state.builtinCategoryLexiconEnabled,
+                                enabled = !busy,
+                                onCheckedChange = { model.setBuiltinCategoryLexiconEnabled(it) },
+                                modifier = Modifier
+                                    .testTag("开关-内置关键词兜底")
+                                    .semantics {
+                                        contentDescription = "智能分类匹配"
+                                        stateDescription = if (state.builtinCategoryLexiconEnabled) "已开启" else "已关闭"
+                                    },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
+        SectionTitle("自动学习")
+        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+            ArrowPreference(
+                title = "查看学习结果",
+                insideMargin = CountUiDefaults.RowPadding,
+                onClick = { habitPage = HabitPage.LEARNED },
+            )
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            ArrowPreference(
+                title = "不参与学习的商户",
+                insideMargin = CountUiDefaults.RowPadding,
+                onClick = { habitPage = HabitPage.EXCLUDED },
+            )
+        }
+        Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
+        SectionTitle("我的偏好")
+    }
+
     SecondaryPage(
-        title = "分类与账户记忆",
-        onBack = onBack,
-        actions = {
+        title = selectedMerchant?.ifBlank { "无商户" } ?: habitPage.title,
+        onBack = ::back,
+        actions = actions@{
+            if (habitPage != HabitPage.FIXED) return@actions
             CountGlassIconButton(
                 onClick = {
                     if (pagerNav.selectedPage == 0) openNewRuleSheet() else openNewPrefSheet()
@@ -203,7 +343,7 @@ internal fun MemoryRulesRoute(
                 entry = DropdownEntry(
                     items = listOf(
                         DropdownItem(
-                            text = "清空自动学习规则（保留手动规则）",
+                            text = "清空自动学习规则（保留固定偏好）",
                             onClick = { pendingClearMode = ClearMemoryMode.AUTO_ONLY },
                         ),
                         DropdownItem(
@@ -216,7 +356,7 @@ internal fun MemoryRulesRoute(
                 Icon(MiuixIcons.Symbol.More.toImageVector(), contentDescription = "记忆规则操作", modifier = Modifier.size(CountUiDefaults.GlassActionGlyphSize))
             }
         },
-    ) {
+    ) page@{
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -227,56 +367,43 @@ internal fun MemoryRulesRoute(
                 ),
             verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
         ) {
-            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = "启用分类与账户记忆",
-                    summary = "记住常用分类和账户。关闭后停止学习和预填，保留已有规则",
-                    modifier = Modifier.testTag("分类与账户记忆开关状态"),
-                    enabled = !busy,
-                    onClick = { model.setAutomationMemoryEnabled(!state.automationMemoryEnabled) },
-                    endActions = {
-                        Switch(
-                            checked = state.automationMemoryEnabled,
-                            enabled = !busy,
-                            onCheckedChange = { model.setAutomationMemoryEnabled(it) },
-                            modifier = Modifier
-                                .testTag("开关-分类与账户记忆")
-                                .semantics {
-                                    contentDescription = "启用分类与账户记忆"
-                                    stateDescription = if (state.automationMemoryEnabled) "已开启" else "已关闭"
-                                },
-                        )
+            if (habitPage == HabitPage.LEARNED || habitPage == HabitPage.EXCLUDED) {
+                HabitLearningContent(
+                    excludedView = habitPage == HabitPage.EXCLUDED,
+                    settings = settings,
+                    habits = learnedHabits,
+                    loadFailed = loadFailed,
+                    busy = busy,
+                    query = if (habitPage == HabitPage.EXCLUDED) excludedSearch else learnedSearch,
+                    onQueryChange = {
+                        if (habitPage == HabitPage.EXCLUDED) excludedSearch = it else learnedSearch = it
                     },
+                    searchExpanded = habitSearchExpanded,
+                    onSearchExpandedChange = { habitSearchExpanded = it },
+                    selectedMerchant = selectedMerchant,
+                    onSelect = { selectedMerchant = it },
+                    onLegacy = { habitPage = HabitPage.LEGACY },
+                    onRetry = { refreshHabits++ },
+                    onForget = { pendingForget = it },
+                    onExclude = { merchant, excluded ->
+                        model.setMerchantExcluded(merchant, excluded) {
+                            selectedMerchant = null
+                            refreshHabits++
+                        }
+                    },
+                    onFixCategory = { habit ->
+                        val category = categoriesById[habit.categoryId]
+                        openNewRuleSheet()
+                        ruleDirection = category?.direction ?: "EXPENSE"
+                        ruleMatchType = ClassificationRule.MATCH_EXACT
+                        rulePattern = habit.merchant
+                        ruleCategoryId = category?.id
+                    },
+                    categoriesById = categoriesById,
+                    accountsById = accountsById,
                 )
-                AnimatedVisibility(visible = state.automationMemoryEnabled) {
-                    Column {
-                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                        BasicComponent(
-                            insideMargin = CountUiDefaults.RowPadding,
-                            title = "智能分类匹配",
-                            summary = "没有个人规则匹配时，根据商户和商品关键词推荐分类",
-                            modifier = Modifier.testTag("内置关键词兜底开关状态"),
-                            enabled = !busy,
-                            onClick = { model.setBuiltinCategoryLexiconEnabled(!state.builtinCategoryLexiconEnabled) },
-                            endActions = {
-                                Switch(
-                                    checked = state.builtinCategoryLexiconEnabled,
-                                    enabled = !busy,
-                                    onCheckedChange = { model.setBuiltinCategoryLexiconEnabled(it) },
-                                    modifier = Modifier
-                                        .testTag("开关-内置关键词兜底")
-                                        .semantics {
-                                            contentDescription = "智能分类匹配"
-                                            stateDescription = if (state.builtinCategoryLexiconEnabled) "已开启" else "已关闭"
-                                        },
-                                )
-                            },
-                        )
-                    }
-                }
+                return@page
             }
-
             GlassTabRow(
                 tabs = listOf("商户与关键词", "小类常用账户"),
                 selectedIndex = pagerNav.selectedPage,
@@ -333,6 +460,7 @@ internal fun MemoryRulesRoute(
                             label = "搜索商户、关键词、分类或备注",
                         )
                         LazyColumn(
+                            state = if (rulesAreLegacy) legacyRulesListState else fixedRulesListState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .scrollEndHaptic()
@@ -341,6 +469,7 @@ internal fun MemoryRulesRoute(
                             contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + countBottomPadding()),
                             verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
                         ) {
+                            if (!rulesAreLegacy) item(key = "habit-controls") { habitControls() }
                             if (filteredRules.isEmpty()) {
                                 item(key = "empty-rules") {
                                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -348,7 +477,7 @@ internal fun MemoryRulesRoute(
                                             insideMargin = CountUiDefaults.RowPadding,
                                             title = if (query.isEmpty()) "暂无商户或关键词规则" else "未找到匹配的记忆规则",
                                             summary = if (query.isEmpty()) {
-                                                "确认入账后自动学习，也可点右上角「＋」添加规则。"
+                                                "点击右上角「＋」固定分类或备注。".takeUnless { rulesAreLegacy }
                                             } else {
                                                 "可更换关键词或清空搜索条件查看全部规则。"
                                             },
@@ -375,7 +504,7 @@ internal fun MemoryRulesRoute(
                                             val platformLabel = rule.sourcePlatform?.let {
                                                 AutomationPlatform.fromId(it)?.shortName ?: it
                                             } ?: "全部平台"
-                                            val originLabel = if (rule.origin == ClassificationRule.ORIGIN_MANUAL) "手动" else "自动学习"
+                                            val originLabel = if (rulesAreLegacy) "旧版记录" else "已固定"
                                             val summaryText = listOfNotNull(
                                                 "$dirLabel · $matchLabel · $platformLabel",
                                                 "分类：$categoryLabel",
@@ -445,6 +574,7 @@ internal fun MemoryRulesRoute(
                             label = "搜索分类或账户名称",
                         )
                         LazyColumn(
+                            state = if (rulesAreLegacy) legacyPrefsListState else fixedPrefsListState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .scrollEndHaptic()
@@ -453,6 +583,7 @@ internal fun MemoryRulesRoute(
                             contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + countBottomPadding()),
                             verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
                         ) {
+                            if (!rulesAreLegacy) item(key = "habit-controls") { habitControls() }
                             if (filteredPrefs.isEmpty()) {
                                 item(key = "empty-prefs") {
                                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -460,7 +591,7 @@ internal fun MemoryRulesRoute(
                                             insideMargin = CountUiDefaults.RowPadding,
                                             title = if (query.isEmpty()) "暂无常用账户记忆" else "未找到匹配的常用账户",
                                             summary = if (query.isEmpty()) {
-                                                "每次记账或确认自动草稿后，会记录该分类常用的资产账户；也可点击右上角「+」手动指定。"
+                                                "点击右上角「＋」固定分类的常用账户。".takeUnless { rulesAreLegacy }
                                             } else {
                                                 "可更换关键词或清空搜索条件查看全部记录。"
                                             },
@@ -493,7 +624,7 @@ internal fun MemoryRulesRoute(
                                                 else -> account.name
                                             }
                                             val dirLabel = if (dir == "INCOME") "收入" else "支出"
-                                            val originLabel = if (pref.origin == ClassificationRule.ORIGIN_MANUAL) "手动" else "自动学习"
+                                            val originLabel = if (rulesAreLegacy) "旧版记录" else "已固定"
                                             BasicComponent(
                                                 insideMargin = CountUiDefaults.RowPadding,
                                                 title = categoryLabel,
@@ -765,15 +896,41 @@ internal fun MemoryRulesRoute(
         }
     }
 
+    pendingForget?.let { lastForget = it }
+    CountGlassDialog(
+        show = pendingForget != null,
+        title = "忘记学习结果",
+        summary = "清除「${lastForget.ifBlank { "无商户" }}」的已学习习惯。固定偏好和账单会保留。",
+        onDismissRequest = { pendingForget = null },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            CountDialogButton("取消", onClick = { pendingForget = null }, modifier = Modifier.weight(1f))
+            CountDialogButton(
+                text = "忘记",
+                enabled = !busy,
+                role = GlassDialogButtonRole.Destructive,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val merchant = pendingForget ?: lastForget
+                    pendingForget = null
+                    model.forgetMerchantHabit(merchant) {
+                        selectedMerchant = null
+                        refreshHabits++
+                    }
+                },
+            )
+        }
+    }
+
     pendingClearMode?.let { clearMode ->
         val includeManual = clearMode == ClearMemoryMode.ALL
         CountGlassDialog(
             show = true,
             title = if (includeManual) "清空全部记忆规则" else "清空自动学习规则",
             summary = if (includeManual) {
-                "将清除所有手动与自动学习的商户规则及常用账户记忆，不影响已保存的正式账单。"
+                "清除固定偏好与自动学习结果。账单和排除的商户会保留。"
             } else {
-                "将清除自动学习的商户规则与常用账户记忆，手动新增或编辑锁定的规则会保留，不影响已保存的正式账单。"
+                "清除当前及旧版的自动学习结果。固定偏好、账单和排除的商户会保留。"
             },
             onDismissRequest = { pendingClearMode = null },
         ) {
@@ -792,10 +949,173 @@ internal fun MemoryRulesRoute(
                     onClick = {
                         pendingClearMode = null
                         model.clearMemoryRules(includeManual = includeManual) {
+                            learnedHabits = null
                             onShowMessage(if (includeManual) "已清空全部记忆规则" else "已清空自动学习规则")
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+internal fun habitMatchesQuery(merchant: String, category: String?, account: String?, query: String): Boolean =
+    listOfNotNull(merchant.ifBlank { "无商户" }, category, account).any { it.contains(query.trim(), ignoreCase = true) }
+
+@Composable
+private fun HabitLearningContent(
+    excludedView: Boolean,
+    settings: HabitSettings,
+    habits: List<LearnedHabit>?,
+    loadFailed: Boolean,
+    busy: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searchExpanded: Boolean,
+    onSearchExpandedChange: (Boolean) -> Unit,
+    selectedMerchant: String?,
+    onSelect: (String) -> Unit,
+    onLegacy: () -> Unit,
+    onRetry: () -> Unit,
+    onForget: (String) -> Unit,
+    onExclude: (String, Boolean) -> Unit,
+    onFixCategory: (LearnedHabit) -> Unit,
+    categoriesById: Map<Long, Category>,
+    accountsById: Map<Long, Account>,
+) {
+    fun categoryName(habit: LearnedHabit) = habit.categoryId?.let(categoriesById::get)?.name
+    fun accountName(habit: LearnedHabit) = habit.accountId?.let(accountsById::get)?.name
+    val selected = selectedMerchant?.let { merchant -> habits?.firstOrNull { it.merchant == merchant } }
+    if (selectedMerchant == null) {
+        CountSearchBar(
+            query = query,
+            onQueryChange = onQueryChange,
+            expanded = searchExpanded,
+            onExpandedChange = onSearchExpandedChange,
+            label = if (excludedView) "搜索商户" else "搜索商户、商品、备注、分类或账户",
+        )
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().imePadding(),
+        contentPadding = PaddingValues(bottom = CountUiDefaults.SectionSpacing + countBottomPadding()),
+        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+    ) {
+        when {
+            excludedView -> {
+                val excluded = settings.excluded.sorted().filter { habitMatchesQuery(it, null, null, query) }
+                if (excluded.isEmpty()) item {
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        BasicComponent(
+                            title = if (query.isBlank()) "暂无排除商户" else "未找到匹配的商户",
+                            insideMargin = CountUiDefaults.RowPadding,
+                        )
+                    }
+                }
+                items(excluded, key = { it }) { merchant ->
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        BasicComponent(
+                            title = merchant,
+                            insideMargin = CountUiDefaults.RowPadding,
+                            endActions = {
+                                TextButton(text = "恢复学习", enabled = !busy, onClick = { onExclude(merchant, false) })
+                            },
+                        )
+                    }
+                }
+            }
+            selected != null -> {
+                item {
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        BasicComponent(
+                            title = "分类",
+                            summary = categoryName(selected) ?: "暂无稳定分类",
+                            insideMargin = CountUiDefaults.RowPadding,
+                        )
+                        BasicComponent(
+                            title = "付款账户",
+                            summary = accountName(selected) ?: "暂无稳定账户",
+                            insideMargin = CountUiDefaults.RowPadding,
+                        )
+                        BasicComponent(title = "学习依据", summary = "来自 ${selected.sampleCount} 笔相关历史", insideMargin = CountUiDefaults.RowPadding)
+                        if (selected.merchant.isNotBlank() && categoryName(selected) != null) {
+                            ArrowPreference(title = "固定分类", enabled = !busy, insideMargin = CountUiDefaults.RowPadding, onClick = { onFixCategory(selected) })
+                        }
+                        if (selected.merchant.isNotBlank()) {
+                            ArrowPreference(title = "此商户不参与学习", enabled = !busy, insideMargin = CountUiDefaults.RowPadding, onClick = { onExclude(selected.merchant, true) })
+                        }
+                        ArrowPreference(title = "忘记学习结果", enabled = !busy, insideMargin = CountUiDefaults.RowPadding, onClick = { onForget(selected.merchant) })
+                    }
+                }
+                items(selected.examples) { example ->
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        BasicComponent(
+                            title = example.description.ifBlank { example.date },
+                            summary = listOfNotNull(
+                                example.date.takeIf { example.description.isNotBlank() },
+                                categoriesById[example.categoryId]?.name,
+                                accountsById[example.accountId]?.name,
+                            ).joinToString(" · "),
+                            insideMargin = CountUiDefaults.RowPadding,
+                        )
+                    }
+                }
+            }
+            selectedMerchant != null -> item {
+                Card(insideMargin = PaddingValues(0.dp)) {
+                    BasicComponent(
+                        title = if (habits == null && !loadFailed) "正在读取学习结果" else "该学习结果已不可用",
+                        insideMargin = CountUiDefaults.RowPadding,
+                    )
+                }
+            }
+            else -> {
+                val filtered = habits.orEmpty().filter { habit ->
+                    habitMatchesQuery(habit.merchant, categoryName(habit), accountName(habit), query) ||
+                        habit.examples.any { it.description.contains(query.trim(), ignoreCase = true) }
+                }
+                if (loadFailed) item {
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        ArrowPreference(
+                            title = "学习结果读取失败，重试",
+                            insideMargin = CountUiDefaults.RowPadding,
+                            onClick = onRetry,
+                        )
+                    }
+                } else if (filtered.isEmpty()) item {
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        BasicComponent(
+                            title = when {
+                                habits == null -> "正在读取学习结果"
+                                query.isNotBlank() -> "未找到匹配的学习结果"
+                                else -> "暂无学习结果"
+                            },
+                            insideMargin = CountUiDefaults.RowPadding,
+                        )
+                    }
+                }
+                items(filtered, key = { "merchant:${it.merchant}" }) { habit ->
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        ArrowPreference(
+                            title = habit.merchant.ifBlank { "无商户" },
+                            summary = listOfNotNull(
+                                categoryName(habit)?.let { "通常记为$it" },
+                                accountName(habit)?.let { "常用$it" },
+                            ).joinToString(" · ").ifBlank { "暂未形成稳定习惯" },
+                            insideMargin = CountUiDefaults.RowPadding,
+                            onClick = { onSelect(habit.merchant) },
+                        )
+                    }
+                }
+                item(key = "legacy") {
+                    Card(insideMargin = PaddingValues(0.dp)) {
+                        ArrowPreference(
+                            title = "旧版学习记录",
+                            summary = "查看以前保存的分类和常用账户规则",
+                            insideMargin = CountUiDefaults.RowPadding,
+                            onClick = onLegacy,
+                        )
+                    }
+                }
             }
         }
     }

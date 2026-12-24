@@ -1,6 +1,7 @@
 package dev.count.ledger.data
 
 import androidx.room.Dao
+import androidx.room.ColumnInfo
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -14,6 +15,38 @@ interface MemoryRuleDao {
 
     @Query("SELECT * FROM classification_rule ORDER BY updated_at DESC, id DESC")
     suspend fun allClassificationRules(): List<ClassificationRule>
+
+    @Query("SELECT * FROM classification_rule WHERE direction = :direction AND origin = 'MANUAL'")
+    suspend fun manualClassificationRules(direction: String): List<ClassificationRule>
+
+    @Query("SELECT COALESCE(MAX(id), 0) FROM business_transaction")
+    suspend fun lastTransactionId(): Long
+
+    @Query(
+        """SELECT t.id, t.occurred_at, t.utc_offset_min, t.category_id, t.merchant, t.note, t.source, e.account_id,
+                  r.source_package, r.parsed_json
+           FROM (
+               SELECT id, category_id, merchant, note, source, occurred_at, utc_offset_min
+               FROM business_transaction
+               WHERE is_deleted = 0 AND type = :direction AND id > :forgottenThrough
+               ORDER BY occurred_at DESC, id DESC
+               LIMIT 120
+           ) AS t
+           LEFT JOIN account_entry e ON e.transaction_id = t.id AND e.role = 'SINGLE'
+           LEFT JOIN recognition_task r ON r.id = (
+               SELECT task.id FROM recognition_task task
+               WHERE task.saved_transaction_id = t.id AND task.state = 'SAVED'
+               ORDER BY task.base_transaction_version IS NULL, task.created_at, task.id LIMIT 1
+           )
+           ORDER BY t.occurred_at DESC, t.id DESC""",
+    )
+    suspend fun recentHistory(direction: String, forgottenThrough: Long): List<MemoryHistoryRow>
+
+    @Query(
+        """SELECT transaction_id, product_name FROM transaction_item
+           WHERE transaction_id IN (:ids) AND line_no <= 12""",
+    )
+    suspend fun recentHistoryProducts(ids: List<Long>): List<MemoryHistoryProduct>
 
     @Query("SELECT * FROM classification_rule WHERE id = :id LIMIT 1")
     suspend fun classificationRule(id: Long): ClassificationRule?
@@ -73,3 +106,21 @@ interface MemoryRuleDao {
     @Query("DELETE FROM category_account_preference")
     suspend fun deleteAllCategoryAccountPreferences(): Int
 }
+
+data class MemoryHistoryRow(
+    val id: Long,
+    @ColumnInfo(name = "occurred_at") val occurredAt: Long,
+    @ColumnInfo(name = "utc_offset_min") val utcOffsetMin: Int,
+    @ColumnInfo(name = "category_id") val categoryId: Long?,
+    val merchant: String?,
+    val note: String?,
+    val source: String,
+    @ColumnInfo(name = "account_id") val accountId: Long?,
+    @ColumnInfo(name = "source_package") val sourcePackage: String?,
+    @ColumnInfo(name = "parsed_json") val parsedJson: String?,
+)
+
+data class MemoryHistoryProduct(
+    @ColumnInfo(name = "transaction_id") val transactionId: Long,
+    @ColumnInfo(name = "product_name") val productName: String,
+)

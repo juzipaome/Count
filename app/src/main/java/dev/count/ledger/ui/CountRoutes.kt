@@ -19,6 +19,10 @@ sealed interface CountRoute : NavKey {
     @Serializable data object Licenses : CountRoute
     @Serializable data object Trash : CountRoute
 
+    @Serializable data class AiChat(val scope: AiStatsScope) : CountRoute
+    @Serializable data object CategoryAudit : CountRoute
+    @Serializable data object AiSettings : CountRoute
+    @Serializable data class AiReview(val filtered: Boolean = false, val transactionId: Long? = null) : CountRoute
     @Serializable data object AutomationSettings : CountRoute
     @Serializable data object AutomationMemory : CountRoute
     @Serializable data object AutomationDrafts : CountRoute

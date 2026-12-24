@@ -50,6 +50,7 @@ class AutomationOverlayController(private val appContext: Context) {
     private var showRequestToken = 0L
     private var pendingTaskId: String? = null
     private var pendingLedgerInstanceId: String? = null
+    private var pendingAlert: AutomationDraftAlert? = null
 
     fun showDraftPopup(draft: IngestResult.CreatedDraft) {
         showDraftPopup(draft.toAlert(), isUpdate = false)
@@ -72,8 +73,16 @@ class AutomationOverlayController(private val appContext: Context) {
             if (app != null && effectiveLedgerId != null && app.currentLedgerInstanceId != effectiveLedgerId) return@post
             val existing = attachedBinding
             if (isUpdate) {
-                if (existing == null ||
-                    existing.taskId != alert.taskId ||
+                if (existing == null) {
+                    if (pendingTaskId == alert.taskId &&
+                        pendingLedgerInstanceId == effectiveLedgerId &&
+                        (app == null || app.databaseGeneration.value == effectiveGen)
+                    ) {
+                        pendingAlert = alert
+                    }
+                    return@post
+                }
+                if (existing.taskId != alert.taskId ||
                     existing.dbGeneration != effectiveGen ||
                     (effectiveLedgerId != null && existing.ledgerInstanceId != effectiveLedgerId)
                 ) {
@@ -92,9 +101,11 @@ class AutomationOverlayController(private val appContext: Context) {
             val token = ++showRequestToken
             pendingTaskId = alert.taskId
             pendingLedgerInstanceId = effectiveLedgerId
+            pendingAlert = alert
             if (app == null) {
                 pendingTaskId = null
                 pendingLedgerInstanceId = null
+                pendingAlert = null
                 showLoadedSheet(alert, options = null, dbGeneration = effectiveGen, ledgerInstanceId = effectiveLedgerId)
                 return@post
             }
@@ -120,11 +131,14 @@ class AutomationOverlayController(private val appContext: Context) {
                     ) {
                         pendingTaskId = null
                         pendingLedgerInstanceId = null
+                        pendingAlert = null
                         return@post
                     }
+                    val latestAlert = pendingAlert?.takeIf { it.taskId == alert.taskId } ?: alert
                     pendingTaskId = null
                     pendingLedgerInstanceId = null
-                    showLoadedSheet(alert, options, dbGeneration = effectiveGen, ledgerInstanceId = effectiveLedgerId)
+                    pendingAlert = null
+                    showLoadedSheet(latestAlert, options, dbGeneration = effectiveGen, ledgerInstanceId = effectiveLedgerId)
                 }
             }
         }
@@ -761,6 +775,8 @@ class AutomationOverlayController(private val appContext: Context) {
         alert: AutomationDraftAlert,
         allowMatchedAccountSync: Boolean,
     ) {
+        val previousAlert = binding.alert
+        val wasQuickConfirmable = canQuickConfirmNow(binding)
         binding.alert = alert
         if (allowMatchedAccountSync && alert.matchedAccountId != null) {
             if (binding.accountChips.any { it.first == alert.matchedAccountId }) {
@@ -780,6 +796,12 @@ class AutomationOverlayController(private val appContext: Context) {
                     scrollChipIntoView(sv, binding.categoryChips.firstOrNull { it.first == alert.matchedCategoryId }?.second)
                 }
             }
+        }
+        val isQuickConfirmableNow = canQuickConfirmNow(binding)
+        if (previousAlert.confirmationFields() != alert.confirmationFields() ||
+            (!wasQuickConfirmable && isQuickConfirmableNow)
+        ) {
+            binding.quickConfirmGuardUntilMs = android.os.SystemClock.elapsedRealtime() + 500L
         }
         val role = alert.amountSemanticRole()
         binding.titleView.text = alert.overlayPrimaryTitle()
@@ -806,7 +828,9 @@ class AutomationOverlayController(private val appContext: Context) {
         }
         binding.primaryBtn.setOnClickListener {
             if (binding.isDismissing || binding.isConfirming) return@setOnClickListener
-            if (!canQuickConfirmNow(binding)) {
+            if (!canQuickConfirmNow(binding) ||
+                android.os.SystemClock.elapsedRealtime() < binding.quickConfirmGuardUntilMs
+            ) {
                 openReviewSavingSelections(binding)
             } else {
                 binding.isConfirming = true
@@ -967,7 +991,9 @@ class AutomationOverlayController(private val appContext: Context) {
             return
         }
         val taskId = binding.taskId
-        val overrideAccountId = if (binding.accountTouched || binding.accountSuggestedByMemory) {
+        val expectedFields = binding.alert.confirmationFields()
+        val accountTouched = binding.accountTouched
+        val overrideAccountId = if (accountTouched || binding.accountSuggestedByMemory) {
             binding.selectedAccountId
         } else {
             null
@@ -1002,7 +1028,8 @@ class AutomationOverlayController(private val appContext: Context) {
                             hasCategoryOverride = hasCategoryOverride,
                             overrideMarkReimbursement = overrideMarkReimbursement,
                             overrideMarkAa = overrideMarkAa,
-                            overrideAccountEdited = binding.accountTouched,
+                            overrideAccountEdited = accountTouched,
+                            expectedFields = expectedFields,
                         )
                     }.getOrNull()
                 }
@@ -1084,6 +1111,7 @@ class AutomationOverlayController(private val appContext: Context) {
             showRequestToken++
             pendingTaskId = null
             pendingLedgerInstanceId = null
+            pendingAlert = null
             val current = attachedBinding
             if (current != null) dismissAnimatedInternal(current)
         }
@@ -1160,6 +1188,7 @@ class AutomationOverlayController(private val appContext: Context) {
     }
 
     private fun dismissImmediateInternal() {
+        pendingAlert = null
         attachedBinding?.let(::removeBindingView)
     }
 
@@ -1306,6 +1335,7 @@ class AutomationOverlayController(private val appContext: Context) {
         var aaTouched: Boolean = false,
         var isConfirming: Boolean = false,
         var isDismissing: Boolean = false,
+        var quickConfirmGuardUntilMs: Long = 0L,
     )
 
     @SuppressLint("ViewConstructor")

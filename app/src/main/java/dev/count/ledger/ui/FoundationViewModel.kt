@@ -107,7 +107,7 @@ data class HomeMonthlyReport(val month: YearMonth? = null,
     val value: MonthlyOverview? = null, val error: String? = null)
 @OptIn(ExperimentalCoroutinesApi::class)
 class FoundationViewModel(
-    private val repository: FoundationRepository,
+    internal val repository: FoundationRepository,
     private val writeGate: LedgerWriteGate? = null,
 ) : ViewModel() {
     private val _ready = MutableStateFlow(false)
@@ -386,7 +386,7 @@ class FoundationViewModel(
         combine(
             repository.categories,
             repository.tags,
-            repository.memoryRules.categoryAccountPreferences,
+            repository.memoryRules.categoryAccountSuggestions,
         ) { categories, tags, prefs -> Triple(categories, tags, prefs) },
         combine(
             combine(
@@ -451,8 +451,9 @@ class FoundationViewModel(
             emptyMap()
         } else {
             rawPreferences
-                .filter { it.categoryId in selectableCategoryIds && it.accountId in activeAssetAccountIds }
-                .associate { it.categoryId to it.accountId }
+                .filter { (categoryId, accountId) ->
+                    categoryId in selectableCategoryIds && accountId in activeAssetAccountIds
+                }
         }
         val enabledPlatforms = automation.enabledPlatforms
         FoundationState(
@@ -688,6 +689,28 @@ class FoundationViewModel(
     fun setWeChatAutoRecordEnabled(enabled: Boolean) = setPlatformAutoRecordEnabled(AutomationPlatform.WECHAT, enabled)
     fun setWeChatHistoryDetailEnabled(enabled: Boolean) = action { repository.setWeChatHistoryDetailEnabled(enabled) }
     fun setAutomationAlertMode(mode: AutomationAlertMode) = action { repository.setAutomationAlertMode(mode) }
+    val habitSettings = repository.memoryRules.habitSettings
+
+    fun setHabitCategoryRecommendations(enabled: Boolean) = action {
+        repository.memoryRules.updateHabitSettings { it.copy(categories = enabled) }
+    }
+
+    fun setHabitAccountRecommendations(enabled: Boolean) = action {
+        repository.memoryRules.updateHabitSettings { it.copy(accounts = enabled) }
+    }
+
+    fun setMerchantExcluded(merchant: String, excluded: Boolean, done: () -> Unit) = action(done) {
+        repository.memoryRules.updateHabitSettings { settings ->
+            settings.copy(excluded = if (excluded) settings.excluded + merchant else settings.excluded - merchant)
+        }
+    }
+
+    fun forgetMerchantHabit(merchant: String, done: () -> Unit) = action(done) {
+        repository.memoryRules.forgetMerchant(merchant)
+    }
+
+    suspend fun learnedHabits() = repository.memoryRules.learnedHabits()
+
     fun setAutomationMemoryEnabled(enabled: Boolean) = action { repository.setAutomationMemoryEnabled(enabled) }
     fun setBuiltinCategoryLexiconEnabled(enabled: Boolean) = action { repository.setBuiltinCategoryLexiconEnabled(enabled) }
     fun setAutoChannelTagEnabled(enabled: Boolean) = action { repository.setAutoChannelTagEnabled(enabled) }
@@ -980,6 +1003,18 @@ class FoundationViewModel(
     fun permanentlyDeleteBatch(items: List<Pair<Long, Long>>, done: () -> Unit) = action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
         repository.ledger.permanentlyDeleteBatch(items)
     }
+    private var review: AiReviewModel? = null
+    internal fun reviewModel(app: dev.count.ledger.LedgerApplication, route: CountRoute.AiReview): AiReviewModel {
+        val filter = if (route.filtered) searchFilter.value else TransactionSearchFilter()
+        review?.let {
+            if (it.filter == filter && it.single == route.transactionId && it.reusable()) return it
+            it.pause()
+        }
+        return AiReviewModel(app, repository, viewModelScope, filter, route.transactionId) {
+            _detailRevision.value = Math.addExact(_detailRevision.value, 1)
+        }.also { review = it }
+    }
+
     private val _detailRevision = MutableStateFlow(0L)
     val detailRevision = _detailRevision.asStateFlow()
     val pendingExpenses = repository.ledger.pendingExpenses.catch { failure ->

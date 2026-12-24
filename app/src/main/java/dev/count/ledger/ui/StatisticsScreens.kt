@@ -62,7 +62,9 @@ import kotlin.math.sqrt
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ai
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
@@ -234,16 +236,18 @@ internal fun MonthSwitcherBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NumberPicker(
+                CountNumberPicker(
                     value = pickerYear,
                     onValueChange = { pickerYear = it },
+                    accessibilityLabel = "年份",
                     modifier = Modifier.weight(1.3f).testTag("统计月份-年份"),
                     range = 1900..2100,
                     label = { "${it}年" },
                 )
-                NumberPicker(
+                CountNumberPicker(
                     value = pickerMonth,
                     onValueChange = { pickerMonth = it },
+                    accessibilityLabel = "月份",
                     modifier = Modifier.weight(1f).testTag("统计月份-月份"),
                     range = 1..12,
                     wrapAround = true,
@@ -384,16 +388,18 @@ internal fun PeriodSwitcherBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NumberPicker(
+                CountNumberPicker(
                     value = pickerYear,
                     onValueChange = { pickerYear = it },
+                    accessibilityLabel = "年份",
                     modifier = Modifier.weight(1.3f).testTag("统计月份-年份"),
                     range = StatisticsPeriod.MIN_STATISTICS_YEAR..StatisticsPeriod.MAX_STATISTICS_YEAR,
                     label = { "${it}年" },
                 )
-                NumberPicker(
+                CountNumberPicker(
                     value = pickerMonth,
                     onValueChange = { pickerMonth = it },
+                    accessibilityLabel = "月份",
                     modifier = Modifier.weight(1f).testTag("统计月份-月份"),
                     range = 0..12,
                     wrapAround = true,
@@ -1349,6 +1355,28 @@ private fun LegendDot(label: String, color: Color) {
 }
 
 @Composable
+internal fun AiStatsGlyph(modifier: Modifier = Modifier) {
+    Icon(MiuixIcons.Symbol.Ai.toImageVector(), contentDescription = "AI 分析", modifier = modifier)
+}
+
+@Composable
+internal fun StatisticsAiAction(scope: AiStatsScope, enabled: Boolean) {
+    val openChat = LocalAiStats.current ?: return
+    CountGlassIconButton(
+        onClick = { openChat(scope) },
+        enabled = enabled,
+        modifier = Modifier.navTransitionSource(
+            route = CountRoute.AiChat(scope),
+            cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+            containerColor = MiuixTheme.colorScheme.surfaceContainer,
+            sourceKey = AI_STATS_SOURCE_KEY,
+        ),
+    ) {
+        AiStatsGlyph(Modifier.size(28.dp))
+    }
+}
+
+@Composable
 internal fun StatisticsMonthlyDetailScreen(
     direction: String,
     period: StatisticsPeriod,
@@ -1595,6 +1623,15 @@ internal fun StatisticsMonthlyDetailScreen(
 }
 
 @Composable
+internal fun rememberStatisticsSubcategory(
+    direction: String,
+    rootCategoryId: Long?,
+    period: StatisticsPeriod,
+): MutableState<Long?> = rememberSaveable(direction, rootCategoryId, if (direction == "EXPENSE") "" else period.routeKey) {
+    mutableStateOf<Long?>(null)
+}
+
+@Composable
 internal fun StatisticsCategoryDetailScreen(
     direction: String,
     rootCategoryId: Long?,
@@ -1604,6 +1641,8 @@ internal fun StatisticsCategoryDetailScreen(
     state: FoundationState,
     onPeriod: (StatisticsPeriod) -> Unit,
     onOpenTransaction: (Long) -> Unit,
+    selectedSubcategoryId: Long?,
+    onSubcategorySelected: (Long?) -> Unit,
     selectionMode: Boolean = false,
     selectedIds: Set<Long> = emptySet(),
     onToggleSelection: ((Long) -> Unit)? = null,
@@ -1630,10 +1669,6 @@ internal fun StatisticsCategoryDetailScreen(
                 trendReport.rootCategoryId == rootCategoryId
         }
     } else null
-    val subcategoryStateKey = if (isExpense) "" else period.routeKey
-    var selectedSubcategoryId by rememberSaveable(direction, rootCategoryId, subcategoryStateKey) {
-        mutableStateOf<Long?>(null)
-    }
     var billLimit by rememberSaveable(period.routeKey, direction, rootCategoryId, selectedSubcategoryId) {
         mutableIntStateOf(50)
     }
@@ -1880,7 +1915,7 @@ internal fun StatisticsCategoryDetailScreen(
                                     )
                                 },
                                 onClick = {
-                                    selectedSubcategoryId = if (selected) null else sub.categoryId
+                                    onSubcategorySelected(if (selected) null else sub.categoryId)
                                 },
                                 modifier = Modifier.testTag("小类排行-${sub.categoryId ?: "direct"}"),
                             )

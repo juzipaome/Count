@@ -61,6 +61,7 @@ class LedgerApplication : Application() {
     fun openRepositoryResult(forceRetry: Boolean = false): Result<FoundationRepository> =
         dbHost.openRepositoryResult(forceRetry)
 
+    internal val ai by lazy { dev.count.ledger.ai.AiService(this) }
     val overlayController by lazy { AutomationOverlayController(this) }
     val localBackupPrefs by lazy { BackupLocalPrefs(this) }
     val backupManager by lazy {

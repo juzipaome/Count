@@ -25,9 +25,16 @@ data class AutomationDraftAlert(
     val accountSuggestedByMemory: Boolean = false,
     val isSuspectedDuplicate: Boolean = false,
     val advisoryNotice: String? = null,
+    val confirmedDestination: String? = null,
+    val confirmedDestinationId: Long? = null,
+    val taskVersion: Long = 1L,
 ) {
     private val platform: AutomationPlatform
         get() = AutomationPlatform.fromPackage(sourcePackage) ?: AutomationPlatform.WECHAT
+
+    internal fun confirmationFields(): String = listOf(
+        transactionType, amountMinor, matchedAccountId, matchedCategoryId, confirmedDestinationId,
+    ).joinToString("|")
 
     val canQuickConfirm: Boolean
         get() = !isSuspectedDuplicate &&
@@ -36,14 +43,17 @@ data class AutomationDraftAlert(
 
     fun canQuickConfirmWith(accountId: Long?, categoryId: Long?): Boolean =
         !isSuspectedDuplicate &&
-            (transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE ||
-                transactionType == WeChatPaymentParser.TX_TYPE_INCOME) &&
             amountMinor != null &&
             amountMinor > 0L &&
             amountStatus == AmountExtractionStatus.EXACT &&
-            !merchant.isNullOrBlank() &&
-            accountId != null &&
-            categoryId != null
+            accountId != null && when (transactionType) {
+                AutomationDraftPayload.TX_TYPE_TRANSFER ->
+                    accountId == matchedAccountId && confirmedDestinationId != null &&
+                        confirmedDestinationId != accountId && !confirmedDestination.isNullOrBlank()
+                WeChatPaymentParser.TX_TYPE_EXPENSE, WeChatPaymentParser.TX_TYPE_INCOME ->
+                    !merchant.isNullOrBlank() && categoryId != null
+                else -> false
+            }
 
     fun canQuickConfirmWithAccount(accountId: Long?): Boolean =
         canQuickConfirmWith(accountId, matchedCategoryId)
@@ -136,6 +146,7 @@ data class AutomationDraftAlert(
             }
         val receiptLabel = receiptShortLabel(transactionType)
         return when {
+            canQuickConfirm && confirmedDestination != null -> "$accountName → $confirmedDestination"
             canQuickConfirm && accountName != null ->
                 listOfNotNull(platform.shortName, accountName, categoryName).joinToString(" · ")
             accountName != null ->
@@ -206,6 +217,7 @@ data class AutomationDraftAlert(
         }
         return when {
             isSuspectedDuplicate -> "$platformLabel · 疑似重复 · 请核对"
+            canQuickConfirm && confirmedDestination != null -> "$accountName → $confirmedDestination"
             canQuickConfirm && accountName != null -> "$platformLabel · $accountName"
             accountName != null -> "$platformLabel · $accountName · 需核对"
             transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER || receiptLabel != null ->
@@ -228,6 +240,7 @@ data class AutomationDraftAlert(
         isSuspectedDuplicate ->
             advisoryNotice?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "${platform.shortName} · 疑似重复 · 请确认是否为同一笔"
+        canQuickConfirm && confirmedDestination != null -> focusContent()
         transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER ->
             "${platform.shortName}转账 · 点此核对转入账户"
         AutomationDraftPayload.isReceiptType(transactionType) ->

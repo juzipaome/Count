@@ -100,6 +100,11 @@ object MultiPlatformPaymentParser {
     private val alipayImmediateCompletionMarkers = listOf(
         "支付成功", "付款成功", "交易成功", "转账成功", "付款完成", "支付完成", "扣款成功",
     )
+    private val alipayOwnCardTransferTitles = setOf("本人银行卡互转", "转账到本人银行卡", "转账到本人银行卡成功")
+    private val alipayTransferCompletionStatuses = setOf("转账成功", "交易成功", "已到账", "已完成", "转账到本人银行卡成功")
+    private val alipayDebitCardEvidence = Regex(
+        """[\p{IsHan}A-Za-z]{2,20}(?:银行(?:储蓄卡|借记卡|银行卡)?|储蓄卡|借记卡)\s*[(（]\s*(?:(?:\*{2,}|尾号)\s*)?\d{4}\s*[)）]""",
+    )
 
     private val meituanPaidStatusMarkers = listOf(
         "已完成", "商家已接单", "商家正在备餐", "餐品制作中", "备餐中", "骑手已接单", "配送中", "已送达",
@@ -719,6 +724,12 @@ object MultiPlatformPaymentParser {
         isRefundedOriginalExpense: Boolean = false,
     ): WeChatParseOutcome {
         val isHistoryDetail = alipayHistoryDetailMarkers.any { joined.contains(it) }
+        if (lines.any { it in alipayOwnCardTransferTitles }) {
+            if (isHistoryDetail && !allowHistoryDetail) {
+                return WeChatParseOutcome.Ignored("history_detail_disabled")
+            }
+            return parseAlipayOwnCardTransfer(lines, rawNormalizedLines, capturedAtEpochMs, isHistoryDetail)
+        }
         val discountIndices = WeChatPaymentParser.discountValueLineIndices(lines, alipayExtraDiscountKeywords)
         val hasPositiveHeader = lines.withIndex().any { (idx, line) ->
             idx !in discountIndices &&
@@ -767,6 +778,15 @@ object MultiPlatformPaymentParser {
                     noteOverride = note,
                     paymentChannelHintOverride = if (isWithdraw) xiaohebaoHint else channelHint,
                     transferToAccountHint = if (isWithdraw) channelHint else xiaohebaoHint,
+                    confirmedInternalTransfer = hasPositiveHeader != hasNegativeHeader && isWithdraw == hasPositiveHeader &&
+                        channelHint != null && !channelHint.contains("小荷包") &&
+                        lines.any { line ->
+                            val label = if (isWithdraw) "收款方式" else "付款方式"
+                            line == label || line.startsWith("$label:") || line.startsWith("$label：")
+                        } &&
+                        WeChatPaymentParser.hasTransferStatus(
+                            lines, alipayTransferCompletionStatuses + setOf("自动扣款成功", "转入成功", "转出成功"),
+                        ) && !hasAlipayUnsettledTransferStatus(joined),
                 )
             }
             val isIncome = hasPositiveHeader && !hasNegativeHeader
@@ -1231,6 +1251,74 @@ object MultiPlatformPaymentParser {
         )
     }
 
+    private fun parseAlipayOwnCardTransfer(
+        lines: List<String>,
+        rawNormalizedLines: List<String>,
+        capturedAtEpochMs: Long,
+        isHistoryDetail: Boolean,
+    ): WeChatParseOutcome {
+        val joined = lines.joinToString("\n")
+        if (hasAlipayUnsettledTransferStatus(joined) ||
+            !WeChatPaymentParser.hasTransferStatus(lines, alipayTransferCompletionStatuses)
+        ) {
+            return WeChatParseOutcome.Ignored("pending_or_checkout")
+        }
+        fun extractCard(labels: Set<String>): String? =
+            rawNormalizedLines.mapIndexedNotNull { index, line ->
+                val label = labels.firstOrNull { line == it || line.startsWith("$it:") || line.startsWith("$it：") }
+                    ?: return@mapIndexedNotNull null
+                line.removePrefix(label).trimStart(':', '：', ' ')
+                    .ifEmpty { rawNormalizedLines.getOrNull(index + 1).orEmpty() }
+            }.distinct().singleOrNull()?.takeIf(alipayDebitCardEvidence::matches)
+
+        val source = extractCard(setOf("付款方式", "付款银行卡", "转出银行卡"))
+        val destination = extractCard(setOf("收款银行卡", "到账银行卡", "转入银行卡"))
+        if (source == null || destination == null) {
+            return WeChatParseOutcome.Ignored("missing_transfer_accounts")
+        }
+        val sourceHint = WeChatPaymentParser.maskSensitiveCards(source)
+        val destinationHint = WeChatPaymentParser.maskSensitiveCards(destination)
+        val sourceTail = WeChatPaymentParser.extractEphemeralCardTail4ForHint(listOf(source), sourceHint)
+        val destinationTail = WeChatPaymentParser.extractEphemeralCardTail4ForHint(listOf(destination), destinationHint)
+        if (sourceTail == null || destinationTail == null ||
+            (sourceHint == destinationHint && sourceTail == destinationTail)
+        ) {
+            return WeChatParseOutcome.Ignored("missing_transfer_accounts")
+        }
+        val (amount, status) = WeChatPaymentParser.extractAmount(
+            lines = lines,
+            allowNegativeExpense = true,
+            allowPositiveIncome = false,
+            customActualPaidLabels = listOf("转账金额"),
+        )
+        if (status != AmountExtractionStatus.EXACT || amount == null || amount <= 0) {
+            return WeChatParseOutcome.Ignored("awaiting_bill_amount")
+        }
+        val result = buildAcceptedDraft(
+            platform = AutomationPlatform.ALIPAY,
+            lines = lines,
+            rawNormalizedLines = rawNormalizedLines,
+            capturedAtEpochMs = capturedAtEpochMs,
+            pageType = if (isHistoryDetail) WeChatPaymentParser.PAGE_HISTORY_DETAIL else WeChatPaymentParser.PAGE_PAYMENT_SUCCESS,
+            txType = AutomationDraftPayload.TX_TYPE_TRANSFER,
+            amountMinor = amount,
+            amountStatus = status,
+            merchant = "本人银行卡互转",
+            sceneTag = "转账",
+            paymentChannelHintOverride = sourceHint,
+            transferToAccountHint = destinationHint,
+            confirmedInternalTransfer = true,
+        )
+        return result.copy(draft = result.draft.copy(
+            ephemeralCardTail4 = sourceTail,
+            ephemeralTransferToCardTail4 = destinationTail,
+        ))
+    }
+
+    private fun hasAlipayUnsettledTransferStatus(joined: String): Boolean =
+        listOf("失败", "已取消", "已撤销", "已退回", "处理中", "转账中", "待到账", "未到账", "预计到账", "申请已提交", "已受理")
+            .any(joined::contains)
+
     private fun buildAcceptedDraft(
         platform: AutomationPlatform,
         lines: List<String>,
@@ -1246,6 +1334,7 @@ object MultiPlatformPaymentParser {
         paymentChannelHintOverride: String? = null,
         transferToAccountHint: String? = null,
         extractDiscount: Boolean = true,
+        confirmedInternalTransfer: Boolean = false,
     ): WeChatParseOutcome.Accepted {
         val tradeId = WeChatPaymentParser.extractTradeId(lines, labels = multiPlatformTradeIdLabels)
         val platformTradeIds = WeChatPaymentParser.extractAllTradeIds(
@@ -1315,6 +1404,8 @@ object MultiPlatformPaymentParser {
                 ephemeralTransferToCardTail4 = toCardTail4,
                 timeHasSeconds = occurredTime.hasSeconds,
                 matchedTimeLabel = occurredTime.matchedLabel,
+                confirmedInternalTransfer = confirmedInternalTransfer && amountStatus == AmountExtractionStatus.EXACT &&
+                    amountMinor != null && amountMinor > 0 && !WeChatPaymentParser.hasUnresolvedTransferFee(lines),
             ),
         )
     }

@@ -458,6 +458,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                                     dbGeneration = payload.dbGeneration,
                                     ledgerInstanceId = payload.ledgerInstanceId,
                                 )
+                                app.ai.assist(repository, result.taskId, payload.dbGeneration, payload.ledgerInstanceId, result.transferEvidence)
                             }
                             is IngestResult.MergedDuplicate -> {
                                 platform?.let { p ->
@@ -484,6 +485,9 @@ class WeChatAccessibilityService : AccessibilityService() {
                                         dbGeneration = payload.dbGeneration,
                                         ledgerInstanceId = payload.ledgerInstanceId,
                                     )
+                                }
+                                if (result.updatedAlert != null || result.transferEvidence != null) {
+                                    app.ai.assist(repository, result.taskId, payload.dbGeneration, payload.ledgerInstanceId, result.transferEvidence)
                                 }
                             }
                             is IngestResult.Ignored -> Unit

@@ -63,7 +63,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.NumberPicker
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -931,30 +930,33 @@ private fun FilterDatePickerBody(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NumberPicker(
+            CountNumberPicker(
                 value = year,
                 onValueChange = {
                     year = it
                     day = day.coerceAtMost(YearMonth.of(it, month).lengthOfMonth())
                 },
+                accessibilityLabel = "年份",
                 modifier = Modifier.weight(1.4f).testTag("$label-年份"),
                 range = 1900..2100,
                 label = { it.toString() },
             )
-            NumberPicker(
+            CountNumberPicker(
                 value = month,
                 onValueChange = {
                     month = it
                     day = day.coerceAtMost(YearMonth.of(year, it).lengthOfMonth())
                 },
+                accessibilityLabel = "月份",
                 modifier = Modifier.weight(1f).testTag("$label-月份"),
                 range = 1..12,
                 wrapAround = true,
                 label = { String.format(Locale.ROOT, "%02d", it) },
             )
-            NumberPicker(
+            CountNumberPicker(
                 value = day,
                 onValueChange = { day = it },
+                accessibilityLabel = "日期",
                 modifier = Modifier.weight(1f).testTag("$label-日期"),
                 range = 1..YearMonth.of(year, month).lengthOfMonth(),
                 wrapAround = true,

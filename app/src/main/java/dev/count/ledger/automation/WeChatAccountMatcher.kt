@@ -119,6 +119,39 @@ object WeChatAccountMatcher {
         "星展" to "BANK_DBS",
     )
 
+    internal fun compatibleTransferCandidate(hint: String, tail: String?, account: Account, platform: AutomationPlatform): Boolean {
+        if (isCreditCardText(account.name) || creditChannelMarkers.any(account.name::contains) || "亲属卡" in account.name) {
+            return false
+        }
+        if (isCombinedPaymentHint(hint) || creditChannelMarkers.any(hint::contains) ||
+            !passesTail4Guard(tail, account.name) ||
+            !passesPolarityGuard(isCreditCardText(hint), isDebitCardText(hint), account.name) ||
+            // A custom account label is not a second payment channel. Only compare known channel signatures.
+            (parseChannelSignature(account.name, null, platform).sourceKind != ChannelSourceKind.OTHER &&
+                channelsConflict(hint, tail, account.name, null, platform))) return false
+        val bank = extractBankIdentity(hint)
+        val candidateBank = extractBankIdentity(account.name)
+        if (bank != null || tail != null || hint.contains("银行卡")) {
+            if (account.accountType !in setOf("BANK", "OTHER") || bank != null && candidateBank != null && bank != candidateBank)
+                return false
+            val abbreviation = Regex("""(?i)(?<![a-z])(ICBC|CCB|ABC|BOC|CMB|BOCOM|PSBC|SPDB|CITIC|CIB|CEB|CMBC)(?![a-z])""")
+                .find(account.name)?.value?.uppercase()
+            return bank != null && (candidateBank == bank || (abbreviation != null && bank == "BANK_$abbreviation")) ||
+                (tail != null && tail in extract4DigitGroups(account.name) && abbreviation == null)
+        }
+        if (account.accountType !in setOf("WALLET", "PLATFORM", "OTHER")) return false
+        val name = account.name
+        return when {
+            "小荷包" in hint -> "荷包" in name || "攒钱" in name
+            "零钱通" in hint -> "零钱通" in name
+            "零钱" in hint -> "零钱通" !in name && ("微信" in name || "零钱" in name || "WeChat" in name)
+            "余额宝" in hint -> "余额宝" in name
+            "支付宝" in hint || hint == "余额" -> "余额宝" !in name && "荷包" !in name &&
+                ("支付宝" in name || "Alipay" in name)
+            else -> false
+        }
+    }
+
     fun matchAccount(
         paymentChannelHint: String?,
         ephemeralCardTail4: String?,

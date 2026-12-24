@@ -206,6 +206,8 @@ internal object RecognitionIdentityHelpers {
         val oldParty = normalizeHistoryMatchMerchant(payload.observedMerchant)
         val party = normalizeHistoryMatchMerchant(next.merchant)
         val peer = party?.let(::parsePeerSceneMerchant)
+        val sameTransferPeer = platform == AutomationPlatform.WECHAT && peer?.first == "TRANSFER" &&
+            peer.second != null && oldParty?.let(::parsePeerSceneMerchant) == peer
         val sensitive = next.transactionType != WeChatPaymentParser.TX_TYPE_EXPENSE ||
             peer != null || oldParty?.let(::parsePeerSceneMerchant) != null || next.sceneTag == "群收款"
         if (!sensitive) {
@@ -229,7 +231,7 @@ internal object RecognitionIdentityHelpers {
             next.timeHasSeconds && payload.observedOccurredAt == next.occurredAtEpochMs &&
             payload.amountStatus == AmountExtractionStatus.EXACT && next.amountStatus == AmountExtractionStatus.EXACT &&
             next.amountMinor != null && next.amountMinor == payload.observedAmountMinor &&
-            party != null && party == oldParty && (peer == null || peer.second != null)
+            party != null && (party == oldParty || sameTransferPeer) && (peer == null || peer.second != null)
     }
 
     fun sameHistoryMinute(payload: AutomationDraftPayload, next: WeChatParsedDraft): Boolean =

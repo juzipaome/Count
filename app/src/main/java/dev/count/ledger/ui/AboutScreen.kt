@@ -413,7 +413,7 @@ internal fun AboutScreen(
                                                 ArrowPreference(
                                                     insideMargin = CountUiDefaults.RowPadding,
                                                     title = "隐私与离线边界",
-                                                    summary = "零联网 · 无 INTERNET 与通知监听权限",
+                                                    summary = "离线优先 · 无通知监听，联网仅用于可选 AI",
                                                     onClick = { showPrivacySheet = true },
                                                 )
                                             }
@@ -464,8 +464,8 @@ internal fun AboutScreen(
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = "严禁申请网络与通知监听权限",
-                    summary = "安装包不包含 INTERNET 与 NotificationListenerService 权限，无法向任何服务器发送账本或行为数据。",
+                    title = "离线优先 · 禁用通知监听",
+                    summary = "日常记账、识别与备份完全在本地运行，不读取系统通知。应用仅为默认关闭的可选 AI 声明网络权限，启用后仅连接您自配的 HTTPS 服务。",
                 )
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 BasicComponent(
