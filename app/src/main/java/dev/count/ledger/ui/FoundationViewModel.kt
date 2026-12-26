@@ -1066,10 +1066,10 @@ class FoundationViewModel(
     internal fun reviewModel(app: dev.count.ledger.LedgerApplication, route: CountRoute.AiReview): AiReviewModel {
         val filter = if (route.filtered) searchFilter.value else TransactionSearchFilter()
         review?.let {
-            if (it.filter == filter && it.single == route.transactionId && it.reusable()) return it
+            if (it.taskKey == route.taskKey && it.filter == filter && it.single == route.transactionId && it.reusable()) return it
             it.pause()
         }
-        return AiReviewModel(app, repository, viewModelScope, filter, route.transactionId) {
+        return AiReviewModel(app, repository, viewModelScope, filter, route.transactionId, taskKey = route.taskKey) {
             _detailRevision.value = Math.addExact(_detailRevision.value, 1)
         }.also { review = it }
     }

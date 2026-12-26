@@ -22,7 +22,7 @@ sealed interface CountRoute : NavKey {
     @Serializable data class AiChat(val scope: AiStatsScope) : CountRoute
     @Serializable data object CategoryAudit : CountRoute
     @Serializable data object AiSettings : CountRoute
-    @Serializable data class AiReview(val filtered: Boolean = false, val transactionId: Long? = null) : CountRoute
+    @Serializable data class AiReview(val filtered: Boolean = false, val transactionId: Long? = null, val taskKey: String? = null) : CountRoute
     @Serializable data object AutomationSettings : CountRoute
     @Serializable data object Recurring : CountRoute
     @Serializable data class RecurringReview(val id: String, val day: Long) : CountRoute

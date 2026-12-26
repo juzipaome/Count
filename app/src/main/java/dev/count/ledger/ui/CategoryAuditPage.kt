@@ -70,7 +70,7 @@ internal fun CategoryAuditPage(
                 val (source, target, sameName, sharedMerchants) = overlap
                 Card {
                     BasicComponent(
-                        title = "${typeName(source.category.direction)} · ${if (sameName) "名称相同" else "名称相似"}",
+                        title = "${typeName(source.category.direction)} · ${if (sameName) "名称相同" else "商户有重叠"}",
                         summary = sharedMerchants.firstOrNull()?.let { "${sharedMerchants.size} 个相同商户 · 如 $it" }
                             ?: "两类位于同一分组",
                         insideMargin = rowPadding,
@@ -88,12 +88,13 @@ internal fun CategoryAuditPage(
             }
         }
         if (audit.broad.isNotEmpty()) {
-            item("broad-title") { SectionTitle("直接记入大类或「其他」") }
+            item("broad-title") { SectionTitle("可细分的大类与「其他」") }
             items(audit.broad, key = { "broad-${it.category.id}" }) { impact ->
                 Card {
                     ArrowPreference(
                         title = "${typeName(impact.category.direction)} · ${impact.path}",
-                        summary = impact.summary(),
+                        summary = impact.summary() + if (impact.segments.isEmpty()) "" else
+                            "\n可核对是否需要细分：" + impact.segments.joinToString("、"),
                         insideMargin = rowPadding,
                         onClick = { onEdit(impact.category, impact.category.direction) },
                     )

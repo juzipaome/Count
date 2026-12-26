@@ -1533,7 +1533,8 @@ private fun LedgerContent(
                     val review = remember(route, model) { model.reviewModel(appContext as LedgerApplication, route) }
                     DisposableEffect(review) { onDispose { review.pause() } }
                     SecondaryPage(title = "整理历史账单", onBack = { popBack() }) {
-                        AiReviewPage(review, showMessage)
+                        AiReviewPage(review, onTask = { navigateTo(CountRoute.AiReview(taskKey = it)) },
+                            onBill = { navigateTo(CountRoute.TransactionDetail(it)) }, showMessage = showMessage)
                     }
                 }
                 entry<CountRoute.AiSettings>(swipeDismiss = swipeBackDirection) {

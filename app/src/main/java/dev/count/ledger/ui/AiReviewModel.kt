@@ -6,11 +6,13 @@ import dev.count.ledger.LedgerApplication
 import dev.count.ledger.ai.AiConfig
 import dev.count.ledger.ai.AiFailure
 import dev.count.ledger.ai.safeLabel
+import dev.count.ledger.ai.ReviewStore
+import dev.count.ledger.ai.changes
+import dev.count.ledger.ai.reviewDigest
 import dev.count.ledger.data.*
 import java.time.LocalDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,10 +23,13 @@ internal data class ReviewSuggestion(
 )
 
 internal data class ReviewState(
+    val shortcuts: List<ReviewShortcut> = emptyList(), val scopeTitle: String? = null,
+    val skipped: Int = 0, val clues: List<ReviewClue> = emptyList(),
     val loading: Boolean = true, val total: Int = 0, val eligible: Int = 0,
     val processed: Int = 0, val target: Int = 0, val running: Boolean = false, val canResume: Boolean = false,
     val suggestions: List<ReviewSuggestion> = emptyList(), val error: String? = null,
     val canUndo: Boolean = false, val busy: Boolean = false,
+    val savePending: Boolean = false, val needsReview: Boolean = false,
 )
 
 internal class AiReviewModel(
@@ -34,6 +39,8 @@ internal class AiReviewModel(
     val filter: TransactionSearchFilter,
     val single: Long?,
     private val service: dev.count.ledger.ai.AiService = app.ai,
+    val taskKey: String? = null,
+    private val referenceDay: LocalDate = LocalDate.now(),
     private val onChange: () -> Unit,
 ) {
     private val ledger = service.ledgerId()
@@ -46,25 +53,38 @@ internal class AiReviewModel(
     val host get() = if (::config.isInitialized) config.baseUrl else ""
     private var records = emptyList<TransactionSearchableRecord>()
     private var catalog = emptyList<Category>()
-    private var batches = emptyList<List<TransactionSearchableRecord>>()
+    private var batches = mutableListOf<List<TransactionSearchableRecord>>()
     private var position = 0
     private var job: Job? = null
     private var undo = emptyList<ReviewChange>()
     private var checkCategories = true
     private var checkNotes = true
-    private val checked = app.getSharedPreferences("ai_review_checked_" + ledger, 0)
+    private val legacyChecked = app.getSharedPreferences("ai_review_checked_" + ledger, 0)
+    private val legacyScope = reviewDigest("$single|$filter")
+    private var activeScope = ReviewScope.frozen(single, filter, referenceDay)
+    private val store = ReviewStore(app, service, ledger, reviewDigest(activeScope.encode()), taskKey)
     private var contextKey = ""
-    private fun fingerprint(value: String) = java.util.Base64.getUrlEncoder().encodeToString(
-        java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
-    private val scopeId = fingerprint("$single|$filter")
-    private val checkpoints = kotlinx.coroutines.sync.Mutex()
+    private var unsaved: List<ReviewSuggestion>? = null
+    private var initializedTask = false
+    private var sending = false
+    private var loaded = false
     private var allSelected = false
     private var rechecking = false
     val restoredOptions get() = listOf(checkCategories, checkNotes, allSelected, rechecking)
     private var unusual = emptySet<Long>()
     private fun current() = service.owns(ledger, repo)
-    private fun key(tx: BusinessTransaction) = tx.id.toString()
-    private fun stamp(tx: BusinessTransaction) = "$contextKey." + tx.version
+    private fun contextId(): String {
+        val categories = JSONArray()
+        catalog.forEach {
+            categories.put(JSONArray().put(it.id).put(it.parentId).put(it.name).put(it.direction).put(it.archived))
+        }
+        return reviewDigest(JSONArray().put(1).put(config.baseUrl).put(config.model)
+            .put(checkCategories).put(checkNotes).put(categories).toString())
+    }
+
+    private fun legacyContext() = reviewDigest("$config|$catalog|$checkCategories|$checkNotes")
+
+    private fun TransactionSearchableRecord.ref() = summary.transaction.run { ReviewChange(id, version, null, null) }
 
     init {
         scope.launch {
@@ -73,30 +93,84 @@ internal class AiReviewModel(
                 configRevision = service.currentRevision
                 config = repo.aiConfig()
                 catalog = repo.categories.first()
-                records = withContext(Dispatchers.Default) {
-                    val source = repo.ledger.allSearchableRecords.first()
-                    val ids = if (single != null) setOf(single) else {
-                        val result = filterAndSummarizeTransactions(source, filter, catalog, repo.ledger.returnedExpenses.first(),
-                            repo.ledger.liveReceiptIncomes.first(), LocalDate.now(), false)
-                        check(result.error == null)
-                        result.entries.mapTo(hashSetOf()) { it.transaction.id }
+                val stored = store.read()
+                if (taskKey != null) activeScope = ReviewScope.decode(stored ?: throw AiFailure("该任务已结束或账本已变化"))
+                val effective = activeScope.filter
+                val singleId = activeScope.single
+                val legacyKey = "review.$legacyScope"
+                val saved = stored ?: service.localRead(ledger, legacyKey)?.let(::JSONObject)
+                val shortcuts = if (taskKey == null && single == null && !filter.isActive()) {
+                    store.otherTasks().map { (key, header) ->
+                        val title = runCatching { ReviewScope.decode(header).title() }.getOrNull()
+                            ?: return@map ReviewShortcut(key, "无法读取此任务", "已保留原进度，其他任务不受影响")
+                        val pending = header.getInt("waiting")
+                        val proposals = header.getInt("proposals")
+                        ReviewShortcut(key, title, when {
+                            header.has("reverting") -> "上次修改待核对"
+                            pending + proposals == 0 -> "可查看上次应用与撤销"
+                            else -> "待检查 $pending 笔 · 待应用 $proposals 笔"
+                        })
                     }
-                    source.distinctBy { it.summary.transaction.id }.filter { row ->
+                } else emptyList()
+                var clues = emptyList<ReviewClue>()
+                records = withContext(Dispatchers.Default) {
+                    val source = if (singleId == null) repo.ledger.allSearchableRecords.first()
+                        else listOfNotNull(repo.ledger.reviewSingle(singleId, catalog))
+                    val projections = if (singleId == null) repo.ledger.returnedExpenses.first() else emptyMap()
+                    val selected = if (singleId != null || !effective.isActive()) source else
+                        matchingTransactions(source, effective, catalog, projections,
+                            repo.ledger.liveReceiptIncomes.first(), referenceDay, false)
+                    val distinct = selected.distinctBy { it.summary.transaction.id }
+                    if (singleId == null) clues = reviewClues(distinct, projections,
+                        repo.ledger.unallocatedReceipts.first().mapTo(hashSetOf()) { it.id })
+                    distinct.filter { row ->
                         val tx = row.summary.transaction
-                        tx.id in ids && tx.type in setOf("EXPENSE", "INCOME") &&
+                        tx.type in setOf("EXPENSE", "INCOME") &&
                             tx.source in setOf("MANUAL", "AUTOMATION", "IMPORT") && labels(row).isNotEmpty()
                     }
                 }
-                unusual = withContext(Dispatchers.Default) { unusualCategories(records, catalog) }
-                val saved = service.localRead(ledger, "review.$scopeId")?.let(::JSONObject)
-                undo = saved?.optJSONArray("undo").changes()
-                val initial = ReviewState(loading = false, total = records.size,
-                    eligible = records.count(::missing), canUndo = undo.isNotEmpty())
-                progress.value = if (saved != null && saved.has("pending")) restore(saved, initial) else initial
+                val eligible = withContext(Dispatchers.Default) {
+                    unusual = unusualCategories(records, catalog)
+                    undo = saved?.optJSONArray("undo").changes()
+                    records.count(::missing)
+                }
+                val initial = ReviewState(loading = false, total = records.size, shortcuts = shortcuts, clues = clues,
+                    scopeTitle = activeScope.title().takeIf { taskKey != null || filter.isActive() },
+                    eligible = eligible, canUndo = undo.isNotEmpty())
+                val old = saved != null && stored == null
+                var result = if (saved != null && (saved.has("pending") || saved.has("changes")))
+                    withContext(Dispatchers.Default) { restore(saved, initial, old) } else initial
+                if (!old && saved != null && !result.needsReview && !saved.has("intent")) {
+                    val outdated = withContext(Dispatchers.Default) {
+                        val live = records.associate { it.summary.transaction.id to it.summary.transaction.version }
+                        (saved.optJSONArray("pending").changes() + saved.optJSONArray("changes").changes())
+                            .filter { live[it.id] != it.version }.mapTo(hashSetOf()) { it.id }
+                    }
+                    if (outdated.isNotEmpty()) store.discardChanged(outdated)
+                    result = result.copy(skipped = saved.optInt("skipped") + outdated.size)
+                }
+                if (old && !result.needsReview) {
+                    persistTask(result)
+                    check(store.read() != null)
+                    service.localWrite(ledger, legacyKey, null)
+                }
+                if (saved?.has("intent") == true) {
+                    val before = saved.getJSONArray("before").changes()
+                    val intact = before.isNotEmpty() && before.all { prior ->
+                        repo.ledger.detail(prior.id)?.transaction?.let {
+                            it.version == prior.version && it.categoryId == prior.categoryId && it.note == prior.note
+                        } == true
+                    }
+                    if (intact) store.finish(null, false, contextKey)
+                    else result = result.copy(needsReview = true, canUndo = false,
+                        error = "上次修改或撤销可能已保存。请先核对账单，再清除中断记录，不会自动改账。")
+                }
+                loaded = true
+                progress.value = result
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                progress.value = ReviewState(loading = false, error = "读取账单失败")
+            } catch (error: Exception) {
+                progress.value = ReviewState(loading = false, error = (error as? AiFailure)?.message ?: "读取账单或本机整理进度失败，原进度已保留")
             }
         }
     }
@@ -108,49 +182,37 @@ internal class AiReviewModel(
         (listOf(row.summary.transaction.merchant, row.summary.transaction.note) + row.itemNames.take(8))
             .mapNotNull(::safeLabel).distinct()
 
-    private fun encode(changes: List<ReviewChange>) = JSONArray().apply {
-        changes.forEach { put(JSONArray().put(it.id).put(it.version).put(it.categoryId).put(it.note)) }
-    }
-
-    private fun JSONArray?.changes() = List(this?.length() ?: 0) { i ->
-        val row = this!!.getJSONArray(i)
-        ReviewChange(row.getLong(0), row.getLong(1), if (row.isNull(2)) null else row.getLong(2),
-            if (row.isNull(3)) null else row.getString(3))
-    }
-
-    private suspend fun checkpoint() = checkpoints.withLock {
-        val snapshot = state.value
+    private suspend fun persistTask(snapshot: ReviewState) {
+        val dates = activeScope.filter.resolvedDateRange(referenceDay)
+        val options = JSONObject().put("processed", snapshot.processed).put("categories", checkCategories)
+            .put("notes", checkNotes).put("context", contextKey).put("all", allSelected).put("recheck", rechecking)
+            .put("filter", activeScope.encode()).put("from", dates.first?.toString()).put("to", dates.second?.toString())
         val pending = batches.drop(position)
-        val prior = undo
-        val remaining = withContext(Dispatchers.Default) { pending.flatten() }
-        val json = JSONObject().put("undo", encode(prior))
-        if (remaining.isNotEmpty() || snapshot.suggestions.isNotEmpty()) {
-            json.put("pending", encode(remaining.map {
-                val tx = it.summary.transaction
-                ReviewChange(tx.id, tx.version, null, null)
-            })).put("changes", encode(snapshot.suggestions.map { it.change }))
-                .put("processed", snapshot.processed).put("categories", checkCategories)
-                .put("notes", checkNotes).put("context", contextKey).put("all", allSelected).put("recheck", rechecking)
+        val selected = selection.value
+        withContext(Dispatchers.IO) {
+            store.replace(options, pending.flatten().map { it.ref() }, snapshot.suggestions.map { it.change }, undo, selected)
         }
-        try {
-            service.localWrite(ledger, "review.$scopeId", json.toString())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            throw AiFailure("无法保存本机检查进度，请检查剩余存储空间")
-        }
+        initializedTask = true
     }
 
-    private fun restore(json: JSONObject, initial: ReviewState): ReviewState {
+    private fun restore(json: JSONObject, initial: ReviewState, legacy: Boolean): ReviewState {
         allSelected = json.optBoolean("all")
         rechecking = json.optBoolean("recheck")
         checkCategories = json.getBoolean("categories")
         checkNotes = json.getBoolean("notes")
-        contextKey = fingerprint("$config|$catalog|$checkCategories|$checkNotes")
-        if (contextKey != json.getString("context")) return initial
+        contextKey = contextId()
+        val expected = if (legacy) legacyContext() else contextKey
+        if (expected != json.getString("context")) return initial.copy(needsReview = true,
+            error = "模型、分类或检查规则已变化，旧建议已停用。可还原原配置，或清除本次进度后重新检查。")
+        val dates = activeScope.filter.resolvedDateRange(referenceDay)
+        if (!legacy && (json.optString("from") != dates.first?.toString().orEmpty() ||
+                json.optString("to") != dates.second?.toString().orEmpty())) {
+            return initial.copy(needsReview = true, error = "原任务日期范围已变化，已暂停。请核对后重新选择日期。")
+        }
+        initializedTask = !legacy
         val byId = records.associateBy { it.summary.transaction.id }
         fun currentRow(c: ReviewChange) = byId[c.id]?.takeIf { it.summary.transaction.version == c.version }
-        val changes = json.getJSONArray("changes").changes().filter { currentRow(it) != null }
+        val changes = json.optJSONArray("changes").changes().filter { currentRow(it) != null }
         val unique = changes.distinct().groupBy { it.id }
         // Keep identical suggestions once. Never choose between conflicting edits on the user's behalf.
         val suggestions = unique.values.mapNotNull { candidates ->
@@ -161,102 +223,229 @@ internal class AiReviewModel(
                 row.summary.categoryName, catalog.find { it.id == c.categoryId && it.id != tx.categoryId }?.name,
                 tx.note, c.note?.takeIf { it != tx.note }, labels(row).take(3).joinToString(" · "), c)
         }
-        val remaining = json.getJSONArray("pending").changes().mapNotNull(::currentRow)
+        val remaining = json.optJSONArray("pending").changes().mapNotNull(::currentRow)
             .distinctBy { it.summary.transaction.id }.filterNot { it.summary.transaction.id in unique }
-        batches = remaining.groupBy { it.summary.transaction.type }.values.flatMap { it.chunked(10) }
+        batches = remaining.groupBy { it.summary.transaction.type }.values.flatMapTo(mutableListOf()) { it.chunked(10) }
         val count = (json.getInt("processed") - (changes.size - unique.size)).coerceIn(unique.size, records.size - remaining.size)
+        val savedSelection = json.optJSONObject("selection")
+        _selection.value = suggestions.mapNotNull { suggestion ->
+            val id = suggestion.id
+            when {
+                legacy -> id to false
+                savedSelection?.has(id.toString()) == true -> id to savedSelection.getBoolean(id.toString())
+                else -> null
+            }
+        }.toMap()
+        sending = json.has("sending")
+        val warning = when {
+            sending -> "上批请求结果未确认，继续检查可能重复计费"
+            suggestions.size < unique.size -> "已跳过同一账单的冲突建议，可重新检查"
+            json.optBoolean("failed") -> "上批检查未完成，继续检查可能重复计费"
+            legacy -> "已恢复旧版任务，请重新勾选建议。继续检查可能重复计费"
+            else -> null
+        }
         return initial.copy(suggestions = suggestions, processed = count, target = count + remaining.size,
-            canResume = remaining.isNotEmpty(),
-            error = if (suggestions.size < unique.size) "已跳过同一账单的冲突建议，可重新检查" else null)
+            canResume = remaining.isNotEmpty(), error = warning)
     }
 
-    fun setSelection(id: Long, checked: Boolean) {
-        _selection.update { it + (id to checked) }
-    }
+    fun setSelection(id: Long, checked: Boolean) = setAllSelection(listOf(id), checked)
 
     fun setAllSelection(ids: Collection<Long>, checked: Boolean) {
-        _selection.value = ids.associateWith { checked }
+        if (state.value.busy || state.value.running || state.value.needsReview) return
+        val changes = ids.toSet()
+        val rows = state.value.suggestions.filter { it.id in changes }.map { it.change }
+        progress.update { it.copy(busy = true) }
+        scope.launch {
+            try {
+                store.select(rows, checked)
+                _selection.update { it + rows.associate { row -> row.id to checked } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                progress.update { it.copy(error = "勾选保存失败，已保留上次选择") }
+            } finally {
+                progress.update { it.copy(busy = false) }
+            }
+        }
     }
 
     fun cancelReview() {
-        if (state.value.busy || state.value.running) return
-        batches = emptyList()
-        position = 0
-        _selection.value = emptyMap()
-        progress.update { it.copy(canResume = false, processed = 0, target = 0, suggestions = emptyList(), error = null, busy = true) }
+        if (!loaded || state.value.busy || state.value.running) return
+        val clearUndo = state.value.needsReview && !state.value.canUndo
+        progress.update { it.copy(busy = true) }
         scope.launch {
-            try { checkpoint() }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { progress.update { it.copy(error = "清除进度失败") } }
-            finally { progress.update { it.copy(busy = false) } }
+            try {
+                val dates = activeScope.filter.resolvedDateRange(referenceDay)
+                val cancelled = JSONObject().put("cancelled", true).put("filter", activeScope.encode())
+                    .put("from", dates.first?.toString()).put("to", dates.second?.toString())
+                store.replace(cancelled, emptyList(), emptyList(),
+                    if (clearUndo) emptyList() else undo, emptyMap())
+                if (clearUndo) undo = emptyList()
+                batches = mutableListOf()
+                position = 0
+                initializedTask = false
+                sending = false
+                unsaved = null
+                _selection.value = emptyMap()
+                progress.update { it.copy(canResume = false, processed = 0, target = 0, suggestions = emptyList(),
+                    error = null, needsReview = false, savePending = false) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                progress.update { it.copy(error = "清除进度失败，请重新打开历史整理") }
+            } finally {
+                progress.update { it.copy(busy = false) }
+            }
         }
     }
 
     fun start(categories: Boolean, notes: Boolean, all: Boolean, recheck: Boolean) {
-        if (!::config.isInitialized || !current() || state.value.busy || state.value.running || (!categories && !notes)) return
+        val state = progress.value
+        if (taskKey != null || !loaded || !current() || state.busy || state.running || state.canResume || state.needsReview ||
+            (!categories && !notes)) return
         allSelected = all
         rechecking = recheck
         checkCategories = categories
         checkNotes = notes
-        _selection.value = emptyMap()
-        contextKey = fingerprint("$config|$catalog|$categories|$notes")
-        val selected = records.filter { row ->
-            val tx = row.summary.transaction
-            (all || missing(row)) && (recheck || checked.getString(key(tx), null) != stamp(tx))
-        }
-        batches = selected.groupBy { it.summary.transaction.type }.values.flatMap { it.chunked(10) }
+        contextKey = contextId()
+        val selected = records.filter { all || missing(it) }
+        batches = selected.groupBy { it.summary.transaction.type }.values.flatMapTo(mutableListOf()) { it.chunked(10) }
         position = 0
-        progress.update { it.copy(target = selected.size, processed = 0, suggestions = emptyList(),
-            error = if (selected.isEmpty()) "没有需要检查的账单" else null) }
+        initializedTask = false
+        sending = false
+        if (selected.isEmpty()) {
+            progress.update { it.copy(error = "没有需要检查的账单") }
+            return
+        }
         resume()
     }
 
     fun reusable() = current() && service.enabled(ledger) && service.currentRevision == configRevision &&
-        state.value.error == null &&
-        (state.value.canResume || state.value.canUndo || state.value.suggestions.isNotEmpty())
+        (state.value.savePending || state.value.busy || state.value.running)
 
     fun pause() {
         val active = job
         job = null
         active?.cancel()
-        progress.update { it.copy(running = false, canResume = position < batches.size) }
+        progress.update { it.copy(running = false, canResume = position < batches.size,
+            error = if (sending && unsaved == null) "上批请求结果未确认，继续检查可能重复计费" else it.error) }
+    }
+
+    private suspend fun prepare() {
+        if (!rechecking) {
+            val priorContext = legacyContext()
+            val unmarked = withContext(Dispatchers.IO) {
+                val candidates = batches.flatten().map { it.ref() }.filter {
+                    legacyChecked.getString(it.id.toString(), null) != "$priorContext." + it.version
+                }
+                store.unchecked(candidates, contextKey)
+            }
+            batches = batches.flatten().filter { it.summary.transaction.id in unmarked }
+                .groupBy { it.summary.transaction.type }.values.flatMapTo(mutableListOf()) { it.chunked(10) }
+        }
+        if (batches.isEmpty()) {
+            progress.update { it.copy(error = "没有需要检查的账单", canResume = false) }
+            return
+        }
+        val fresh = state.value.copy(target = batches.sumOf { it.size }, processed = 0, skipped = 0, suggestions = emptyList())
+        progress.update { it.copy(busy = true) }
+        try {
+            withContext(NonCancellable) {
+                persistTask(fresh)
+                _selection.value = emptyMap()
+                progress.update { it.copy(target = fresh.target, processed = 0, skipped = 0, suggestions = emptyList()) }
+            }
+        } finally {
+            progress.update { it.copy(busy = false) }
+        }
+    }
+
+    private suspend fun saveResult(batch: List<TransactionSearchableRecord>, changes: List<ReviewSuggestion>) {
+        unsaved = changes
+        progress.update { it.copy(busy = true) }
+        try {
+            // Never leave this page's cursor behind a committed batch when pause races disk IO.
+            withContext(NonCancellable) {
+                store.complete(batch.map { it.ref() }, changes.map { it.change }, contextKey)
+                position++
+                unsaved = null
+                sending = false
+                progress.update { it.copy(processed = it.processed + batch.size, savePending = false,
+                    canResume = !it.running && position < batches.size,
+                    suggestions = it.suggestions + changes) }
+            }
+        } finally {
+            progress.update { it.copy(busy = false, savePending = unsaved != null) }
+        }
     }
 
     fun resume() {
-        if (state.value.running || state.value.busy || position >= batches.size) return
+        if (!loaded || state.value.running || state.value.busy || state.value.needsReview || position >= batches.size) return
         progress.update { it.copy(running = true, canResume = false, error = null) }
         val launched = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
-                checkpoint()
+                check(current())
+                if (!initializedTask) prepare()
                 while (position < batches.size) {
+                    ensureActive()
                     if (job !== self) return@launch
-                    val batch = batches[position]
-                    val changes = examine(batch)
+                    var batch = batches[position]
+                    val retry = unsaved
+                    if (retry != null) {
+                        saveResult(batch, retry)
+                        break // A local save retry never authorizes another network request.
+                    }
+                    val currentBills = repo.ledger.reviewBills(batch.map { it.summary.transaction.id })
+                    val outdated = batch.map { it.summary.transaction }
+                        .filter { currentBills[it.id]?.version != it.version }.mapTo(hashSetOf()) { it.id }
+                    if (outdated.isNotEmpty()) {
+                        progress.update { it.copy(busy = true) }
+                        try {
+                            withContext(NonCancellable) {
+                                store.discardChanged(outdated)
+                                batch = batch.filterNot { it.summary.transaction.id in outdated }
+                                batches[position] = batch
+                                if (batch.isEmpty()) position++
+                                progress.update { it.copy(skipped = it.skipped + outdated.size, target = it.target - outdated.size,
+                                    canResume = !it.running && position < batches.size,
+                                    error = if (it.target == outdated.size) "账单已修改或删除，本批未发送" else it.error) }
+                            }
+                        } finally {
+                            progress.update { it.copy(busy = false) }
+                        }
+                        ensureActive()
+                        if (batch.isEmpty()) continue
+                    }
+                    sending = true
+                    store.sending(batch.map { it.ref() })
+                    val changes = try {
+                        examine(batch)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        store.failed()
+                        sending = false
+                        throw error
+                    }
                     ensureActive()
                     if (job !== self) return@launch
                     check(current() && service.enabled(ledger))
-                    val prefs = checked.edit()
-                    batch.forEach { row ->
-                        val tx = row.summary.transaction
-                        if (changes.none { it.id == tx.id }) prefs.putString(key(tx), stamp(tx))
-                    }
-                    prefs.apply()
-                    position++
-                    progress.update { it.copy(processed = it.processed + batch.size, suggestions = (it.suggestions + changes).distinctBy { suggestion -> suggestion.id }) }
-                    checkpoint()
-                }
-                if (job === self) {
-                    job = null
-                    progress.update { it.copy(running = false) }
+                    service.recordReviewCheck(batch.size, changes.size)
+                    saveResult(batch, changes)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                if (job === self) progress.update {
+                    it.copy(savePending = unsaved != null, error = if (unsaved != null)
+                        "结果尚未保存。请重试本机保存，不会再次请求模型。"
+                    else (error as? AiFailure)?.message ?: "本地检查失败，请重新打开页面核对账单和分类")
+                }
+            } finally {
                 if (job === self) {
                     job = null
-                    progress.update { it.copy(running = false, canResume = position < batches.size,
-                        error = (error as? AiFailure)?.message ?: "本地检查失败，请重新打开页面核对账单和分类") }
+                    progress.update { it.copy(running = false, canResume = position < batches.size) }
                 }
             }
         }
@@ -284,21 +473,30 @@ internal class AiReviewModel(
         }
         body.put("bills", bills)
         val response = service.request(config, ledger, body, review = true) {
-            current() && repo.categories.first() == catalog && batch.all { row ->
-                repo.ledger.detail(row.summary.transaction.id)?.transaction?.version == row.summary.transaction.version
+            if (!current()) throw AiFailure("账本已切换，本批未发送")
+            if (repo.categories.first() != catalog) throw AiFailure("分类已变化，请重新打开历史整理。本批未发送")
+            val live = repo.ledger.reviewBills(batch.map { it.summary.transaction.id })
+            for (row in batch) {
+                val tx = row.summary.transaction
+                if (live[tx.id]?.version != tx.version)
+                    throw AiFailure("账单已修改或删除，请重新打开历史整理。本批未发送")
             }
+            true
         }
         val results = reviewEntries(response, batch.size, choices.size)
         return batch.mapIndexedNotNull { i, row ->
             val entry = results[i + 1] ?: return@mapIndexedNotNull null
             val tx = row.summary.transaction
-            val category = entry.category?.let { choices[it - 1] }
-                ?.takeIf { checkCategories && it.id != tx.categoryId }
+            if ((!checkCategories && entry.category != null) || (!checkNotes && entry.note != null))
+                throw AiFailure("模型返回了未勾选的修改项，本批未标记为已检查。重试可能重复计费")
+            val category = entry.category?.let { choices[it - 1] }?.takeIf { it.id != tx.categoryId }
             val sources = labels(row)
-            val note = safeLabel(entry.note)?.takeIf { proposed ->
-                checkNotes && proposed != tx.note && proposed.split('、', '·').all { part ->
-                    part.trim().length >= 2 && sources.any { it.contains(part.trim()) }
-                }
+            val note = entry.note?.takeUnless { it.trim() == tx.note }?.let { raw ->
+                safeLabel(raw)?.takeIf { proposed ->
+                    proposed.split('、', '·').all { part ->
+                        part.trim().length >= 2 && sources.any { it.contains(part.trim()) }
+                    }
+                } ?: throw AiFailure("模型建议的备注未通过原文校验，本批未标记为已检查。重试可能重复计费")
             }
             if (category == null && note == null) return@mapIndexedNotNull null
             ReviewSuggestion(tx.id, tx.merchant ?: sources.first(), localDateOf(tx).toString(),
@@ -311,44 +509,60 @@ internal class AiReviewModel(
     fun undo() = write(undo, true)
 
     private fun write(changes: List<ReviewChange>, reverting: Boolean) {
-        if (changes.isEmpty() || state.value.busy || state.value.running) return
+        if (!loaded || changes.isEmpty() || state.value.busy || state.value.running ||
+            state.value.needsReview || state.value.savePending) return
         progress.update { it.copy(busy = true, error = null) }
         scope.launch {
+            var applied = false
+            var staged = false
             try {
                 val reverse = app.writeGate.withWriteAccess {
                     check(current() && (reverting || repo.categories.first() == catalog))
+                    val live = repo.ledger.reviewBills(changes.map { it.id })
+                    val before = changes.map { change ->
+                        val tx = requireNotNull(live[change.id])
+                        check(tx.version == change.version)
+                        ReviewChange(tx.id, tx.version, tx.categoryId, tx.note)
+                    }
+                    store.intent(changes, before, reverting)
+                    staged = true
                     repo.ledger.applyReview(changes)
                 }
+                applied = true
+                if (!reverting) service.recordReviewApplied(reverse.size)
                 undo = if (reverting) emptyList() else reverse
                 val updated = changes.associateBy { it.id }
                 val names = catalog.associateBy { it.id }
-                val editor = checked.edit()
                 records = records.map { row ->
                     val tx = row.summary.transaction
                     val change = updated[tx.id] ?: return@map row
                     val next = tx.copy(categoryId = change.categoryId, note = change.note, version = Math.addExact(tx.version, 1L))
-                    if (reverting) editor.remove(key(tx)) else editor.putString(key(next), stamp(next))
                     row.copy(summary = row.summary.copy(transaction = next, categoryName = names[next.categoryId]?.name))
                 }
-                editor.apply()
                 unusual = unusualCategories(records, catalog)
                 _selection.update { current -> current.filterKeys { it !in updated } }
                 progress.update { it.copy(canUndo = undo.isNotEmpty(), eligible = records.count(::missing),
                     suggestions = it.suggestions.filterNot { suggestion -> suggestion.id in updated }) }
                 onChange()
-                val saved = try {
-                    checkpoint()
-                    true
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    false
-                }
-                progress.update { it.copy(busy = false, error = if (saved) null else "修改已保存，本机撤销进度保存失败") }
+                store.finish(reverse, reverting, contextKey)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                progress.update { it.copy(busy = false, error = "账单或分类已变化，未写入，请重新检查") }
+            } catch (error: Exception) {
+                if (staged && !applied) {
+                    try {
+                        store.finish(null, reverting, contextKey)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        progress.update { it.copy(needsReview = true, error = "请重新打开历史整理核对上次修改") }
+                        return@launch
+                    }
+                }
+                progress.update { it.copy(needsReview = applied, canUndo = !applied && undo.isNotEmpty(),
+                    error = if (applied) "修改已保存，撤销进度保存失败，请重新打开核对"
+                        else (error as? AiFailure)?.message ?: "账单或分类已变化，未写入，请重新检查") }
+            } finally {
+                progress.update { it.copy(busy = false) }
             }
         }
     }

@@ -440,6 +440,14 @@ interface LedgerDao {
         ORDER BY tt.transaction_id, tg.id""")
     fun observeLiveTransactionTags(): Flow<List<TransactionTagRow>>
 
+    @Query("""SELECT transaction_id, product_name FROM transaction_item
+        WHERE transaction_id IN (:ids) ORDER BY transaction_id, line_no""")
+    suspend fun queryProducts(ids: List<Long>): List<TransactionItemNameRow>
+
+    @Query("""SELECT tt.transaction_id, tg.id AS tag_id, tg.name AS tag_name
+        FROM transaction_tag tt JOIN tag tg ON tg.id = tt.tag_id WHERE tt.transaction_id IN (:ids)""")
+    suspend fun queryTags(ids: List<Long>): List<TransactionTagRow>
+
     @Query("""SELECT t.*, typeof(t.settlement_minor) AS settlement_type,
         typeof(t.discount_minor) AS discount_type, typeof(t.fee_minor) AS fee_type,
         c.name AS category_name, c.icon_key AS category_icon_key, NULL AS category_color_argb,
@@ -748,6 +756,11 @@ interface LedgerDao {
         typeof(discount_minor) AS discount_type, typeof(fee_minor) AS fee_type
         FROM v_live_transaction WHERE id=:id AND type IN ('EXPENSE','INCOME','TRANSFER','ADJUSTMENT','REFUND','REBATE','REIMBURSEMENT','AA_RECEIPT')""")
     suspend fun liveTransaction(id: Long): CheckedTransaction?
+
+    @Query("""SELECT *, typeof(settlement_minor) AS settlement_type,
+        typeof(discount_minor) AS discount_type, typeof(fee_minor) AS fee_type
+        FROM v_live_transaction WHERE id IN (:ids) AND type IN ('EXPENSE','INCOME')""")
+    suspend fun reviewTransactions(ids: List<Long>): List<CheckedTransaction>
 
     @Query("""SELECT *, typeof(settlement_minor) AS settlement_type,
         typeof(discount_minor) AS discount_type, typeof(fee_minor) AS fee_type

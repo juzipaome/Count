@@ -2142,17 +2142,24 @@ class BackupManager(
     }
 
     companion object {
-        // The swapper copies validated data to its own staging path before switching databases.
+        private const val SCRATCH_ID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+        private const val DB_SUFFIX = """\.db(?:-wal|-shm|-journal)?"""
+        private val restoreScratch = Regex(
+            """inspect-$SCRATCH_ID\.zip|restore-entry-$SCRATCH_ID\.bin|(?:restore-clean|seed-ref)-$SCRATCH_ID$DB_SUFFIX"""
+        )
+        private val verificationScratch = Regex("restore-verify-$SCRATCH_ID$DB_SUFFIX")
+
+        // Only remove private scratch files from a previous process, never swap or backup files.
         internal fun removeInterruptedRestoreFiles(context: Context) {
-            val id = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
-            val db = """$id\.db(?:-wal|-shm|-journal)?"""
-            val scratch = Regex("""restore-entry-$id\.bin|inspect-$id\.zip|(?:restore-clean|seed-ref)-$db""")
-            val verify = Regex("restore-verify-$db")
-            context.noBackupFilesDir.listFiles()?.forEach {
-                if (scratch.matches(it.name) && it.isFile) it.delete()
+            fun remove(file: File) {
+                if (file.isFile) file.delete() // Failed deletes are retried at next startup.
             }
-            context.databaseList().forEach {
-                if (verify.matches(it)) context.getDatabasePath(it).delete()
+            // Older builds kept these files in cache.
+            for (root in listOf(context.noBackupFilesDir, context.cacheDir)) {
+                root.listFiles().orEmpty().filter { restoreScratch.matches(it.name) }.forEach(::remove)
+            }
+            context.databaseList().filter(verificationScratch::matches).forEach { name ->
+                remove(context.getDatabasePath(name))
             }
         }
 

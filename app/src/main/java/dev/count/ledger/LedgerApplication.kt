@@ -132,11 +132,18 @@ class LedgerApplication : Application() {
         preRestoreRecord: BackupMetadata? = null,
         forceClearUnrecoverableLive: Boolean = false,
     ) {
+        val previous = currentLedgerInstanceId
         dbHost.replaceDatabaseFromValidatedFile(
             validatedDbFile = validatedDbFile,
             preRestoreRecord = preRestoreRecord,
             forceClearUnrecoverableLive = forceClearUnrecoverableLive,
         )
+        if (previous != currentLedgerInstanceId) appScope.launch {
+            // Cleanup is best effort and cannot turn a committed restore into a failed restore.
+            try { dev.count.ledger.ai.ReviewStore.retire(this@LedgerApplication, ai, previous) }
+            catch (_: java.io.IOException) { }
+            catch (_: android.database.SQLException) { }
+        }
     }
 
     companion object {

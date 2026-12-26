@@ -42,7 +42,8 @@ private data class ReviewRequest(
 
 // Miuix v0.9.5-rc06 SettingsPage.kt and CheckboxSection.kt (Apache-2.0) show the preference interactions.
 @Composable
-internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
+internal fun AiReviewPage(model: AiReviewModel, onTask: (String) -> Unit = {},
+    onBill: (Long) -> Unit = {}, showMessage: (String) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     var categories by rememberSaveable { mutableStateOf(true) }
     var notes by rememberSaveable { mutableStateOf(true) }
@@ -59,14 +60,17 @@ internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
     }
     val selection by model.selection.collectAsStateWithLifecycle()
     var request by remember(model) { mutableStateOf<ReviewRequest?>(null) }
+    var clearDialog by remember(model) { mutableStateOf(false) }
     var undoDialog by remember(model) { mutableStateOf(false) }
     var pendingApply by remember(model) { mutableStateOf(emptySet<Long>()) }
     val estimated = if (all) state.total else state.eligible
-    val canConfigure = !state.loading && !state.running && !state.canResume && !state.busy
+    var cluesOpen by rememberSaveable { mutableStateOf(false) }
+    val canConfigure = model.taskKey == null && !state.needsReview && !state.loading && !state.running && !state.canResume && !state.busy
     val canStart = canConfigure && estimated > 0 && (categories || notes)
-    val canApply = !state.loading && !state.running && !state.busy
+    val canApply = !state.needsReview && !state.savePending && !state.loading && !state.running && !state.busy
     val rowPadding = CountUiDefaults.RowPadding
-    val suggestions = state.suggestions
+    // Group once on pause or completion instead of regrouping every prior suggestion after each batch.
+    val suggestions = if (state.running) emptyList() else state.suggestions
     val rows = remember(suggestions) {
         suggestions.groupBy { it.newCategory to it.newNote }.values.flatMap { group ->
             group.mapIndexed { index, suggestion -> suggestion to if (index == 0) group.size else 0 }
@@ -82,6 +86,30 @@ internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
     ) {
+        if (state.shortcuts.isNotEmpty()) {
+            item("other-title") { SectionTitle("其他整理任务") }
+            items(state.shortcuts, key = { "resume-" + it.key }) { shortcut ->
+                Card {
+                    top.yukonga.miuix.kmp.preference.ArrowPreference(title = shortcut.title,
+                        summary = shortcut.summary, insideMargin = rowPadding, enabled = !state.running && !state.busy,
+                        onClick = { onTask(shortcut.key) })
+                }
+            }
+        }
+        state.scopeTitle?.let { title -> item("scope-title") { SectionTitle(title) } }
+        if (state.clues.isNotEmpty()) {
+            item("clues") {
+                Card {
+                    BasicComponent(title = "本机核对线索 · ${state.clues.size} 笔",
+                        summary = if (cluesOpen) "收起线索" else "展开逐笔查看，不自动合并或更改资金关联",
+                        insideMargin = rowPadding, onClick = { cluesOpen = !cluesOpen })
+                }
+            }
+            if (cluesOpen) items(state.clues, key = { "clue-" + it.id }) { clue ->
+                Card { BasicComponent(title = clue.title, summary = clue.reason, insideMargin = rowPadding,
+                    enabled = !state.running && !state.busy, onClick = { onBill(clue.id) }) }
+            }
+        }
         item("scope") {
             Card {
                 GlassDropdownPreference(
@@ -140,6 +168,7 @@ internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
                         LinearProgressIndicator(progress = { fraction })
                     }
                 }
+                if (state.skipped > 0) Text("已排除 ${state.skipped} 笔已变更、删除或不再符合原范围的账单")
                 state.error?.let {
                     Text(
                         text = it,
@@ -149,12 +178,19 @@ internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
                     )
                 }
                 when {
+                    state.needsReview -> TextButton("核对后清除进度", { clearDialog = true },
+                        Modifier.fillMaxWidth(), enabled = !state.busy)
                     state.running -> TextButton("暂停", model::pause, Modifier.fillMaxWidth())
+                    state.savePending -> {
+                        TextButton("重试本机保存", model::resume, Modifier.fillMaxWidth(), enabled = !state.busy)
+                        TextButton("放弃本次整理", { clearDialog = true }, Modifier.fillMaxWidth(), enabled = !state.busy)
+                    }
                     state.canResume -> {
                         Text("仅继续上次确认的剩余账单 · " + model.host)
                         TextButton("继续检查", model::resume, Modifier.fillMaxWidth(), enabled = !state.busy)
                         TextButton("取消任务并清除建议", model::cancelReview, Modifier.fillMaxWidth(), enabled = !state.busy)
                     }
+                    model.taskKey != null -> Text(if (state.suggestions.isEmpty()) "本次没有剩余账单" else "已完成检查，请核对建议")
                     else -> TextButton(
                         text = "开始检查",
                         enabled = canStart,
@@ -230,6 +266,14 @@ internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
         }
     }
 
+    CountGlassDialog(show = clearDialog, title = "清除本次整理进度？",
+        summary = "将清除剩余任务、未应用建议和中断记录。已保存的账单不会改变。",
+        onDismissRequest = { clearDialog = false }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+            CountDialogButton("取消", { clearDialog = false }, Modifier.weight(1f))
+            CountDialogButton("确认清除", { clearDialog = false; model.cancelReview() }, Modifier.weight(1f), enabled = !state.busy)
+        }
+    }
     CountGlassDialog(show = undoDialog, title = "撤销上次应用", summary = "恢复上次修改前的分类和备注。若账单已变更，整批取消撤销。",
         onDismissRequest = { undoDialog = false }) {
         Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
@@ -244,7 +288,8 @@ internal fun AiReviewPage(model: AiReviewModel, showMessage: (String) -> Unit) {
         summary = review?.let {
             val batchLimit = minOf(it.count.toLong(), (it.count.toLong() + 9) / 10 + 1)
             val scope = if (it.all) "全量" else "仅异常"
-            "接收方为 ${it.host}。检查范围为$scope，预计最多 ${it.count} 笔，收支分开，每批最多 10 笔，预计不超过 $batchLimit 批。将发送必要的商户、商品、备注和分类信息，服务商可能收费。"
+            val replace = if (suggestions.isEmpty()) "" else "开始后将替换 ${suggestions.size} 笔未应用建议。"
+            replace + "接收方为 ${it.host}。检查范围为$scope，预计最多 ${it.count} 笔，收支分开，每批最多 10 笔，预计不超过 $batchLimit 批。将发送必要的商户、商品、备注和分类信息，服务商可能收费。"
         },
         onDismissRequest = { request = null },
     ) {

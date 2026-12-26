@@ -35,6 +35,21 @@ internal data class AiState(val config: AiConfig, val enabled: Boolean, val hasK
 internal class AiFailure(message: String) : Exception(message)
 
 @SuppressLint("ApplySharedPref")
+internal fun requireSameWifi(expected: Long, active: Long?, hasWifi: Boolean) {
+    if (expected != active || !hasWifi) throw AiFailure("已设置仅在 WLAN 下使用，网络变化后请手动重试")
+}
+
+internal fun checkProviderStatus(status: Int) {
+    if (status !in 200..299) throw AiFailure(when (status) {
+        401, 403 -> "鉴权失败，请检查密钥和模型权限"
+        402 -> "服务余额或额度不足，请检查服务商账户"
+        429 -> "服务限流或额度不足"
+        in 300..399 -> "为保护密钥，已阻止跳转"
+        in 500..599 -> "模型服务暂不可用（HTTP $status），请稍后手动重试"
+        else -> "服务请求失败（HTTP $status）"
+    })
+}
+
 internal class AiService(
     private val app: LedgerApplication,
     name: String = "count_ai_local",
@@ -88,6 +103,31 @@ internal class AiService(
         check(prefs.edit().putString("local.$ledger.$key", encoded).commit())
     }
 
+    // Outcomes count completed operations, not distinct bills. Restores and undo are not new checks.
+    fun recordReviewCheck(bills: Int, suggestions: Int) = synchronized(counterLock) {
+        prefs.edit {
+            putLong("reviewParsed", prefs.getLong("reviewParsed", 0) + 1)
+            putLong("reviewChecked", prefs.getLong("reviewChecked", 0) + bills)
+            putLong("reviewSuggested", prefs.getLong("reviewSuggested", 0) + suggestions)
+        }
+    }
+
+    fun recordReviewApplied(bills: Int) = synchronized(counterLock) {
+        prefs.edit { putLong("reviewApplied", prefs.getLong("reviewApplied", 0) + bills) }
+    }
+
+    private fun reviewSummary(): String = buildString {
+        val requests = prefs.getLong("reviews", 0)
+        val legacy = prefs.getLong("reviewsLegacy", requests)
+        append("历史整理累计请求 $requests 次")
+        if (legacy > 0) append("（以下明细不含旧版 $legacy 次请求）")
+        if (requests > legacy || prefs.contains("reviewApplied")) {
+            append("\n完整回答 ${prefs.getLong("reviewAnswers", 0)} 次 · 解析通过 ${prefs.getLong("reviewParsed", 0)} 次")
+            append("\n已检查 ${prefs.getLong("reviewChecked", 0)} 笔 · 生成建议 ${prefs.getLong("reviewSuggested", 0)} 笔")
+            append(" · 已应用 ${prefs.getLong("reviewApplied", 0)} 笔")
+        }
+    }
+
     suspend fun state(): AiState = withContext(Dispatchers.IO) {
         val config = repository().aiConfig()
         val hasKey = bound(config, ledgerId())
@@ -100,9 +140,9 @@ internal class AiService(
         } else {
             "自动记账 0 次"
         }
-        val usage = "累计 " + count + " 次 · 成功 " + prefs.getLong("ok", 0) +
+        val usage = "累计请求 " + count + " 次 · 完整回答 " + prefs.getLong("ok", 0) +
             " 次\n连接测试 " + prefs.getLong("tests", 0) + " 次 · " + draftsSummary +
-            " · 历史整理 " + prefs.getLong("reviews", 0) + " 次 · 分析 " + prefs.getLong("chats", 0) + " 次\n已报告 Token " + tokens + " · 最近费用 " + fee +
+            " · 分析 " + prefs.getLong("chats", 0) + " 次\n" + reviewSummary() + "\n已报告 Token " + tokens + " · 最近费用 " + fee +
             (prefs.getString("lastModel", null)?.let { "\n最近模型 $it" } ?: "")
         AiState(config, hasKey && prefs.getBoolean("on", false), hasKey, usage, monthlyEnabled(ledgerId()))
     }
@@ -149,8 +189,28 @@ internal class AiService(
             }
         }
 
-    // Session-local evidence only. The persisted daily limit also survives process restarts.
-    private val attempts = linkedMapOf<String, MutableSet<Int>>()
+    internal fun retireReviewKeys(previous: String) {
+        if (previous == ledgerId()) return
+        val prefix = "local.$previous.review."
+        prefs.edit {
+            remove("local.$previous.review-keys-v1")
+            remove("local.$previous.draft-attempts")
+            prefs.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) }
+        }
+    }
+
+    // Called under the request mutex. Keep only opaque fingerprints in encrypted device storage.
+    internal suspend fun reserveDraft(ledger: String, taskId: String, body: String): Boolean {
+        val key = reviewDigest(taskId)
+        val history = localRead(ledger, "draft-attempts")?.let(::JSONArray) ?: JSONArray()
+        val previous = (0 until history.length()).map { history.getJSONArray(it) }
+        val seen = previous.filter { it.getString(0) == key }
+        val fingerprint = reviewDigest(body)
+        if (seen.size >= 2 || seen.any { it.getString(1) == fingerprint }) return false
+        val next = JSONArray(previous.takeLast(255)).put(JSONArray().put(key).put(fingerprint))
+        localWrite(ledger, "draft-attempts", next.toString())
+        return true
+    }
 
     fun assist(repo: FoundationRepository, taskId: String, generation: Long, ledger: String?, transfer: TransferEvidence? = null) {
         if (ledger == null || !enabled(ledger)) return
@@ -162,7 +222,7 @@ internal class AiService(
                 if (!current()) return@launch
                 val config = repo.aiConfig()
                 val prepared = repo.recognition.prepareAiDraft(taskId, config, transfer) ?: return@launch
-                val fingerprint = prepared.second.body.toString().hashCode()
+                val payload = prepared.second.body.toString()
                 val answer = request(config, ledger, prepared.second.body) {
                     val stillValid = current() && if (transfer != null) {
                         repo.recognition.pendingVersion(taskId) == prepared.first
@@ -170,14 +230,7 @@ internal class AiService(
                         val fresh = repo.recognition.prepareAiDraft(taskId, config, null)
                         fresh != null && fresh.first >= prepared.first && prepared.second.sameCandidates(fresh.second)
                     }
-                    if (!stillValid) {
-                        false
-                    } else {
-                        // Serialized by requests. Never retry duplicate events or a failed response.
-                        val seen = attempts.getOrPut(taskId) { mutableSetOf() }
-                        if (attempts.size > 128) attempts.remove(attempts.keys.first())
-                        seen.size < 2 && seen.add(fingerprint)
-                    }
+                    stillValid && reserveDraft(ledger, taskId, payload)
                 }
                 if (!current()) return@launch
                 app.writeGate.withWriteAccess {
@@ -226,11 +279,13 @@ internal class AiService(
             requests.withLock {
                 fun allowed() = epoch == revision && enabled(ledger) && bound(config, ledger)
                 if (!allowed() || config != repository().aiConfig()) throw AiFailure("服务已关闭或设置已变化")
-                if (config.wifiOnly) {
-                    val network = app.getSystemService(ConnectivityManager::class.java)
-                    if (network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true)
-                        throw AiFailure("已设置仅在 WLAN 下使用")
+                val manager = if (config.wifiOnly) app.getSystemService(ConnectivityManager::class.java) else null
+                val wifi = if (config.wifiOnly) manager?.activeNetwork ?: throw AiFailure("已设置仅在 WLAN 下使用") else null
+                fun requireWifi() {
+                    if (wifi != null) requireSameWifi(wifi.networkHandle, manager?.activeNetwork?.networkHandle,
+                        manager?.getNetworkCapabilities(wifi)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
                 }
+                requireWifi()
                 val today = LocalDate.now().toString()
                 val used = if (prefs.getString("day", null) == today) prefs.getInt("used", 0) else 0
                 val automatic = monthly != null || (stream == null && !review && draft != null)
@@ -260,12 +315,14 @@ internal class AiService(
                 } catch (_: Exception) { throw AiFailure("请重新填写 API 密钥") }
                 ensureActive()
                 if (!allowed()) throw AiFailure("请求已取消")
+                requireWifi()
                 val purpose = if (stream != null) "chats" else if (review) "reviews" else if (draft == null) "tests" else "drafts"
                 val counters = prefs.edit().remove("fee").putLong("requests", prefs.getLong("requests", 0) + 1)
                     .putLong(purpose, prefs.getLong(purpose, 0) + 1).putString("lastModel", model)
                 if (monthly != null) counters.putString("report.$ledger", monthly)
                 if (automatic) counters.putString("day", today).putInt("used", used + 1)
-                check(counters.commit())
+                if (review && !prefs.contains("reviewsLegacy")) counters.putLong("reviewsLegacy", prefs.getLong("reviews", 0))
+                if (!counters.commit()) throw AiFailure("未能保存用量记录，本次请求未发送")
                 val url = config.checked().baseUrl + "/chat/completions"
                 val jobContext = coroutineContext
                 val json = try {
@@ -273,13 +330,14 @@ internal class AiService(
                         url = url,
                         key = key,
                         body = body.toString(),
-                        job = jobContext[kotlinx.coroutines.Job],
+                        network = wifi,
                         isActive = { jobContext.isActive },
-                        allowed = ::allowed,
+                        allowed = { requireWifi(); allowed() },
                         stream = stream,
                     )
                     ensureActive()
                     if (!allowed()) throw AiFailure("请求已取消")
+                    requireWifi()
                     JSONObject(response)
                 } catch (_: java.net.SocketTimeoutException) {
                     ensureActive()
@@ -300,11 +358,15 @@ internal class AiService(
                 } catch (_: org.json.JSONException) {
                     throw AiFailure("服务未返回有效 JSON，请检查接口地址")
                 }
+                if (!json.isNull("error")) throw AiFailure("模型服务返回错误，请检查服务状态和模型权限")
                 val choice = json.optJSONArray("choices")?.optJSONObject(0)
                     ?: throw AiFailure("服务响应缺少模型回答，请检查接口兼容性")
                 val answer = choice.optJSONObject("message")?.opt("content") as? String
                 if (answer.isNullOrBlank() || choice.optString("finish_reason") == "length") throw AiFailure("服务未返回完整内容")
+                if (review && !choice.isNull("finish_reason") && choice.optString("finish_reason") != "stop")
+                    throw AiFailure("模型未正常完成回答，本批未检查。重试可能重复计费")
                 val result = prefs.edit().putLong("ok", prefs.getLong("ok", 0) + 1)
+                if (review) result.putLong("reviewAnswers", prefs.getLong("reviewAnswers", 0) + 1)
                 val usage = json.optJSONObject("usage")
                 val total = usage?.optLong("total_tokens", -1) ?: -1
                 val currency = usage?.optString("currency").orEmpty()
@@ -321,60 +383,59 @@ internal class AiService(
         }
     }
 
-    private fun post(
+    private suspend fun post(
         url: String,
         key: String,
         body: String,
-        job: kotlinx.coroutines.Job?,
+        network: android.net.Network?,
         isActive: () -> Boolean,
         allowed: () -> Boolean,
         stream: ((String) -> Unit)?,
     ): String {
-        val http = URI(url).toURL().openConnection() as HttpsURLConnection
+        val target = URI(url).toURL()
+        val http = (network?.openConnection(target) ?: target.openConnection()) as HttpsURLConnection
         connection = http
-        val cancelHandle = job?.invokeOnCompletion { cause ->
-            if (cause != null) runCatching { http.disconnect() }
-        }
-        try {
-            http.instanceFollowRedirects = false
-            http.useCaches = false
-            http.connectTimeout = 8000
-            http.readTimeout = 15000
-            http.requestMethod = "POST"
-            http.doOutput = true
-            http.setRequestProperty("Content-Type", "application/json")
-            http.setRequestProperty("Authorization", "Bearer $key")
-            val bytes = body.toByteArray()
-            http.setFixedLengthStreamingMode(bytes.size)
-            if (!isActive()) throw CancellationException()
-            if (!allowed()) throw AiFailure("请求已取消")
-            http.outputStream.use { it.write(bytes) }
-            val status = http.responseCode
-            if (status !in 200..299) throw AiFailure(when (status) {
-                401, 403 -> "鉴权失败，请检查密钥和模型权限"
-                429 -> "服务限流或额度不足"
-                in 300..399 -> "为保护密钥，已阻止跳转"
-                else -> "服务请求失败（HTTP $status）"
-            })
-            return http.inputStream.bufferedReader().use { reader ->
-                if (stream != null && http.contentType.orEmpty().startsWith("text/event-stream", ignoreCase = true))
-                    return@use readAiStream(reader, allowed, isActive, stream)
-                val buffer = CharArray(4096)
-                val text = StringBuilder()
-                while (true) {
-                    if (!isActive()) throw CancellationException()
-                    if (!allowed()) throw AiFailure("请求已取消")
-                    val n = reader.read(buffer)
-                    if (n < 0) break
-                    if (text.length + n > 65536) throw AiFailure("服务响应过长")
-                    text.append(buffer, 0, n)
-                }
-                text.toString()
+        return try {
+            kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { app.appScope.launch { runCatching { http.disconnect() } } }
+                continuation.resumeWith(runCatching { exchange(http, key, body, isActive, allowed, stream) })
             }
         } finally {
-            cancelHandle?.dispose()
             connection = null
             http.disconnect()
+        }
+    }
+
+    private fun exchange(http: HttpsURLConnection, key: String, body: String, isActive: () -> Boolean,
+                         allowed: () -> Boolean, stream: ((String) -> Unit)?): String {
+        http.instanceFollowRedirects = false
+        http.useCaches = false
+        http.connectTimeout = 8000
+        http.readTimeout = 15000
+        http.requestMethod = "POST"
+        http.doOutput = true
+        http.setRequestProperty("Content-Type", "application/json")
+        http.setRequestProperty("Authorization", "Bearer $key")
+        val bytes = body.toByteArray()
+        http.setFixedLengthStreamingMode(bytes.size)
+        if (!isActive()) throw CancellationException()
+        if (!allowed()) throw AiFailure("请求已取消")
+        http.outputStream.use { it.write(bytes) }
+        checkProviderStatus(http.responseCode)
+        return http.inputStream.bufferedReader().use { reader ->
+            if (stream != null && http.contentType.orEmpty().startsWith("text/event-stream", ignoreCase = true))
+                return@use readAiStream(reader, allowed, isActive, stream)
+            val buffer = CharArray(4096)
+            val text = StringBuilder()
+            while (true) {
+                if (!isActive()) throw CancellationException()
+                if (!allowed()) throw AiFailure("请求已取消")
+                val n = reader.read(buffer)
+                if (n < 0) break
+                if (text.length + n > 65536) throw AiFailure("服务响应过长")
+                text.append(buffer, 0, n)
+            }
+            text.toString()
         }
     }
 }

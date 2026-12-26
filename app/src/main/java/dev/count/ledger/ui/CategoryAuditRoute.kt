@@ -53,7 +53,9 @@ internal fun CategoryAuditRoute(app: LedgerApplication, repo: FoundationReposito
     val p = plan
     CountGlassDialog(show = p != null, title = "确认合并分类", onDismissRequest = { plan = null },
         summary = p?.let { "将「" + it.source.name + "」并入「" + it.target.name + "」并归档原分类。迁移 " +
-            it.bills.size + " 笔账单、" + it.rules.size + " 条规则及相关固定项和账户偏好。预算不变。仅在当前页面可撤销最近一次合并。" }) {
+            it.bills.size + " 笔账单、" + it.rules.size + " 条规则。预算覆盖不变。" +
+            (if (it.preference != null) "账户偏好将迁至目标分类。" else "没有需迁移的账户偏好。") +
+            (if (it.source.id in it.pinned) "常用分类同步更新。" else "") + "仅在当前页面可撤销最近一次合并。" }) {
         Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
             CountDialogButton("取消", { plan = null }, Modifier.weight(1f))
             CountDialogButton("确认合并", {

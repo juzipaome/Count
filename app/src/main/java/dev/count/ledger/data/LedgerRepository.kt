@@ -173,7 +173,7 @@ data class AccountHistoryResult(
 
 private val deletableManualTypes = setOf("EXPENSE", "INCOME", "TRANSFER", "ADJUSTMENT",
     "REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")
-private val editableSources = setOf("MANUAL", "AUTOMATION", "IMPORT")
+internal val editableSources = setOf("MANUAL", "AUTOMATION", "IMPORT")
 internal val receiptTypes = setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -207,6 +207,25 @@ class LedgerRepository(private val database: LedgerDatabase) {
     val liveReceiptIncomes = dao.observeLiveReceiptIncomes().map { rows ->
         rows.map { it.checked() }.associateBy { it.receiptId }
     }
+    internal suspend fun reviewBills(ids: List<Long>): Map<Long, BusinessTransaction> =
+        ids.distinct().chunked(500).flatMap { dao.reviewTransactions(it) }.associate { it.value.id to it.checked() }
+
+    internal suspend fun searchTerms(ids: List<Long>): Pair<Map<Long, List<String>>, Map<Long, List<String>>> {
+        val chunks = ids.distinct().chunked(500)
+        return chunks.flatMap { dao.queryProducts(it) }.groupBy({ it.transactionId }, { it.productName }) to
+            chunks.flatMap { dao.queryTags(it) }.groupBy({ it.transactionId }, { it.tagName })
+    }
+
+    internal suspend fun reviewSingle(id: Long, catalog: List<Category>): TransactionSearchableRecord? =
+        database.withTransaction {
+            val row = dao.liveTransaction(id) ?: return@withTransaction null
+            val tx = row.checked()
+            val category = catalog.find { it.id == tx.categoryId }
+            TransactionSearchableRecord(LedgerEntrySummary(tx, row.settlementType, row.discountType, row.feeType,
+                category?.name, category?.iconKey, null, null, null, null, null, null),
+                itemNames = dao.items(id).map { it.productName })
+        }
+
     val allSearchableRecords = combine(
         dao.observeAllEntrySummaries(),
         foundation.categories(),
@@ -1047,7 +1066,13 @@ class LedgerRepository(private val database: LedgerDatabase) {
         validateExpenseComponents(affectedExpenses - id)
     }
 
-    internal suspend fun applyReview(changes: List<ReviewChange>): List<ReviewChange> = database.withTransaction {
+    internal suspend fun applyReview(
+        changes: List<ReviewChange>,
+        expectedCategories: Map<Long, String> = emptyMap(),
+    ): List<ReviewChange> = database.withTransaction {
+        expectedCategories.forEach { (id, name) ->
+            check(foundation.category(id)?.name == name) { "分类已变化，请重新预览" }
+        }
         require(changes.isNotEmpty() && changes.distinctBy { it.id }.size == changes.size) { "请检查所选账单" }
         val now = System.currentTimeMillis()
         changes.map { change ->

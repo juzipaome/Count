@@ -117,7 +117,7 @@ internal fun expandSelectedCategoryIds(
     return expanded
 }
 
-internal fun filterAndSummarizeTransactions(
+internal fun matchingTransactions(
     records: List<TransactionSearchableRecord>,
     filter: TransactionSearchFilter,
     categories: List<Category>,
@@ -125,14 +125,14 @@ internal fun filterAndSummarizeTransactions(
     receiptIncomes: Map<Long, ReceiptIncome>,
     today: LocalDate,
     amountsHidden: Boolean,
-): TransactionSearchResult {
+): List<TransactionSearchableRecord> {
     val tokens = filter.tokenizeQuery()
     val (startDate, endDate) = filter.resolvedDateRange(today)
     val expandedCategories = expandSelectedCategoryIds(filter.categoryIds, categories)
     val minAmount = if (amountsHidden) null else filter.minAmountMinor
     val maxAmount = if (amountsHidden) null else filter.maxAmountMinor
 
-    val matched = records.filter { record ->
+    return records.filter { record ->
         val summary = record.summary
         val tx = summary.transaction
 
@@ -201,7 +201,20 @@ internal fun filterAndSummarizeTransactions(
         }
 
         true
-    }.map { it.summary }
+    }
+}
+
+internal fun filterAndSummarizeTransactions(
+    records: List<TransactionSearchableRecord>,
+    filter: TransactionSearchFilter,
+    categories: List<Category>,
+    returnedExpenses: Map<Long, ExpenseProjection>,
+    receiptIncomes: Map<Long, ReceiptIncome>,
+    today: LocalDate,
+    amountsHidden: Boolean,
+): TransactionSearchResult {
+    val matched = matchingTransactions(records, filter, categories, returnedExpenses, receiptIncomes, today, amountsHidden)
+        .map { it.summary }
 
     var expenseMinor: Long? = 0L
     var incomeMinor: Long? = 0L

@@ -16,15 +16,39 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class AiStatsData(val summary: String, val payload: JSONObject, val ids: List<Long>, val versions: List<Long>)
-
-private data class AiStatsDetail(
-    val entry: LedgerEntrySummary,
-    val direction: String,
-    val categoryName: String?,
-    val amountMinor: Long,
-    val settlementStatus: String? = null,
+internal data class AiStatsData(
+    val summary: String,
+    val payload: JSONObject,
+    val ids: List<Long>,
+    val versions: List<Long>,
+    val fingerprint: String,
+    val signals: List<String>,
 )
+
+internal fun spendingSignals(rows: List<LocalBill>): Map<Long, List<String>> {
+    val paid = rows.filter { it.direction == "EXPENSE" && !it.pending && it.amountMinor > 0 }
+    val result = mutableMapOf<Long, MutableList<String>>()
+    fun flag(row: LocalBill, text: String) { result.getOrPut(row.tx.id) { mutableListOf() }.add(text) }
+    if (paid.size >= 5) {
+        val amounts = paid.map { it.amountMinor }.sorted()
+        val median = amounts[amounts.size / 2]
+        paid.filter { it.amountMinor / 3 >= median }.forEach {
+            flag(it, "异常消费候选 · 达范围支出中位数 ¥${Money.format(median)} 的 3 倍或以上")
+        }
+    }
+    paid.filter { !it.tx.merchant.isNullOrBlank() }.groupBy { it.tx.merchant!!.trim().lowercase() to it.amountMinor }
+        .values.filter { it.size >= 3 }.forEach { group ->
+            val months = group.groupBy { YearMonth.from(it.date) }
+            for (start in months.keys) {
+                if (start.minusMonths(1) in months) continue
+                val run = generateSequence(start) { it.plusMonths(1) }.takeWhile { it in months }.toList()
+                if (run.size >= 3) run.forEach { month ->
+                    months.getValue(month).forEach { flag(it, "固定开销候选 · 同商户同额连续 ${run.size} 个月出现") }
+                }
+            }
+        }
+    return result
+}
 
 internal suspend fun loadAiStats(
     repo: FoundationRepository,
@@ -110,16 +134,20 @@ internal suspend fun loadAiStats(
 
     val ids = mutableListOf<Long>()
     val versions = mutableListOf<Long>()
+    val rows = stats.localBills()
+    val observations = spendingSignals(rows).values.flatten()
+    val signals = listOf("固定开销", "异常消费").filter { label -> observations.any { it.startsWith(label) } }
+    // The digest stays on the device. Replacements and note edits can leave every aggregate unchanged.
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    digest.update(payload.toString().toByteArray())
+    for (row in rows.sortedBy { it.tx.id }) {
+        val tx = row.tx
+        digest.update("${tx.id}/${tx.version}/${row.categoryId}/${row.categoryName}/${row.amountMinor}/${row.settlementStatus};".toByteArray())
+    }
+    val fingerprint = android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP)
     if (details) {
-        val rows = stats.expenseEntries.map { entry ->
-            val projection = stats.expenseProjections.getValue(entry.transaction.id)
-            AiStatsDetail(
-                entry, "EXPENSE", entry.categoryName, projection.finalPersonalMinor ?: projection.temporaryNetMinor,
-                projection.budgetStatus,
-            )
-        } + stats.incomeEntries.map { AiStatsDetail(it.summary, "INCOME", it.categoryName, it.contributionMinor) }
         val samples = JSONArray()
-        rows.sortedWith(compareByDescending<AiStatsDetail> { it.entry.transaction.occurredAt }
+        rows.sortedWith(compareByDescending<LocalBill> { it.entry.transaction.occurredAt }
             .thenByDescending { it.entry.transaction.id }).take(20).forEach { row ->
             val tx = row.entry.transaction
             val current = repo.ledger.detail(tx.id)?.takeIf { it.transaction.version == tx.version }
@@ -139,7 +167,7 @@ internal suspend fun loadAiStats(
             .take(6).map { JSONObject().put("name", it.first()).put("count", it.size) }
         if (repeatedMerchants.isNotEmpty()) payload.put("repeatExpenseMerchants", JSONArray(repeatedMerchants))
     }
-    AiStatsData(summary.joinToString("\n"), payload, ids, versions)
+    AiStatsData(summary.joinToString("\n"), payload, ids, versions, fingerprint, signals)
 }
 
 private fun List<CategoryRank>.forAnalysis() = JSONArray(take(8).map { rank ->

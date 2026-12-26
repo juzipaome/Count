@@ -11,6 +11,7 @@ internal data class CategoryAuditImpact(
     val budgets: Set<Long>,
     val rules: Int,
     val preferences: Int,
+    val segments: List<String> = emptyList(),
 )
 
 internal data class CategoryOverlap(
@@ -95,18 +96,25 @@ internal fun analyzeCategories(
                 val sameName = sourceName.isNotEmpty() && sourceName == targetName
                 val similarName = !isCatchAll(sourceName) && !isCatchAll(targetName) &&
                     (sourceName.commonPrefixWith(targetName).length >= 2 || sourceName.commonSuffixWith(targetName).length >= 2)
-                if (!sameName && !similarName) continue
                 val targetMerchants = merchants.getValue(target.category.id)
-                val shared = merchants.getValue(source.category.id).keys.mapNotNull(targetMerchants::get)
-                if (shared.isNotEmpty() || (sameName && source.category.parentId == target.category.parentId)) {
+                val sourceMerchants = merchants.getValue(source.category.id)
+                val shared = sourceMerchants.keys.mapNotNull(targetMerchants::get)
+                val commonPattern = shared.size >= 3 && shared.size * 2 >= maxOf(sourceMerchants.size, targetMerchants.size)
+                if (commonPattern || (similarName && shared.isNotEmpty()) ||
+                    (sameName && (shared.isNotEmpty() || source.category.parentId == target.category.parentId))) {
                     add(CategoryOverlap(source, target, sameName, shared))
                 }
             }
         }
     }.sortedWith(compareByDescending<CategoryOverlap> { it.sameName }.thenByDescending { it.sharedMerchants.size })
 
-    val broad = impacts.values.filter {
-        it.bills.isNotEmpty() && (it.category.id in activeParentIds || isCatchAll(names.getValue(it.category.id)))
+    val broad = impacts.values.mapNotNull { impact ->
+        if (impact.bills.isEmpty()) return@mapNotNull null
+        val groups = impact.bills.mapNotNull { MemoryRuleMatcher.merchantKey(it.merchant) }
+            .groupingBy { it }.eachCount().filterValues { it >= 3 }.entries.sortedByDescending { it.value }
+        val structural = impact.category.id in activeParentIds || isCatchAll(names.getValue(impact.category.id))
+        if (!structural && groups.size < 3) return@mapNotNull null
+        impact.copy(segments = groups.take(3).map { "${it.key} ${it.value} 笔" })
     }.sortedByDescending { it.bills.size }
     val missing = listOf("EXPENSE", "INCOME").mapNotNull { direction ->
         val valid = active.any { it.direction == direction }

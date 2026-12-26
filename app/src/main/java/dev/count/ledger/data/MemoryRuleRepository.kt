@@ -70,8 +70,8 @@ class MemoryRuleRepository(
 
     suspend fun learnedHabits(): List<LearnedHabit> = database.withTransaction {
         val settings = JSONObject(foundationDao.currentSettings() ?: "{}")
-        val history = readHistory("EXPENSE", settings, withProducts = true) +
-            readHistory("INCOME", settings, withProducts = true)
+        val history = readHistory("EXPENSE", settings, withProducts = true, allMerchants = true) +
+            readHistory("INCOME", settings, withProducts = true, allMerchants = true)
         val categories = foundationDao.allCategoriesList()
         val validCategoryIds = MemoryRuleMatcher.buildSelectableCategoryIds(categories, "EXPENSE") +
             MemoryRuleMatcher.buildSelectableCategoryIds(categories, "INCOME")
@@ -137,7 +137,7 @@ class MemoryRuleRepository(
         val needsHistory = match == null && shouldMatchCategory && canMatchHistory ||
             habits.accounts && existingAccountId == null && (canMatchHistory || existingCategoryId != null || match != null)
         val history = if (canLearnForMerchant && needsHistory) {
-            readHistory(direction, settings, withProducts = productKeys.isNotEmpty())
+            readHistory(direction, settings, withProducts = productKeys.isNotEmpty(), focus = merchantKey)
         } else {
             emptyList()
         }
@@ -178,6 +178,7 @@ class MemoryRuleRepository(
             manualAccountId
                 ?: historyAccount(productHistory.filter { it.platform == platform }, activeAccountIds)
                 ?: historyAccount(merchantHistory.filter { it.platform == platform }, activeAccountIds)
+                ?: historyAccount(merchantHistory, activeAccountIds)
                 ?: historyAccount(categoryHistory.filter { it.platform == platform }, activeAccountIds)
                 ?: historyAccount(categoryHistory, activeAccountIds)
         } else {
@@ -502,13 +503,43 @@ class MemoryRuleRepository(
         direction: String,
         settings: JSONObject,
         withProducts: Boolean = false,
+        focus: String? = null,
+        allMerchants: Boolean = false,
     ): List<HistoryEvidence> {
         val cutoff = settings.optLong(FORGOTTEN_THROUGH)
         val merchantCutoffs = settings.optJSONObject(MERCHANT_FORGOTTEN_THROUGH)
         val excludedKeys = habitExcludedKeys(readHabitSettings(settings))
-        val rows = dao.recentHistory(direction, cutoff)
+        val recent = dao.recentHistory(direction, cutoff)
+        val rows = if (recent.size < 120 || (!allMerchants && focus == null) ||
+            (!allMerchants && recent.count { MemoryRuleMatcher.merchantKey(it.merchant) == focus } >= 8)) recent else {
+            // Normalize in Kotlin so full-width names and whitespace use the same rules as live drafts.
+            // Fetch recognition payloads only for the matched merchants, never for the whole ledger.
+            val ids = mutableMapOf<String, MutableList<Long>>()
+            val index = if (allMerchants || focus == null) dao.merchantIndex(direction, cutoff) else {
+                val floor = maxOf(cutoff, merchantCutoffs?.optLong(focus) ?: 0L)
+                val names = dao.distinctMerchants(direction, floor).filter { MemoryRuleMatcher.merchantKey(it) == focus }
+                when {
+                    names.isEmpty() -> emptyList()
+                    names.size <= 500 -> dao.focusedHistory(direction, floor, names)
+                    else -> dao.merchantIndex(direction, floor)
+                }
+            }
+            val normalized = mutableMapOf<String, String?>()
+            for (row in index) {
+                val key = normalized.getOrPut(row.merchant) { MemoryRuleMatcher.merchantKey(row.merchant) } ?: continue
+                if ((!allMerchants && key != focus) || key in excludedKeys ||
+                    row.id <= (merchantCutoffs?.optLong(key) ?: 0L)) continue
+                val bucket = ids.getOrPut(key) { mutableListOf() }
+                if (bucket.size < 12) bucket.add(row.id)
+                if (!allMerchants && bucket.size == 12) break
+            }
+            val existing = recent.mapTo(hashSetOf()) { it.id }
+            val extra = ids.values.filter { it.size >= 3 }.flatten().filterNot { it in existing }
+                .chunked(500).flatMap { dao.historyForMerchants(direction, it) }
+            (recent + extra).sortedWith(compareByDescending<MemoryHistoryRow> { it.occurredAt }.thenByDescending { it.id })
+        }
         val productsById = if (withProducts && rows.isNotEmpty()) {
-            dao.recentHistoryProducts(rows.map { it.id }).groupBy { it.transactionId }
+            rows.chunked(500).flatMap { chunk -> dao.recentHistoryProducts(chunk.map { it.id }) }.groupBy { it.transactionId }
         } else {
             emptyMap()
         }

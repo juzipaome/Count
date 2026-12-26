@@ -42,6 +42,30 @@ interface MemoryRuleDao {
     )
     suspend fun recentHistory(direction: String, forgottenThrough: Long): List<MemoryHistoryRow>
 
+    @Query("""SELECT id, merchant FROM business_transaction
+        WHERE is_deleted=0 AND type=:direction AND id>:cutoff AND merchant IS NOT NULL
+        ORDER BY occurred_at DESC, id DESC""")
+    suspend fun merchantIndex(direction: String, cutoff: Long): List<MerchantIndexRow>
+
+    @Query("""SELECT DISTINCT merchant FROM business_transaction
+        WHERE is_deleted=0 AND type=:direction AND id>:cutoff AND merchant IS NOT NULL""")
+    suspend fun distinctMerchants(direction: String, cutoff: Long): List<String>
+
+    @Query("""SELECT id, merchant FROM business_transaction
+        WHERE is_deleted=0 AND type=:direction AND id>:cutoff AND merchant IN (:names)
+        ORDER BY occurred_at DESC, id DESC LIMIT 12""")
+    suspend fun focusedHistory(direction: String, cutoff: Long, names: List<String>): List<MerchantIndexRow>
+
+    @Query("""SELECT t.id, t.occurred_at, t.utc_offset_min, t.category_id, t.merchant, t.note, t.source,
+        e.account_id, r.source_package, r.parsed_json
+        FROM business_transaction t
+        LEFT JOIN account_entry e ON e.transaction_id=t.id AND e.role='SINGLE'
+        LEFT JOIN recognition_task r ON r.id=(
+            SELECT task.id FROM recognition_task task WHERE task.saved_transaction_id=t.id AND task.state='SAVED'
+            ORDER BY task.base_transaction_version IS NULL, task.created_at, task.id LIMIT 1)
+        WHERE t.is_deleted=0 AND t.type=:direction AND t.id IN (:ids)""")
+    suspend fun historyForMerchants(direction: String, ids: List<Long>): List<MemoryHistoryRow>
+
     @Query(
         """SELECT transaction_id, product_name FROM transaction_item
            WHERE transaction_id IN (:ids) AND line_no <= 12""",
@@ -106,6 +130,8 @@ interface MemoryRuleDao {
     @Query("DELETE FROM category_account_preference")
     suspend fun deleteAllCategoryAccountPreferences(): Int
 }
+
+data class MerchantIndexRow(val id: Long, val merchant: String)
 
 data class MemoryHistoryRow(
     val id: Long,
