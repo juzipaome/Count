@@ -53,6 +53,61 @@ interface FoundationDao {
         OR EXISTS(SELECT 1 FROM transaction_item WHERE category_id = :id OR suggested_category_id = :id)
         OR EXISTS(SELECT 1 FROM receipt_income WHERE category_id = :id)""")
     suspend fun hasTransactionReferencesForCategory(id: Long): Boolean
+    @Query("""SELECT * FROM recurring_rule r WHERE revision =
+        (SELECT MAX(revision) FROM recurring_rule WHERE id = r.id)
+        ORDER BY status, start_day, id""")
+    fun recurringRules(): Flow<List<RecurringRule>>
+
+    @Query("SELECT * FROM recurring_rule WHERE id = :id ORDER BY revision DESC LIMIT 1")
+    suspend fun latestRule(id: String): RecurringRule?
+
+    @Query("""SELECT id FROM recurring_rule r WHERE status='ACTIVE' AND (next_day IS NULL OR next_day<=:day)
+        AND revision=(SELECT MAX(revision) FROM recurring_rule WHERE id=r.id) ORDER BY id""")
+    suspend fun dueRuleIds(day: Long): List<String>
+
+    @Query("""SELECT o.*, r.direction, r.account_id, r.category_id,
+        coalesce(t.settlement_minor,r.amount_minor) AS amount_minor,
+        CASE WHEN t.id IS NULL THEN r.note ELSE coalesce(t.note,'') END AS note
+        FROM recurring_occurrence o JOIN recurring_rule r ON r.id=o.rule_id AND r.revision=o.revision
+        LEFT JOIN business_transaction t ON t.id=o.transaction_id
+        ORDER BY o.planned_day DESC, o.rule_id""")
+    fun recurringRows(): Flow<List<RecurringRow>>
+
+    @Query("UPDATE recurring_rule SET next_day=:day WHERE id=:id AND revision=:revision")
+    suspend fun advanceRule(id: String, revision: Long, day: Long): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM recurring_occurrence WHERE rule_id=:id AND (planned_day=:day OR period=:period))")
+    suspend fun hasOccurrence(id: String, day: Long, period: String): Boolean
+
+    @Query("SELECT * FROM recurring_rule WHERE id=:id AND revision=:revision")
+    suspend fun ruleVersion(id: String, revision: Long): RecurringRule?
+
+    @Query("SELECT * FROM recurring_occurrence WHERE rule_id=:id AND planned_day=:day")
+    suspend fun occurrence(id: String, day: Long): RecurringOccurrence?
+
+    @Query("""UPDATE recurring_occurrence SET state=:state, transaction_id=:txId, reason=NULL
+        WHERE rule_id=:id AND planned_day=:day AND state IN ('DRAFT','MISSED','REVIEW')""")
+    suspend fun finishOccurrence(id: String, day: Long, state: String, txId: Long?): Int
+
+    @Query("""SELECT o.* FROM recurring_occurrence o JOIN recurring_rule r
+        ON r.id=o.rule_id AND r.revision=o.revision
+        LEFT JOIN v_live_transaction t ON t.id=o.transaction_id
+        WHERE (o.rule_id!=:exclude OR :exclude IS NULL) AND (
+            (o.state IN ('DRAFT','MISSED','REVIEW') AND o.planned_day=:day
+                AND r.direction=:direction AND r.amount_minor=:amount)
+            OR (o.state='POSTED' AND t.type=:direction AND t.settlement_minor=:amount
+                AND t.occurred_at>=:start AND t.occurred_at<:end))
+        ORDER BY o.rule_id, o.planned_day""")
+    suspend fun matchingOccurrences(exclude: String?, direction: String, amount: Long,
+                                    day: Long, start: Long, end: Long): List<RecurringOccurrence>
+
+    @Query("SELECT * FROM recognition_task WHERE state='NEEDS_REVIEW' AND parsed_json IS NOT NULL ORDER BY id")
+    suspend fun unconfirmedPayments(): List<RecognitionTask>
+
+    @Insert suspend fun insertOccurrence(occurrence: RecurringOccurrence)
+
+    @Insert suspend fun insertRule(rule: RecurringRule)
+
     @Insert suspend fun insertAccount(value: Account): Long
     @Query("""SELECT EXISTS(SELECT 1 FROM transaction_item WHERE category_id = :id OR suggested_category_id = :id)
         OR EXISTS(SELECT 1 FROM receipt_income WHERE category_id = :id)""")

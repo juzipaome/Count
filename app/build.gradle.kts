@@ -56,8 +56,8 @@ android {
         applicationId = "dev.count.ledger"
         minSdk = 30
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.10.8-schema13"
+        versionCode = 51
+        versionName = "0.10.11-schema15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "MIUIX_VERSION", "\"$miuixVersion\"")
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
@@ -137,6 +137,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.work:work-runtime:2.10.2")
     implementation("androidx.room:room-runtime:2.8.4")
     implementation("androidx.room:room-ktx:2.8.4")
     ksp("androidx.room:room-compiler:2.8.4")

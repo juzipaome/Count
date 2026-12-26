@@ -23,13 +23,13 @@
    - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
    - P10.5 已替代旧版全面禁止联网的约定。单 APK 可声明 `INTERNET` 和 `ACCESS_NETWORK_STATE`，仅用于可选 AI。AI 默认关闭，用户主动启用后才可向自配的 HTTPS 服务发送任务所需字段，禁止跟随重定向。测试连接仅发送合成文本，密钥不得写入日志或备份。
    - 禁止通知监听。自动记账保持七平台受限无障碍白名单采集与本地解析。Release 下「本地识别诊断（临时）」默认关闭，仅在内存保留最近 15 条已脱敏记录，关闭或重启即清空，不写磁盘、不进备份。禁止向模型发送诊断记录、原始页面数据或截图。
-   - P9.5 周期记账（已确认，待实现）只在本地执行。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
+   - P9.5 周期记账（已接入规则管理和本地执行，核对操作待开发）只在本地执行。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
 
 ---
 
 ## 1. 工程基线与目录地图
 
-- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug.<MMdd.HHmm>` 版本后缀（`Count Dev`）实现同机双版本共存，未提交改动下的本地 Release 构建自动追加 `-dev.<MMdd.HHmm>` 便于区分测试包。当前基线 `0.10.8-schema13` / `versionCode 48` / Room Schema `13`。
+- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug.<MMdd.HHmm>` 版本后缀（`Count Dev`）实现同机双版本共存，未提交改动下的本地 Release 构建自动追加 `-dev.<MMdd.HHmm>` 便于区分测试包。当前基线 `0.10.10-schema15` / `versionCode 50` / Room Schema `15`。
 - **工具链**：`minSdk 30`、`targetSdk 36`、`compileSdk 37.2`、JVM 21、Kotlin `2.4.21`、Compose BOM `2026.09.00`、AGP `9.4.1`、Gradle `9.7.1`。
 - **源码结构**（[app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)）：
   - `core/`：整数分金额与防溢出运算（`Money.kt`、`ExactBalance.kt`、`BillLocationSource.kt`）。
@@ -39,7 +39,7 @@
   - `ai/`：可选 AI 服务配置、KeyStore 隔离加密、收支/转账草稿辅助与 HTTPS 请求边界（`AiConfig.kt`、`AiDraft.kt`、`AiService.kt`）。
   - `spreadsheet/`：零依赖纯 Kotlin `.xlsx`/CSV 导出与 Count/微信/支付宝统一表格导入规划与提交。
   - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt`、AI 设置/历史整理/分类优化/统计对话页等）。
-- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–13）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
+- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–15）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
 
 ---
 
@@ -54,7 +54,7 @@
 # Release 构建（开启 R8 混淆与资源压缩；未配置 keystore.properties 或环境变量时自动回退 debug 签名）
 .\gradlew.bat :app:assembleRelease
 
-# Room Schema 1–13 / SQL / 空预置库一致性校验
+# Room Schema 1–15 / SQL / 空预置库一致性校验
 python tools/create_seed.py --check
 ```
 

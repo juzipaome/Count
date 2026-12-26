@@ -1378,6 +1378,10 @@ private fun LedgerContent(
                                     summary = "设置月度或分类支出预算",
                                     onClick = { navigateTo(CountRoute.Budgets) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "周期记账",
+                                    summary = "管理每周或每月的固定收支",
+                                    onClick = { navigateTo(CountRoute.Recurring) })
+                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "分类与账户记忆",
                                     summary = "自动匹配常用分类与账户",
                                     onClick = { navigateTo(CountRoute.AutomationMemory) })
@@ -1587,6 +1591,19 @@ private fun LedgerContent(
                             },
                         )
                     }
+                }
+                entry<CountRoute.Recurring>(swipeDismiss = swipeBackDirection) {
+                    RecurringPage(state, model, busy, { popBack() }, { occurrence ->
+                        navigateTo(CountRoute.RecurringReview(occurrence.ruleId, occurrence.plannedDay))
+                    }) {
+                        navigateTo(CountRoute.RecurringEdit(it?.id, it?.revision ?: 0))
+                    }
+                }
+                entry<CountRoute.RecurringReview>(swipeDismiss = swipeBackDirection) { route ->
+                    RecurringReviewPage(route, state, model, busy) { popBack() }
+                }
+                entry<CountRoute.RecurringEdit>(swipeDismiss = swipeBackDirection) { route ->
+                    RecurringEditor(route, state, model, busy) { popBack() }
                 }
                 entry<CountRoute.AutomationMemory>(swipeDismiss = swipeBackDirection) {
                     MemoryRulesRoute(

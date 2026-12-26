@@ -383,6 +383,7 @@ internal fun ExpenseEditor(
     }
     var toOpeningAmount by rememberSaveable(originalId, draftId, toAccountId) { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var recurringConflict by remember { mutableStateOf<RecurringPrompt?>(null) }
     var pendingSave by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingSummary by remember { mutableStateOf("") }
     var showConfirmation by remember { mutableStateOf(false) }
@@ -804,6 +805,7 @@ internal fun ExpenseEditor(
                             payload = confirmedPayload,
                             opening = if (isTransfer) null else openings[selectedAccount.id],
                             openings = if (isTransfer) openings else emptyMap(),
+                            warn = { reason, retry -> recurringConflict = RecurringPrompt(reason, retry) },
                             done = done,
                         )
                     }
@@ -1576,6 +1578,7 @@ internal fun ExpenseEditor(
             }, role = GlassDialogButtonRole.Primary, modifier = Modifier.weight(1f))
         }
     }
+    RecurringPromptDialog(recurringConflict, busy) { recurringConflict = null }
     CountGlassDialog(show = showConfirmation, title = "确认前移期初", summary = pendingSummary,
         onDismissRequest = { showConfirmation = false }) {
         pendingSave?.let { save ->

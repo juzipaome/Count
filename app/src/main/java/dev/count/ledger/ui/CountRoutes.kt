@@ -24,6 +24,9 @@ sealed interface CountRoute : NavKey {
     @Serializable data object AiSettings : CountRoute
     @Serializable data class AiReview(val filtered: Boolean = false, val transactionId: Long? = null) : CountRoute
     @Serializable data object AutomationSettings : CountRoute
+    @Serializable data object Recurring : CountRoute
+    @Serializable data class RecurringReview(val id: String, val day: Long) : CountRoute
+    @Serializable data class RecurringEdit(val id: String?, val revision: Long) : CountRoute
     @Serializable data object AutomationMemory : CountRoute
     @Serializable data object AutomationDrafts : CountRoute
     @Serializable data class AutomationDraft(val taskId: String) : CountRoute

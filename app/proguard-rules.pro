@@ -4,6 +4,7 @@
 # App entry points & system components
 -keep class dev.count.ledger.LedgerApplication { *; }
 -keep class dev.count.ledger.MainActivity { *; }
+-keep class dev.count.ledger.RecurringWorker { *; }
 -keep class dev.count.ledger.automation.WeChatAccessibilityService { *; }
 -keep class dev.count.ledger.automation.AutomationAlertActionReceiver { *; }
 

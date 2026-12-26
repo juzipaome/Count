@@ -17,6 +17,43 @@ class FoundationRepository(private val database: LedgerDatabase) {
     val recognition = RecognitionRepository(database, ledger, this)
     val budget = BudgetRepository(database)
     val statistics = StatisticsRepository(database, budget)
+    val recurringRules = dao.recurringRules()
+    val recurring = RecurringExecution(database, ledger)
+
+    suspend fun saveRecurringRule(rule: RecurringRule): Unit = database.withTransaction {
+        val previous = dao.latestRule(rule.id)
+        check((previous?.revision ?: 0L) == rule.revision && previous?.status != "STOPPED") {
+            "规则已变更，请重新打开"
+        }
+        if (rule.status == "STOPPED" || (rule.status == "PAUSED" && previous?.status != "PAUSED")) {
+            require(previous != null && rule == previous.copy(status = rule.status, nextDay = rule.nextDay)) { "暂停或停用时不能修改规则" }
+        } else {
+            require(LocalDate.ofEpochDay(rule.startDay).year in 1900..2100) { "起始日超出范围" }
+            require(rule.amountMinor > 0) { "金额必须大于零" }
+            require(dao.account(rule.accountId)?.let { !it.archived && it.nature == "ASSET" } == true) { "请选择可用账户" }
+            require(rule.categoryId in MemoryRuleMatcher.buildSelectableCategoryIds(dao.allCategoriesList(), rule.direction)) {
+                "请选择可用分类"
+            }
+        }
+        val today = LocalDate.now()
+        if (previous?.status == "ACTIVE") recurring.collectMissed(previous, today)
+        val account = dao.account(rule.accountId)
+        val category = dao.category(rule.categoryId)
+        val statusChange = previous != null && previous.status != rule.status
+        val updated = rule.copy(
+            revision = Math.incrementExact(rule.revision),
+            effectiveDay = today.toEpochDay(),
+            accountVersion = if (statusChange) previous?.accountVersion else account?.version,
+            categoryName = if (statusChange) previous?.categoryName else category?.name,
+            categoryParentId = if (statusChange) previous?.categoryParentId else category?.parentId,
+        )
+        var next = updated.nextDate(today)
+        while (next != null && dao.hasOccurrence(rule.id, next.toEpochDay(), updated.period(next))) {
+            next = updated.nextDate(next.plusDays(1))
+        }
+        dao.insertRule(updated.copy(nextDay = next?.toEpochDay()))
+    }
+
     val accounts = dao.accounts()
     val categories = dao.categories()
     val tags = dao.tags()

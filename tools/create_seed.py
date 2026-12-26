@@ -22,10 +22,16 @@ def verify_room_schema(connection, version):
         assert actual == expected, (name, actual, expected)
         actual_key = [row[1] for row in sorted(columns, key=lambda row: row[5]) if row[5]]
         assert actual_key == table['primaryKey']['columnNames'], name
-        actual_foreign_keys = {(row[2], row[3], row[4], row[5], row[6])
-                               for row in connection.execute(f'PRAGMA foreign_key_list({name})')}
-        expected_foreign_keys = {(key['table'], key['columns'][0], key['referencedColumns'][0],
-                                 key['onUpdate'], key['onDelete']) for key in table.get('foreignKeys', [])}
+        # Preserve column order and grouping for composite references.
+        foreign_keys = {}
+        for key_id, seq, parent, child, target, update, delete, _ in connection.execute(
+                f'PRAGMA foreign_key_list({name})'):
+            foreign_keys.setdefault((key_id, parent, update, delete), []).append((seq, child, target))
+        actual_foreign_keys = {(parent, tuple(c for _, c, _ in sorted(parts)),
+                                tuple(t for _, _, t in sorted(parts)), update, delete)
+                               for (_, parent, update, delete), parts in foreign_keys.items()}
+        expected_foreign_keys = {(key['table'], tuple(key['columns']), tuple(key['referencedColumns']),
+                                  key['onUpdate'], key['onDelete']) for key in table.get('foreignKeys', [])}
         assert actual_foreign_keys == expected_foreign_keys, name
         actual_indexes = {row[1]: bool(row[2]) for row in connection.execute(f'PRAGMA index_list({name})')}
         for index in table.get('indices', []):
@@ -37,7 +43,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    for version in range(1, 14):
+    for version in range(1, 16):
         sql = (ASSETS / 'p1.sql').read_text(encoding='utf-8')
         if version >= 2:
             sql += '\n' + (ASSETS / '1_2.sql').read_text(encoding='utf-8')
@@ -63,6 +69,10 @@ def main():
             sql += '\n' + (ASSETS / '11_12.sql').read_text(encoding='utf-8')
         if version >= 13:
             sql += '\n' + (ASSETS / '12_13.sql').read_text(encoding='utf-8')
+        if version >= 14:
+            sql += '\n' + (ASSETS / '13_14.sql').read_text(encoding='utf-8')
+        if version >= 15:
+            sql += '\n' + (ASSETS / '14_15.sql').read_text(encoding='utf-8')
         if version >= 2:
             sql += f'\nPRAGMA user_version={version};'
         with closing(sqlite3.connect(':memory:')) as connection:
@@ -89,7 +99,7 @@ def main():
                         assert normalize(actual) == normalize(expected_view), view['viewName']
                 print(f'Schema {version} SQL/seed/Room match; keys, indexes, views, guards and empty data verified.')
             else:
-                if target.exists() and version < 13:
+                if target.exists() and version < 15:
                     print(f'Preserved historical {target}')
                 else:
                     if target.exists():

@@ -35,6 +35,8 @@ import dev.count.ledger.ui.ThemePreference
 import dev.count.ledger.ui.ThemePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -135,6 +137,13 @@ class MainActivity : ComponentActivity() {
                             key = "ledger-$generation-$openRetryAttempt",
                             factory = FoundationViewModel.factory(repo, app.writeGate),
                         )
+                        LaunchedEffect(model, currentLedgerInstanceId) {
+                            if (currentLedgerInstanceId.isBlank()) return@LaunchedEffect
+                            model.recurringRules.map { rules -> rules.any { it.status == "ACTIVE" } }
+                                .distinctUntilChanged().collect { active ->
+                                    RecurringWorker.schedule(app, currentLedgerInstanceId, active)
+                                }
+                        }
                         LedgerApp(
                             model = model,
                             generation = generation,
@@ -146,6 +155,7 @@ class MainActivity : ComponentActivity() {
                             restoreNotice = app.restoreNotice,
                             onConsumeRestoreNotice = { app.restoreNotice.value = null },
                             onAppForeground = {
+                                model.checkRecurring()
                                 app.triggerAutoBackupOnAppOpenIfNeeded()
                                 if (app.ai.monthlyEnabled(app.currentLedgerInstanceId)) app.appScope.launch {
                                     try {

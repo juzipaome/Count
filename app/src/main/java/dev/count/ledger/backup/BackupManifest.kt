@@ -17,6 +17,8 @@ data class BackupCounts(
     val recognitionTasks: Long = 0L,
     val classificationRules: Long = 0L,
     val categoryAccountPreferences: Long = 0L,
+    val recurringRuleRevisions: Long = 0L,
+    val recurringOccurrences: Long = 0L,
 )
 
 data class BackupCryptoSpec(
@@ -76,6 +78,8 @@ data class BackupManifest(
                 append("|cr=").append(c.classificationRules)
                 append("|cap=").append(c.categoryAccountPreferences)
             }
+            if (schemaVersion >= 14) append("|rr=").append(c.recurringRuleRevisions)
+            if (schemaVersion >= 15) append("|ro=").append(c.recurringOccurrences)
         }.toByteArray(Charsets.UTF_8)
     }
 
@@ -165,6 +169,12 @@ data class BackupManifest(
         if (schemaVersion >= 10) {
             sb.append(','); appendJsonStringValue(sb, "classification_rules"); sb.append(':').append(counts.classificationRules)
             sb.append(','); appendJsonStringValue(sb, "category_account_preferences"); sb.append(':').append(counts.categoryAccountPreferences)
+        }
+        if (schemaVersion >= 14) {
+            sb.append(','); appendJsonStringValue(sb, "recurring_rule_revisions"); sb.append(':').append(counts.recurringRuleRevisions)
+        }
+        if (schemaVersion >= 15) {
+            sb.append(','); appendJsonStringValue(sb, "recurring_occurrences"); sb.append(':').append(counts.recurringOccurrences)
         }
         sb.append('}')
         sb.append('}')
@@ -289,6 +299,8 @@ data class BackupManifest(
                     transactionTags = countField("transaction_tags"),
                     recognitionTasks = countField("recognition_tasks"),
                     classificationRules = countField("classification_rules"),
+                    recurringOccurrences = countField("recurring_occurrences"),
+                    recurringRuleRevisions = countField("recurring_rule_revisions"),
                     categoryAccountPreferences = countField("category_account_preferences"),
                 )
 

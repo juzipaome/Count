@@ -1060,6 +1060,8 @@ class BackupManager(
 
             isolatedDb = LedgerDatabase.openExistingForMigration(appContext, tempDbName)
             validateAndNormalizeIsolatedDb(isolatedDb)
+            // Consent belongs to this installation and cannot be transferred by a backup.
+            isolatedDb.openHelper.writableDatabase.execSQL("UPDATE recurring_rule SET auto_post=0 WHERE auto_post=1")
             if (cleanValidatedFile.exists()) cleanValidatedFile.delete()
             val escapedClean = cleanValidatedFile.absolutePath.replace("'", "''")
             isolatedDb.openHelper.writableDatabase.execSQL("VACUUM INTO '$escapedClean'")
@@ -1355,6 +1357,8 @@ class BackupManager(
                 transactionTags = count("SELECT COUNT(*) FROM transaction_tag"),
                 recognitionTasks = count("SELECT COUNT(*) FROM recognition_task"),
                 classificationRules = count("SELECT COUNT(*) FROM classification_rule"),
+                recurringOccurrences = count("SELECT COUNT(*) FROM recurring_occurrence"),
+                recurringRuleRevisions = count("SELECT COUNT(*) FROM recurring_rule"),
                 categoryAccountPreferences = count("SELECT COUNT(*) FROM category_account_preference"),
             )
             sqlite.rawQuery("PRAGMA journal_mode = DELETE", null).use { it.moveToFirst() }
@@ -1421,6 +1425,10 @@ class BackupManager(
                 require(expected.transactionTags == 0L) { "Schema $schemaVersion 备份不应包含账单标签计数" }
             }
 
+            val occurrences = if (schemaVersion >= 15) count("SELECT COUNT(*) FROM recurring_occurrence") else 0L
+            require(occurrences == expected.recurringOccurrences) { "周期执行记录数与备份清单不一致" }
+            val revisions = if (schemaVersion >= 14) count("SELECT COUNT(*) FROM recurring_rule") else 0L
+            require(revisions == expected.recurringRuleRevisions) { "周期规则版本数与备份清单不一致" }
             if (schemaVersion >= 10) {
                 require(count("SELECT COUNT(*) FROM classification_rule") == expected.classificationRules) {
                     "备份分类记忆规则数量与清单不一致"
@@ -1449,7 +1457,19 @@ class BackupManager(
 
         verifyCanonicalSchemaAgainstSeedAsset(writable)
 
+        val firstRuleDay = java.time.LocalDate.of(1900, 1, 1).toEpochDay()
+        val lastRuleDay = java.time.LocalDate.of(2100, 12, 31).toEpochDay()
         val integerChecks = listOf(
+            "recurring_occurrence" to """SELECT COUNT(*) FROM recurring_occurrence
+                WHERE typeof(planned_day)<>'integer' OR planned_day NOT BETWEEN $firstRuleDay AND $lastRuleDay
+                   OR typeof(revision)<>'integer' OR (transaction_id IS NOT NULL AND typeof(transaction_id)<>'integer')""",
+            "recurring_rule" to """SELECT COUNT(*) FROM recurring_rule
+                WHERE typeof(amount_minor)<>'integer' OR amount_minor <= 0
+                   OR typeof(revision)<>'integer' OR typeof(scheduled_day)<>'integer'
+                   OR (next_day IS NOT NULL AND (typeof(next_day)<>'integer' OR next_day<start_day
+                       OR next_day<effective_day OR next_day>$lastRuleDay+366))
+                   OR typeof(start_day)<>'integer' OR start_day NOT BETWEEN $firstRuleDay AND $lastRuleDay
+                   OR typeof(effective_day)<>'integer' OR effective_day NOT BETWEEN $firstRuleDay AND $lastRuleDay""",
             "business_transaction" to """SELECT COUNT(*) FROM business_transaction
                 WHERE typeof(settlement_minor)<>'integer'
                    OR typeof(occurred_at)<>'integer'

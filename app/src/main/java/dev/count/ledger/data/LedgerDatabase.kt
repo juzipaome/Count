@@ -19,9 +19,9 @@ import dev.count.ledger.spreadsheet.ImportOperationKeys
     SettlementCase::class, ConsumptionAllocation::class, Tag::class, TransactionTag::class,
     BudgetPlan::class, BudgetPeriod::class, ReceiptIncome::class, LegacyOriginalAmount::class,
     RecognitionTask::class, RecognitionIdentity::class, RecognitionCandidateIndex::class, RecognitionAliasIndex::class,
-    BackupMetadata::class, ClassificationRule::class, CategoryAccountPreference::class],
+    BackupMetadata::class, ClassificationRule::class, CategoryAccountPreference::class, RecurringRule::class, RecurringOccurrence::class],
     views = [LiveTransaction::class, LiveAccountEntry::class, EffectiveAllocation::class,
-        ExpenseComponents::class], version = 13, exportSchema = true)
+        ExpenseComponents::class], version = 15, exportSchema = true)
 abstract class LedgerDatabase : RoomDatabase() {
     abstract fun foundation(): FoundationDao
     abstract fun ledger(): LedgerDao
@@ -32,21 +32,21 @@ abstract class LedgerDatabase : RoomDatabase() {
     abstract fun memoryRules(): MemoryRuleDao
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 13
+        const val CURRENT_SCHEMA_VERSION = 15
 
         fun open(context: Context, name: String = "count-ledger.db"): LedgerDatabase =
             Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
                 .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
-                .createFromAsset("db/p13.db")
+                .createFromAsset("db/p15.db")
                 .addMigrations(migration1To2(context), migration2To3(context), migration3To4(context), migration4To5(context))
-                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context))
+                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context), migration13To14(context), migration14To15(context))
                 .build()
 
         fun openExistingForMigration(context: Context, name: String): LedgerDatabase =
             Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
                 .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
                 .addMigrations(migration1To2(context), migration2To3(context), migration3To4(context), migration4To5(context))
-                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context))
+                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context), migration13To14(context), migration14To15(context))
                 .build()
 
         fun migration1To2(context: Context): Migration = object : Migration(1, 2) {
@@ -160,6 +160,18 @@ abstract class LedgerDatabase : RoomDatabase() {
         fun migration11To12(context: Context): Migration = object : Migration(11, 12) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 executeMigrationSql(context, db, "db/11_12.sql")
+            }
+        }
+
+        fun migration14To15(context: Context): Migration = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                executeMigrationSql(context, db, "db/14_15.sql")
+            }
+        }
+
+        fun migration13To14(context: Context): Migration = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                executeMigrationSql(context, db, "db/13_14.sql")
             }
         }
 

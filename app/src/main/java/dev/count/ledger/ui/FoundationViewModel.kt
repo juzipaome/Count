@@ -370,6 +370,30 @@ class FoundationViewModel(
         _error.value = error.message ?: "回收站读取失败"
         emit(emptyList())
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recurringRules = repository.recurringRules.catch { failure ->
+        _error.value = failure.message ?: "周期规则读取失败"
+    }
+
+    val recurringRows = repository.recurring.rows.catch { failure ->
+        _error.value = failure.message ?: "周期记录读取失败"
+    }
+
+    fun saveRecurringRule(rule: RecurringRule, done: () -> Unit = {}) =
+        action({ checkRecurring(); done() }) { repository.saveRecurringRule(rule) }
+
+    fun checkRecurring() {
+        viewModelScope.launch {
+            try {
+                if (writeGate == null) repository.recurring.checkDue()
+                else writeGate.withWriteAccess { repository.recurring.checkDue() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _error.value = "周期记账检查未完成，稍后会重试"
+            }
+        }
+    }
+
     val classificationRules: StateFlow<List<ClassificationRule>> = repository.memoryRules.classificationRules
         .catch { failure ->
             _error.value = failure.message ?: "分类记忆规则读取失败"
@@ -935,15 +959,50 @@ class FoundationViewModel(
     fun dismissAutomationDraftBatch(items: List<Pair<String, Long>>, done: () -> Unit = {}) = action(done) {
         repository.recognition.dismissDraftBatch(items)
     }
+    private fun saveWithOverlapCheck(
+        done: () -> Unit,
+        warn: ((String, () -> Unit) -> Unit)?,
+        work: suspend (RecurringOverlap?) -> Unit,
+    ) {
+        fun submit(accepted: RecurringOverlap?) {
+            var conflict: RecurringOverlap? = null
+            action({
+                val pending = conflict
+                if (pending != null && warn != null) {
+                    warn(pending.reason) { submit(pending) }
+                } else {
+                    _detailRevision.value = Math.addExact(_detailRevision.value, 1)
+                    done()
+                }
+            }) {
+                try {
+                    work(accepted)
+                } catch (error: RecurringOverlapException) {
+                    if (warn == null) throw error
+                    conflict = error.overlap
+                }
+            }
+        }
+        submit(null)
+    }
+
+    fun resolveRecurring(
+        selected: List<RecurringOccurrence>, skip: Boolean, edit: RecurringEdit? = null,
+        warn: ((String, () -> Unit) -> Unit)? = null, done: () -> Unit,
+    ) = saveWithOverlapCheck(done, warn) { accepted ->
+        repository.recurring.resolve(selected, skip, edit, accepted)
+    }
+
     fun confirmAutomationDraft(
         taskId: String,
         version: Long,
         payload: AutomationDraftPayload,
         opening: OpeningConfirmation? = null,
         openings: Map<Long, OpeningConfirmation> = emptyMap(),
+        warn: ((String, () -> Unit) -> Unit)? = null,
         done: () -> Unit,
-    ) = action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
-        repository.recognition.confirmDraft(taskId, version, payload, opening, openings)
+    ) = saveWithOverlapCheck(done, warn) { accepted ->
+        repository.recognition.confirmDraft(taskId, version, payload, opening, openings, accepted)
     }
     fun loadMoreHistory(accountId: Long?) {
         val limit = historyLimits[accountId] ?: return

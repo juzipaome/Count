@@ -1087,7 +1087,9 @@ class RecognitionRepository(
                 }
             }
 
-            val advisory = aliasTaskTimeMissingAdvisory
+            val advisory = foundation.recurring.paymentOverlap(
+                parsed.transactionType, parsed.amountMinor, parsed.occurredAtEpochMs,
+            )?.reason ?: aliasTaskTimeMissingAdvisory
                 ?: aliasImportedTimeMissingAdvisory
                 ?: identityConflictAdvisory
                 ?: historyBackfillAdvisory
@@ -3060,6 +3062,7 @@ class RecognitionRepository(
         payload: AutomationDraftPayload,
         opening: OpeningConfirmation? = null,
         openings: Map<Long, OpeningConfirmation> = emptyMap(),
+        acceptedOverlap: RecurringOverlap? = null,
     ): Long = database.withTransaction {
         val current = requireNotNull(dao.taskById(taskId)) { "草稿不存在" }
         val opPrefix = AutomationPlatform.fromPackage(current.sourcePackage)?.defaultOperationKeyPrefix() ?: "auto-wechat-"
@@ -3182,6 +3185,8 @@ class RecognitionRepository(
             }
         }
         require(amountMinor > 0L) { "金额必须大于0" }
+        val overlap = foundation.recurring.paymentOverlap(txType, amountMinor, payload.occurredAt)
+        if (overlap != null && overlap != acceptedOverlap) throw RecurringOverlapException(overlap)
         val accountId = requireNotNull(payload.accountId) {
             when {
                 isTransfer -> "请选择转出账户"
