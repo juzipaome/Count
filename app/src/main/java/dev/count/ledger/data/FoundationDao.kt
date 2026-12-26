@@ -69,7 +69,7 @@ interface FoundationDao {
         coalesce(t.settlement_minor,r.amount_minor) AS amount_minor,
         CASE WHEN t.id IS NULL THEN r.note ELSE coalesce(t.note,'') END AS note
         FROM recurring_occurrence o JOIN recurring_rule r ON r.id=o.rule_id AND r.revision=o.revision
-        LEFT JOIN business_transaction t ON t.id=o.transaction_id
+        LEFT JOIN v_live_transaction t ON t.id=o.transaction_id
         ORDER BY o.planned_day DESC, o.rule_id""")
     fun recurringRows(): Flow<List<RecurringRow>>
 

@@ -29,6 +29,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 
@@ -159,7 +160,7 @@ internal fun RecurringPage(
                 CountDialogButton("取消", { stopping = null }, Modifier.weight(1f))
                 CountDialogButton("停用", {
                     model.saveRecurringRule(rule.copy(status = "STOPPED")) { stopping = null }
-                }, Modifier.weight(1f), enabled = !busy)
+                }, Modifier.weight(1f), enabled = !busy, role = GlassDialogButtonRole.Primary)
             }
         }
     }
@@ -249,6 +250,7 @@ internal data class RecurringPrompt(
     val confirm: () -> Unit,
     val title: String = "可能重复记账",
     val label: String = "另记一笔",
+    val skipsPeriod: Boolean = false,
 )
 
 @Composable
@@ -257,7 +259,8 @@ internal fun RecurringPromptDialog(prompt: RecurringPrompt?, busy: Boolean, clos
     CountGlassDialog(true, prompt.title, prompt.message, close) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             CountDialogButton("取消", close, Modifier.weight(1f))
-            CountDialogButton(prompt.label, { close(); prompt.confirm() }, Modifier.weight(1f), enabled = !busy)
+            CountDialogButton(prompt.label, { close(); prompt.confirm() }, Modifier.weight(1f),
+                enabled = !busy, role = GlassDialogButtonRole.Primary)
         }
     }
 }
@@ -324,10 +327,10 @@ internal fun RecurringReviewPage(
             TextButton(text = "跳过本期", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                 prompt = RecurringPrompt("跳过后本期不会再生成，其他期次不受影响。", {
                     model.resolveRecurring(selected, true, done = back)
-                }, "跳过本期？", "确认跳过")
+                }, "跳过本期？", "确认跳过", skipsPeriod = true)
             })
         }
-        if (beforeOpening && state.hidden && prompt?.label != "确认跳过") {
+        if (beforeOpening && state.hidden && prompt?.skipsPeriod != true) {
             LaunchedEffect(Unit) { prompt = null; openingAmount = "" }
         } else RecurringPromptDialog(prompt, busy) { prompt = null }
     }

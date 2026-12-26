@@ -47,6 +47,9 @@ class LedgerApplication : Application() {
         get() = dbHost.restoreNotice
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val restoreCleanup = appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+        BackupManager.removeInterruptedRestoreFiles(this@LedgerApplication)
+    }
     val writeGate = LedgerWriteGate()
 
     val isRestoreInProgress: Boolean
@@ -77,6 +80,7 @@ class LedgerApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        restoreCleanup.start()
         runCatching {
             getSystemService(JobScheduler::class.java)?.cancel(AutoBackupPolicy.LEGACY_AUTO_BACKUP_JOB_ID)
         }

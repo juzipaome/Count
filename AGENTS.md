@@ -23,13 +23,13 @@
    - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
    - P10.5 已替代旧版全面禁止联网的约定。单 APK 可声明 `INTERNET` 和 `ACCESS_NETWORK_STATE`，仅用于可选 AI。AI 默认关闭，用户主动启用后才可向自配的 HTTPS 服务发送任务所需字段，禁止跟随重定向。测试连接仅发送合成文本，密钥不得写入日志或备份。
    - 禁止通知监听。自动记账保持七平台受限无障碍白名单采集与本地解析。Release 下「本地识别诊断（临时）」默认关闭，仅在内存保留最近 15 条已脱敏记录，关闭或重启即清空，不写磁盘、不进备份。禁止向模型发送诊断记录、原始页面数据或截图。
-   - P9.5 周期记账（已接入规则管理和本地执行，核对操作待开发）只在本地执行。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
+   - P9.5 周期记账（已接入规则管理、本地执行和期次核对）只在本地执行。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
 
 ---
 
 ## 1. 工程基线与目录地图
 
-- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug.<MMdd.HHmm>` 版本后缀（`Count Dev`）实现同机双版本共存，未提交改动下的本地 Release 构建自动追加 `-dev.<MMdd.HHmm>` 便于区分测试包。当前基线 `0.10.10-schema15` / `versionCode 50` / Room Schema `15`。
+- **包名与版本**：正式包名 `dev.count.ledger`（显示名 `Count 记账` / `Count`）；`debug` 构建自动追加 `.debug` 后缀与 `-debug.<MMdd.HHmm>` 版本后缀（`Count Dev`）实现同机双版本共存，未提交改动下的本地 Release 构建自动追加 `-dev.<MMdd.HHmm>` 便于区分测试包。当前基线 `0.10.11-schema15` / `versionCode 51` / Room Schema `15`。
 - **工具链**：`minSdk 30`、`targetSdk 36`、`compileSdk 37.2`、JVM 21、Kotlin `2.4.21`、Compose BOM `2026.09.00`、AGP `9.4.1`、Gradle `9.7.1`。
 - **源码结构**（[app/src/main/java/dev/count/ledger/](app/src/main/java/dev/count/ledger/)）：
   - `core/`：整数分金额与防溢出运算（`Money.kt`、`ExactBalance.kt`、`BillLocationSource.kt`）。

@@ -13,7 +13,7 @@ internal fun verifyCanonicalSchemaAgainstSeedAsset(
     appContext: Context,
     targetDb: SupportSQLiteDatabase,
 ) {
-    val seedTemp = File(appContext.cacheDir, "seed-ref-${UUID.randomUUID()}.db")
+    val seedTemp = File(appContext.noBackupFilesDir, "seed-ref-${UUID.randomUUID()}.db")
     try {
         appContext.assets.open("db/p${LedgerDatabase.CURRENT_SCHEMA_VERSION}.db").use { input ->
             seedTemp.outputStream().use { out -> input.copyTo(out) }
@@ -79,6 +79,7 @@ internal fun verifyCanonicalSchemaAgainstSeedAsset(
         }
     } finally {
         seedTemp.delete()
+        DatabaseSwapper.deleteSidecars(seedTemp)
     }
 }
 

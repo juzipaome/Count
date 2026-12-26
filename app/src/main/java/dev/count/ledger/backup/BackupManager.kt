@@ -949,7 +949,8 @@ class BackupManager(
     }
 
     suspend fun inspectBackupUri(uri: Uri): BackupInspection {
-        val tempZip = File(appContext.cacheDir, "inspect-${UUID.randomUUID()}.zip")
+        (appContext as? LedgerApplication)?.restoreCleanup?.join()
+        val tempZip = File(appContext.noBackupFilesDir, "inspect-${UUID.randomUUID()}.zip")
         var handedOff = false
         try {
             val inspection = withContext(Dispatchers.IO) {
@@ -1000,10 +1001,13 @@ class BackupManager(
             "备份版本（Schema ${manifest.schemaVersion}）高于当前应用支持版本，请先升级应用"
         }
 
+        // Never let startup cleanup race a new restore in this process.
+        (appContext as? LedgerApplication)?.restoreCleanup?.join()
         val tempDbName = "restore-verify-${UUID.randomUUID()}.db"
         val tempDbFile = appContext.getDatabasePath(tempDbName)
-        val extractedEntryFile = File(appContext.cacheDir, "restore-entry-${UUID.randomUUID()}.bin")
-        val cleanValidatedFile = File(appContext.cacheDir, "restore-clean-${UUID.randomUUID()}.db")
+        // Android can evict cache files between extraction and decryption under storage pressure.
+        val extractedEntryFile = File(appContext.noBackupFilesDir, "restore-entry-${UUID.randomUUID()}.bin")
+        val cleanValidatedFile = File(appContext.noBackupFilesDir, "restore-clean-${UUID.randomUUID()}.db")
         var isolatedDb: LedgerDatabase? = null
         try {
             val maxEntryBytes = if (manifest.encrypted) {
@@ -1138,6 +1142,7 @@ class BackupManager(
             DatabaseSwapper.deleteSidecars(tempDbFile)
             try {
                 cleanValidatedFile.delete()
+                DatabaseSwapper.deleteSidecars(cleanValidatedFile)
             } catch (_: Exception) {
             }
         }
@@ -2137,6 +2142,20 @@ class BackupManager(
     }
 
     companion object {
+        // The swapper copies validated data to its own staging path before switching databases.
+        internal fun removeInterruptedRestoreFiles(context: Context) {
+            val id = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+            val db = """$id\.db(?:-wal|-shm|-journal)?"""
+            val scratch = Regex("""restore-entry-$id\.bin|inspect-$id\.zip|(?:restore-clean|seed-ref)-$db""")
+            val verify = Regex("restore-verify-$db")
+            context.noBackupFilesDir.listFiles()?.forEach {
+                if (scratch.matches(it.name) && it.isFile) it.delete()
+            }
+            context.databaseList().forEach {
+                if (verify.matches(it)) context.getDatabasePath(it).delete()
+            }
+        }
+
         const val KIND_MANUAL = "MANUAL"
         const val KIND_AUTO = "AUTO"
         const val KIND_PRE_RESTORE = "PRE_RESTORE"
