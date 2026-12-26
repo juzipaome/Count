@@ -65,11 +65,17 @@ interface FoundationDao {
         AND revision=(SELECT MAX(revision) FROM recurring_rule WHERE id=r.id) ORDER BY id""")
     suspend fun dueRuleIds(day: Long): List<String>
 
-    @Query("""SELECT o.*, r.direction, r.account_id, r.category_id,
+    @Query("""SELECT o.*, coalesce(t.type,r.direction) AS direction,
+        coalesce(src.account_id,r.account_id) AS account_id,
+        CASE WHEN t.id IS NULL THEN r.to_account_id ELSE dest.account_id END AS to_account_id,
+        CASE WHEN t.id IS NULL THEN r.category_id ELSE t.category_id END AS category_id,
+        o.transaction_id IS NOT NULL AND t.id IS NULL AS bill_deleted,
         coalesce(t.settlement_minor,r.amount_minor) AS amount_minor,
         CASE WHEN t.id IS NULL THEN r.note ELSE coalesce(t.note,'') END AS note
         FROM recurring_occurrence o JOIN recurring_rule r ON r.id=o.rule_id AND r.revision=o.revision
         LEFT JOIN v_live_transaction t ON t.id=o.transaction_id
+        LEFT JOIN account_entry src ON src.transaction_id=t.id AND src.role IN ('TRANSFER_OUT','SINGLE')
+        LEFT JOIN account_entry dest ON dest.transaction_id=t.id AND dest.role='TRANSFER_IN'
         ORDER BY o.planned_day DESC, o.rule_id""")
     fun recurringRows(): Flow<List<RecurringRow>>
 

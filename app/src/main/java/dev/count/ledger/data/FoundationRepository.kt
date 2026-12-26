@@ -31,19 +31,26 @@ class FoundationRepository(private val database: LedgerDatabase) {
             require(LocalDate.ofEpochDay(rule.startDay).year in 1900..2100) { "起始日超出范围" }
             require(rule.amountMinor > 0) { "金额必须大于零" }
             require(dao.account(rule.accountId)?.let { !it.archived && it.nature == "ASSET" } == true) { "请选择可用账户" }
-            require(rule.categoryId in MemoryRuleMatcher.buildSelectableCategoryIds(dao.allCategoriesList(), rule.direction)) {
+            if (rule.direction == "TRANSFER") {
+                require(rule.categoryId == null) { "转账无需分类" }
+                require(rule.accountId != rule.toAccountId) { "转出和转入账户不能相同" }
+                require(rule.toAccountId?.let { dao.account(it) }?.let { !it.archived && it.nature == "ASSET" } == true) {
+                    "请选择可用转入账户"
+                }
+            } else require(rule.toAccountId == null && rule.categoryId in MemoryRuleMatcher.buildSelectableCategoryIds(dao.allCategoriesList(), rule.direction)) {
                 "请选择可用分类"
             }
         }
         val today = LocalDate.now()
         if (previous?.status == "ACTIVE") recurring.collectMissed(previous, today)
         val account = dao.account(rule.accountId)
-        val category = dao.category(rule.categoryId)
+        val category = rule.categoryId?.let { dao.category(it) }
         val statusChange = previous != null && previous.status != rule.status
         val updated = rule.copy(
             revision = Math.incrementExact(rule.revision),
             effectiveDay = today.toEpochDay(),
             accountVersion = if (statusChange) previous?.accountVersion else account?.version,
+            toAccountVersion = if (statusChange) previous?.toAccountVersion else rule.toAccountId?.let { dao.account(it)?.version },
             categoryName = if (statusChange) previous?.categoryName else category?.name,
             categoryParentId = if (statusChange) previous?.categoryParentId else category?.parentId,
         )

@@ -56,8 +56,8 @@ android {
         applicationId = "dev.count.ledger"
         minSdk = 30
         targetSdk = 36
-        versionCode = 51
-        versionName = "0.10.11-schema15"
+        versionCode = 52
+        versionName = "0.10.12-schema16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "MIUIX_VERSION", "\"$miuixVersion\"")
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")

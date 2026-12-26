@@ -33,6 +33,27 @@ import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 
+private val directions = mapOf("EXPENSE" to "支出", "INCOME" to "收入", "TRANSFER" to "转账")
+
+private fun FoundationState.transferLabel(from: Long, to: Long?): String {
+    fun name(id: Long?) = accounts.find { it.id == id }?.name ?: "账户不可用"
+    return "${name(from)} → ${name(to)}"
+}
+
+@Composable
+private fun RecurringAccounts(
+    state: FoundationState, transfer: Boolean, from: Long?, to: Long?,
+    selectFrom: (Long) -> Unit, selectTo: (Long) -> Unit,
+) {
+    val choices = state.accounts.filter { !it.archived && it.nature == "ASSET" }.map { it.id.toString() to it.name }
+    ChoiceField(if (transfer) "转出账户" else "账户", from?.toString().orEmpty(), choices,
+        emptySheetHint = "请先添加可用账户") { selectFrom(it.toLong()) }
+    if (transfer) {
+        ChoiceField("转入账户", to?.toString().orEmpty(), choices.filterNot { it.first == from?.toString() },
+            emptySheetHint = "请先添加另一个可用账户") { selectTo(it.toLong()) }
+    }
+}
+
 private fun dayLabel(weekly: Boolean, day: Int) =
     if (weekly) "每周${"一二三四五六日"[day - 1]}" else "每月 ${day} 日"
 
@@ -81,14 +102,14 @@ internal fun RecurringPage(
             verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
         ) {
             item {
-                Text("到期默认生成草稿。自动入账只记录收支，不会发起支付。漏期和异常留待核对。")
+                Text("到期默认生成草稿。自动入账只更新账本，不会实际扣款或转账。漏期和异常留待核对。")
                 TextButton(text = "添加周期规则", enabled = !busy, onClick = { edit(null) },
                     modifier = Modifier.fillMaxWidth())
             }
             items(rules.orEmpty(), key = { it.id }) { rule ->
                 val account = state.accounts.find { it.id == rule.accountId && !it.archived }
                 val category = filterSelectableCategories(state.categories, rule.direction).find { it.id == rule.categoryId }
-                val direction = if (rule.direction == "EXPENSE") "支出" else "收入"
+                val direction = directions.getValue(rule.direction)
                 val next = rule.nextDay?.let(LocalDate::ofEpochDay) ?: rule.nextDate(today)
                 val status = when {
                     next != null && next <= today -> "待检查 $next"
@@ -98,7 +119,8 @@ internal fun RecurringPage(
                 }
                 val summary = listOfNotNull(
                     "${dayLabel(rule.weekly, rule.scheduledDay)} · $status",
-                    "${account?.name ?: "账户不可用"} · ${category?.name ?: "分类不可用"}",
+                    if (rule.direction == "TRANSFER") state.transferLabel(rule.accountId, rule.toAccountId)
+                    else "${account?.name ?: "账户不可用"} · ${category?.name ?: "分类不可用"}",
                     if (rule.autoPost) "自动入账" else "到期生成草稿",
                     rule.note.ifBlank { null },
                 ).joinToString("\n")
@@ -123,13 +145,13 @@ internal fun RecurringPage(
             items(rows, key = { "period-${it.occurrence.ruleId}-${it.occurrence.plannedDay}" }) { row ->
                 val occurrence = row.occurrence
                 val status = when (occurrence.state) {
-                    "POSTED" -> "已入账"
+                    "POSTED" -> if (row.billDeleted) "账单已删除" else "已入账"
                     "DRAFT" -> "草稿"
                     "MISSED" -> "漏期待核对"
                     "SKIPPED" -> "已跳过"
                     else -> "待核对"
                 }
-                val direction = if (row.direction == "EXPENSE") "支出" else "收入"
+                val direction = typeName(row.direction)
                 val pending = occurrence.state in setOf("DRAFT", "REVIEW", "MISSED")
                 val date = LocalDate.ofEpochDay(occurrence.plannedDay)
                 Card(Modifier.fillMaxWidth()) {
@@ -145,7 +167,8 @@ internal fun RecurringPage(
                                     })
                             } else if (pending) Text("核对")
                         },
-                        summary = listOfNotNull("$direction ¥${Money.formatDisplay(row.amountMinor)}",
+                        summary = if (row.billDeleted) "本期不会重复入账" else listOfNotNull("$direction ¥${Money.formatDisplay(row.amountMinor)}",
+                            if (row.direction == "TRANSFER") state.transferLabel(row.accountId, row.toAccountId) else null,
                             row.note.ifBlank { null }, occurrence.reason).joinToString(" · "),
                         insideMargin = CountUiDefaults.RowPadding,
                     )
@@ -183,7 +206,9 @@ internal fun RecurringEditor(
         val amount = rememberSaveable(saver = TextFieldState.Saver) {
             TextFieldState(original?.let { Money.format(it.amountMinor) }.orEmpty())
         }
-        var account by rememberSaveable { mutableStateOf(original?.accountId?.toString().orEmpty()) }
+        val transfer = direction == "TRANSFER"
+        var account by rememberSaveable { mutableStateOf(original?.accountId) }
+        var toAccount by rememberSaveable { mutableStateOf(original?.toAccountId) }
         var category by rememberSaveable { mutableStateOf(original?.categoryId) }
         var note by rememberSaveable { mutableStateOf(original?.note.orEmpty()) }
         var start by rememberSaveable {
@@ -199,27 +224,34 @@ internal fun RecurringEditor(
             try {
                 val minor = Money.parse(amount.text.toString())
                 require(minor > 0) { "金额必须大于零" }
-                val accountId = requireNotNull(account.toLongOrNull()) { "请选择账户" }
-                val categoryId = requireNotNull(category) { "请选择分类" }
+                val accountId = requireNotNull(account) { "请选择账户" }
+                val destination = if (transfer) requireNotNull(toAccount) { "请选择转入账户" } else null
+                val categoryId = if (transfer) null else requireNotNull(category) { "请选择分类" }
                 val rule = RecurringRule(id, route.revision, original?.effectiveDay ?: date.toEpochDay(),
                     date.toEpochDay(), weekly, day, direction, minor, accountId, categoryId, note.trim(),
-                    original?.status ?: "ACTIVE", autoPost = autoPost)
+                    original?.status ?: "ACTIVE", autoPost = autoPost, toAccountId = destination)
                 error = null
                 model.saveRecurringRule(rule, back)
             } catch (failure: IllegalArgumentException) {
                 error = failure.message
             }
         }, amount = amount, amountLabel = "固定金额", header = {
-            GlassTabRow(tabs = listOf("支出", "收入"), selectedIndex = if (direction == "EXPENSE") 0 else 1,
+            GlassTabRow(tabs = directions.values.toList(), selectedIndex = directions.keys.indexOf(direction),
                 onSelect = {
-                    val next = if (it == 0) "EXPENSE" else "INCOME"
-                    if (direction != next) category = null
+                    val next = directions.keys.elementAt(it)
+                    if (direction != next) {
+                        category = null
+                        toAccount = null
+                        autoPost = false
+                    }
                     direction = next
                 }, backdrop = null, modifier = Modifier.fillMaxWidth())
         }) {
-            ChoiceField("账户", account, state.accounts.filter { !it.archived && it.nature == "ASSET" }
-                .map { it.id.toString() to it.name }, emptySheetHint = "请先添加可用账户") { account = it }
-            CategoryPickerField("分类", category, filterSelectableCategories(state.categories, direction),
+            RecurringAccounts(state, transfer, account, toAccount, {
+                account = it
+                if (it == toAccount) toAccount = null
+            }, { toAccount = it })
+            if (!transfer) CategoryPickerField("分类", category, filterSelectableCategories(state.categories, direction),
                 allCategories = state.categories) { category = it }
             DateTimePickerField(start, "起始日", includeTime = false) { start = it }
             GlassTabRow(tabs = listOf("每月", "每周"), selectedIndex = if (weekly) 1 else 0,
@@ -235,7 +267,7 @@ internal fun RecurringEditor(
             Card(Modifier.fillMaxWidth()) {
                 SwitchPreference(
                     title = "自动入账", checked = autoPost, enabled = !busy,
-                    summary = "只对这条规则生效。今天到期的规则保存后即可入账，不会发起支付。",
+                    summary = "只对这条规则生效。今天到期的规则保存后即可入账，不会实际扣款或转账。",
                     insideMargin = CountUiDefaults.RowPadding,
                     onCheckedChange = { autoPost = it },
                 )
@@ -278,9 +310,12 @@ internal fun RecurringReviewPage(
             return@SecondaryPage
         }
         val date = LocalDate.ofEpochDay(route.day)
-        val direction = if (row.direction == "INCOME") "收入" else "支出"
+        val direction = directions.getValue(row.direction)
         val amount = rememberSaveable(saver = TextFieldState.Saver) { TextFieldState(Money.format(row.amountMinor)) }
         var accountId by rememberSaveable { mutableLongStateOf(row.accountId) }
+        val transfer = row.direction == "TRANSFER"
+        var toAccountId by rememberSaveable { mutableStateOf(row.toAccountId) }
+        var toOpeningAmount by rememberSaveable(toAccountId) { mutableStateOf("") }
         var categoryId by rememberSaveable { mutableStateOf<Long?>(row.categoryId) }
         var note by rememberSaveable { mutableStateOf(row.note) }
         var openingAmount by rememberSaveable(accountId) { mutableStateOf("") }
@@ -288,23 +323,33 @@ internal fun RecurringReviewPage(
         var error by rememberSaveable { mutableStateOf<String?>(null) }
         val account = state.accounts.find { it.id == accountId && !it.archived && it.nature == "ASSET" }
         val at = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val beforeOpening = account != null && at < account.openingAt
+        val to = state.accounts.find { it.id == toAccountId && !it.archived && it.nature == "ASSET" }
+        val beforeFrom = account != null && at < account.openingAt
+        val beforeTo = to != null && at < to.openingAt
+        val beforeOpening = beforeFrom || beforeTo
         val selected = listOf(row.occurrence)
         RecordingForm("确认入账", !busy && !(beforeOpening && state.hidden), error, save = {
             try {
                 val target = requireNotNull(account) { "请选择可用账户" }
                 val minor = Money.parse(amount.text.toString())
                 require(minor > 0) { "金额必须大于零" }
-                val opening = if (beforeOpening) OpeningConfirmation(target.version, at, Money.parse(openingAmount)) else null
-                val edit = RecurringEdit(target.id, requireNotNull(categoryId) { "请选择分类" }, minor, note, opening)
+                val opening = if (beforeFrom) OpeningConfirmation(target.version, at, Money.parse(openingAmount)) else null
+                val destination = if (transfer) requireNotNull(to) { "请选择可用转入账户" } else null
+                val toOpening = if (beforeTo) OpeningConfirmation(requireNotNull(to).version, at, Money.parse(toOpeningAmount)) else null
+                val category = if (transfer) null else requireNotNull(categoryId) { "请选择分类" }
+                val edit = RecurringEdit(target.id, category, minor, note, opening, destination?.id, toOpening)
                 val save = {
                     model.resolveRecurring(selected, false, edit,
                         warn = { reason, retry -> prompt = RecurringPrompt(reason, retry) }, done = back)
                 }
                 error = null
-                if (opening == null) save() else {
+                if (!beforeOpening) save() else {
+                    val balances = listOfNotNull(
+                        opening?.let { "${target.name} ${Money.formatDisplay(it.openingMinor)}" },
+                        toOpening?.let { "${to?.name} ${Money.formatDisplay(it.openingMinor)}" },
+                    ).joinToString("、")
                     prompt = RecurringPrompt(
-                        "${target.name} 将使用 $date 开始前的余额 ${Money.formatDisplay(opening.openingMinor)}，与本期账单一起保存。",
+                        "$date 开始前的余额将设为 $balances，与本期账单一起保存。",
                         save, "确认前移期初", "确认并保存")
                 }
             } catch (failure: IllegalArgumentException) {
@@ -314,15 +359,17 @@ internal fun RecurringReviewPage(
             Text("$date · $direction · 修改仅对本期生效")
             row.occurrence.reason?.let { Text(it) }
         }) {
-            ChoiceField("账户", account?.id?.toString().orEmpty(),
-                state.accounts.filter { !it.archived && it.nature == "ASSET" }.map { it.id.toString() to it.name },
-                emptySheetHint = "请先添加可用账户") { accountId = it.toLong() }
-            CategoryPickerField("分类", categoryId, filterSelectableCategories(state.categories, row.direction),
+            RecurringAccounts(state, transfer, account?.id, to?.id, {
+                accountId = it
+                if (it == toAccountId) toAccountId = null
+            }, { toAccountId = it })
+            if (!transfer) CategoryPickerField("分类", categoryId, filterSelectableCategories(state.categories, row.direction),
                 allCategories = state.categories) { categoryId = it }
             FormText(note, { note = it }, "备注（可选）")
-            if (beforeOpening) {
-                if (state.hidden) Text("请先显示账户金额，再确认前移期初")
-                else FormText(openingAmount, { openingAmount = it }, "$date 开始前的余额", KeyboardType.Decimal)
+            if (beforeOpening && state.hidden) Text("请先显示账户金额，再确认前移期初")
+            else {
+                if (beforeFrom) FormText(openingAmount, { openingAmount = it }, "${account?.name} $date 开始前的余额", KeyboardType.Decimal)
+                if (beforeTo) FormText(toOpeningAmount, { toOpeningAmount = it }, "${to?.name} $date 开始前的余额", KeyboardType.Decimal)
             }
             TextButton(text = "跳过本期", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                 prompt = RecurringPrompt("跳过后本期不会再生成，其他期次不受影响。", {
@@ -331,7 +378,7 @@ internal fun RecurringReviewPage(
             })
         }
         if (beforeOpening && state.hidden && prompt?.skipsPeriod != true) {
-            LaunchedEffect(Unit) { prompt = null; openingAmount = "" }
+            LaunchedEffect(Unit) { prompt = null; openingAmount = ""; toOpeningAmount = "" }
         } else RecurringPromptDialog(prompt, busy) { prompt = null }
     }
 }

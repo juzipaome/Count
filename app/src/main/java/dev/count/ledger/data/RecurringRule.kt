@@ -15,9 +15,10 @@ import java.time.temporal.TemporalAdjusters
     primaryKeys = ["id", "revision"],
     foreignKeys = [
         ForeignKey(entity = Account::class, parentColumns = ["id"], childColumns = ["account_id"], onDelete = ForeignKey.RESTRICT),
+        ForeignKey(entity = Account::class, parentColumns = ["id"], childColumns = ["to_account_id"], onDelete = ForeignKey.RESTRICT),
         ForeignKey(entity = Category::class, parentColumns = ["id"], childColumns = ["category_id"], onDelete = ForeignKey.RESTRICT),
     ],
-    indices = [Index("account_id"), Index("category_id")],
+    indices = [Index("account_id"), Index("category_id"), Index("to_account_id")],
 )
 data class RecurringRule(
     val id: String,
@@ -29,7 +30,7 @@ data class RecurringRule(
     val direction: String,
     @ColumnInfo(name = "amount_minor") val amountMinor: Long,
     @ColumnInfo(name = "account_id") val accountId: Long,
-    @ColumnInfo(name = "category_id") val categoryId: Long,
+    @ColumnInfo(name = "category_id") val categoryId: Long?,
     val note: String,
     val status: String,
     @ColumnInfo(name = "auto_post", defaultValue = "0") val autoPost: Boolean = false,
@@ -37,6 +38,8 @@ data class RecurringRule(
     @ColumnInfo(name = "category_name") val categoryName: String? = null,
     @ColumnInfo(name = "category_parent_id") val categoryParentId: Long? = null,
     @ColumnInfo(name = "next_day") val nextDay: Long? = null,
+    @ColumnInfo(name = "to_account_id") val toAccountId: Long? = null,
+    @ColumnInfo(name = "to_account_version") val toAccountVersion: Long? = null,
 ) {
     fun period(date: LocalDate): String =
         if (weekly) "W" + date.with(DayOfWeek.MONDAY) else "M" + YearMonth.from(date)

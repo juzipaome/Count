@@ -31,15 +31,19 @@ data class RecurringOccurrence(
 data class RecurringRow(
     @androidx.room.Embedded val occurrence: RecurringOccurrence,
     @ColumnInfo(name = "account_id") val accountId: Long,
-    @ColumnInfo(name = "category_id") val categoryId: Long,
+    @ColumnInfo(name = "category_id") val categoryId: Long?,
+    @ColumnInfo(name = "to_account_id") val toAccountId: Long?,
+    @ColumnInfo(name = "bill_deleted") val billDeleted: Boolean,
     val direction: String,
     @ColumnInfo(name = "amount_minor") val amountMinor: Long,
     val note: String,
 )
 
 data class RecurringEdit(
-    val accountId: Long, val categoryId: Long, val amountMinor: Long, val note: String,
+    val accountId: Long, val categoryId: Long?, val amountMinor: Long, val note: String,
     val opening: OpeningConfirmation? = null,
+    val toAccountId: Long? = null,
+    val toOpening: OpeningConfirmation? = null,
 )
 
 data class RecurringOverlap(val reason: String, val evidence: List<String>)
@@ -104,7 +108,14 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
         val account = dao.account(rule.accountId) ?: return "账户不存在"
         if (account.archived || account.nature != "ASSET") return "账户不可用"
         if (at < account.openingAt) return "计划日期早于账户期初"
-        val category = dao.category(rule.categoryId) ?: return "分类不存在"
+        if (rule.direction == "TRANSFER") {
+            val to = rule.toAccountId?.let { dao.account(it) } ?: return "转入账户不存在"
+            if (to.archived || to.nature != "ASSET") return "转入账户不可用"
+            if (at < to.openingAt) return "计划日期早于转入账户期初"
+            if (account.version != rule.accountVersion || to.version != rule.toAccountVersion) return "转账账户已变更"
+            return null
+        }
+        val category = rule.categoryId?.let { dao.category(it) } ?: return "分类不存在"
         if (category.archived || category.direction != rule.direction ||
             category.parentId?.let { dao.category(it)?.archived != false } == true) return "分类不可用"
         if (rule.autoPost && rule.accountVersion == null) return "需要重新确认自动入账"
@@ -116,11 +127,22 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
     }
 
     private suspend fun post(rule: RecurringRule, row: RecurringOccurrence, start: ZonedDateTime,
-                             opening: OpeningConfirmation?): Long {
-        val draft = ExpenseDraft("recurring:${rule.id}:${row.period}", rule.accountId, rule.amountMinor,
+                             edit: RecurringEdit?): Long {
+        val key = "recurring:${rule.id}:${row.period}"
+        if (rule.direction == "TRANSFER") {
+            val to = requireNotNull(rule.toAccountId) { "请选择转入账户" }
+            val openings = buildMap {
+                edit?.opening?.let { put(rule.accountId, it) }
+                edit?.toOpening?.let { put(to, it) }
+            }
+            val draft = TransferDraft(key, rule.accountId, to, rule.amountMinor,
+                start.toInstant().toEpochMilli(), start.offset.totalSeconds / 60, rule.note, timePrecision = "DAY")
+            return ledger.saveTransferInTransaction(draft, openings, source = "AUTOMATION")
+        }
+        val draft = ExpenseDraft(key, rule.accountId, rule.amountMinor,
             start.toInstant().toEpochMilli(), start.offset.totalSeconds / 60, categoryId = rule.categoryId,
             note = rule.note, timePrecision = "DAY")
-        return ledger.saveManualTransactionInTransaction(draft, rule.direction, opening, source = "AUTOMATION")
+        return ledger.saveManualTransactionInTransaction(draft, rule.direction, edit?.opening, source = "AUTOMATION")
     }
 
     suspend fun resolve(
@@ -139,7 +161,7 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
             val txId = if (skip) null else {
                 val original = requireNotNull(dao.ruleVersion(row.ruleId, row.revision))
                 val rule = if (edit == null) original else original.copy(accountId = edit.accountId,
-                    categoryId = edit.categoryId, amountMinor = edit.amountMinor, note = edit.note.trim())
+                    toAccountId = edit.toAccountId, categoryId = edit.categoryId, amountMinor = edit.amountMinor, note = edit.note.trim())
                 val start = day.atStartOfDay(zone)
                 if (edit == null) {
                     val problem = reviewReason(rule, start.toInstant().toEpochMilli())
@@ -150,14 +172,14 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
                     require(edit != null) { "$day ${conflict.reason}，请单独核对；本批未入账" }
                     throw RecurringOverlapException(conflict)
                 }
-                post(rule, row, start, edit?.opening)
+                post(rule, row, start, edit)
             }
             check(dao.finishOccurrence(row.ruleId, row.plannedDay, if (skip) "SKIPPED" else "POSTED", txId) == 1)
         }
     }
 
     internal suspend fun paymentOverlap(direction: String, amount: Long?, at: Long): RecurringOverlap? {
-        if (amount == null || direction !in setOf("EXPENSE", "INCOME")) return null
+        if (amount == null || direction !in setOf("EXPENSE", "INCOME", "TRANSFER")) return null
         val zone = ZoneId.systemDefault()
         val day = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
         val matches = dao.matchingOccurrences(null, direction, amount, day.toEpochDay(),
