@@ -46,10 +46,21 @@ internal class AiDraft private constructor(
         sources == other.sources && destinations == other.destinations &&
         body.toString() == other.body.toString()
 
+    private fun strictPositiveIndex(raw: String): String? {
+        val parsed = raw.toIntOrNull() ?: return null
+        return raw.takeIf { parsed > 0 && raw == parsed.toString() }
+    }
+
     fun applyTo(payload: AutomationDraftPayload, response: String): AutomationDraftPayload? {
+        val trimmed = response.trim()
+        val json = if (trimmed.startsWith("```") && trimmed.endsWith("```") && trimmed.length >= 6) {
+            trimmed.drop(3).dropLast(3).trim().let { if (it.startsWith("json", true)) it.drop(4).trim() else it }
+        } else {
+            trimmed
+        }
         val values = mutableMapOf<String, String?>()
         try {
-            JsonReader(StringReader(response)).use { reader ->
+            JsonReader(StringReader(json)).use { reader ->
                 reader.beginObject()
                 while (reader.hasNext()) {
                     val name = reader.nextName()
@@ -59,8 +70,8 @@ internal class AiDraft private constructor(
                     } else if (name !in setOf("category", "account", "note")) return null
                     values[name] = when (reader.peek()) {
                         JsonToken.NULL -> { reader.nextNull(); null }
-                        JsonToken.NUMBER -> if (name != "note") reader.nextString() else return null
-                        JsonToken.STRING -> if (name == "note") reader.nextString() else return null
+                        JsonToken.NUMBER -> if (name != "note") strictPositiveIndex(reader.nextString()) ?: return null else return null
+                        JsonToken.STRING -> if (name == "note") reader.nextString() else strictPositiveIndex(reader.nextString()) ?: return null
                         else -> return null
                     }
                 }
