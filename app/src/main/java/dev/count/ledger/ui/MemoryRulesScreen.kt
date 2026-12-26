@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -31,7 +28,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -59,7 +55,6 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
-import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Close1
@@ -68,10 +63,7 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
-import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.overScrollVertical
-import top.yukonga.miuix.kmp.utils.pagerGestureOverride
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private enum class ClearMemoryMode { AUTO_ONLY, ALL }
@@ -123,13 +115,8 @@ internal fun MemoryRulesRoute(
             loadFailed = true
         }
     }
-    val pagerState = rememberPagerState { 2 }
     val fixedRulesListState = rememberLazyListState()
-    val fixedPrefsListState = rememberLazyListState()
     val legacyRulesListState = rememberLazyListState()
-    val legacyPrefsListState = rememberLazyListState()
-    val pagerNav = rememberMainPagerState(pagerState)
-    val fling = PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = PagerNavigationSpringSpec)
 
     var showRuleSheet by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<ClassificationRule?>(null) }
@@ -151,10 +138,8 @@ internal fun MemoryRulesRoute(
     var pendingClearMode by remember { mutableStateOf<ClearMemoryMode?>(null) }
     BackHandler(habitPage != HabitPage.FIXED && !showRuleSheet && !showPrefSheet && pendingForget == null) { back() }
 
-    var ruleSearch by rememberSaveable { mutableStateOf("") }
-    var ruleSearchExpanded by remember { mutableStateOf(false) }
-    var prefSearch by rememberSaveable { mutableStateOf("") }
-    var prefSearchExpanded by remember { mutableStateOf(false) }
+    var ruleSearch by rememberSaveable(rulesAreLegacy) { mutableStateOf("") }
+    var ruleSearchExpanded by remember(rulesAreLegacy) { mutableStateOf(false) }
 
     val selectableExpenseCategories = remember(state.categories) {
         filterSelectableCategories(state.categories, "EXPENSE")
@@ -320,8 +305,6 @@ internal fun MemoryRulesRoute(
                 onClick = { habitPage = HabitPage.EXCLUDED },
             )
         }
-        Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SectionTitle("我的偏好")
     }
 
     SecondaryPage(
@@ -329,12 +312,14 @@ internal fun MemoryRulesRoute(
         onBack = ::back,
         actions = actions@{
             if (habitPage != HabitPage.FIXED) return@actions
-            CountGlassIconButton(
-                onClick = {
-                    if (pagerNav.selectedPage == 0) openNewRuleSheet() else openNewPrefSheet()
-                },
+            CountGlassMenu(
                 enabled = !busy,
-                modifier = Modifier.testTag("新增记忆规则"),
+                entry = DropdownEntry(
+                    items = listOf(
+                        DropdownItem(text = "商户与关键词", onClick = ::openNewRuleSheet),
+                        DropdownItem(text = "小类常用账户", onClick = ::openNewPrefSheet),
+                    ),
+                ),
             ) {
                 Icon(MiuixIcons.Symbol.Add.toImageVector(), contentDescription = "新增规则", modifier = Modifier.size(CountUiDefaults.GlassActionGlyphSize))
             }
@@ -404,253 +389,198 @@ internal fun MemoryRulesRoute(
                 )
                 return@page
             }
-            GlassTabRow(
-                tabs = listOf("商户与关键词", "小类常用账户"),
-                selectedIndex = pagerNav.selectedPage,
-                onSelect = pagerNav::animateToPage,
-                backdrop = null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("记忆规则分页栏"),
-            )
-
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("记忆规则分页")
-                    .pagerGestureOverride(pagerState, fling),
-                userScrollEnabled = false,
-                pageNestedScrollConnection = PagerGestureNestedScrollConnection,
-                flingBehavior = fling,
-                verticalAlignment = Alignment.Top,
-            ) { page ->
-                if (page == 0) {
-                    val query = ruleSearch.trim()
-                    val filteredRules = remember(rules, query, state.categories, selectableExpenseCategories, selectableIncomeCategories) {
-                        if (query.isEmpty()) {
-                            rules
-                        } else {
-                            rules.filter { rule ->
-                                val selectable = selectableCategoriesFor(rule.direction)
-                                val categoryName = formatCategoryDisplay(selectable, rule.categoryId, "", state.categories)
-                                val platformLabel = rule.sourcePlatform?.let { AutomationPlatform.fromId(it)?.shortName } ?: "全部平台"
-                                val dirLabel = if (rule.direction == "INCOME") "收入" else "支出"
-                                rule.matchPattern.contains(query, ignoreCase = true) ||
-                                    categoryName.contains(query, ignoreCase = true) ||
-                                    rule.recommendedNote.orEmpty().contains(query, ignoreCase = true) ||
-                                    platformLabel.contains(query, ignoreCase = true) ||
-                                    dirLabel.contains(query, ignoreCase = true)
-                            }
-                        }
+            val query = ruleSearch.trim()
+            val filteredRules = remember(rules, query, state.categories, selectableExpenseCategories, selectableIncomeCategories) {
+                if (query.isEmpty()) {
+                    rules
+                } else {
+                    rules.filter { rule ->
+                        val selectable = selectableCategoriesFor(rule.direction)
+                        val categoryName = formatCategoryDisplay(selectable, rule.categoryId, "", state.categories)
+                        val platformLabel = rule.sourcePlatform?.let { AutomationPlatform.fromId(it)?.shortName } ?: "全部平台"
+                        val dirLabel = if (rule.direction == "INCOME") "收入" else "支出"
+                        rule.matchPattern.contains(query, ignoreCase = true) ||
+                            categoryName.contains(query, ignoreCase = true) ||
+                            rule.recommendedNote.orEmpty().contains(query, ignoreCase = true) ||
+                            platformLabel.contains(query, ignoreCase = true) ||
+                            dirLabel.contains(query, ignoreCase = true)
                     }
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-                    ) {
-                        CountSearchBar(
-                            query = ruleSearch,
-                            onQueryChange = { next ->
-                                ruleSearch = next
-                                if (next.isNotEmpty() && !ruleSearchExpanded) ruleSearchExpanded = true
-                            },
-                            expanded = ruleSearchExpanded,
-                            onExpandedChange = { ruleSearchExpanded = it },
-                            inputModifier = Modifier.testTag("商户记忆规则搜索"),
-                            label = "搜索商户、关键词、分类或备注",
-                        )
-                        LazyColumn(
-                            state = if (rulesAreLegacy) legacyRulesListState else fixedRulesListState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .scrollEndHaptic()
-                                .overScrollVertical()
-                                .testTag("商户记忆规则列表"),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + countBottomPadding()),
-                            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-                        ) {
-                            if (!rulesAreLegacy) item(key = "habit-controls") { habitControls() }
-                            if (filteredRules.isEmpty()) {
-                                item(key = "empty-rules") {
-                                    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                                        BasicComponent(
-                                            insideMargin = CountUiDefaults.RowPadding,
-                                            title = if (query.isEmpty()) "暂无商户或关键词规则" else "未找到匹配的记忆规则",
-                                            summary = if (query.isEmpty()) {
-                                                "点击右上角「＋」固定分类或备注。".takeUnless { rulesAreLegacy }
-                                            } else {
-                                                "可更换关键词或清空搜索条件查看全部规则。"
-                                            },
-                                        )
-                                    }
-                                }
-                            } else {
-                                item(key = "rules-card") {
-                                    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                                        filteredRules.forEachIndexed { index, rule ->
-                                            if (index > 0) {
-                                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                            }
-                                            val selectable = selectableCategoriesFor(rule.direction)
-                                            val category = categoriesById[rule.categoryId]
-                                            val categoryLabel = formatCategoryDisplay(
-                                                categories = selectable,
-                                                selectedId = rule.categoryId,
-                                                uncategorizedLabel = "分类不存在",
-                                                allCategories = state.categories,
-                                            )
-                                            val dirLabel = if (rule.direction == "INCOME") "收入" else "支出"
-                                            val matchLabel = if (rule.matchType == ClassificationRule.MATCH_EXACT) "精确商户" else "关键词"
-                                            val platformLabel = rule.sourcePlatform?.let {
-                                                AutomationPlatform.fromId(it)?.shortName ?: it
-                                            } ?: "全部平台"
-                                            val originLabel = if (rulesAreLegacy) "旧版记录" else "已固定"
-                                            val summaryText = listOfNotNull(
-                                                "$dirLabel · $matchLabel · $platformLabel",
-                                                "分类：$categoryLabel",
-                                                rule.recommendedNote?.takeIf { it.isNotBlank() }?.let { "备注：$it" },
-                                                originLabel,
-                                            ).joinToString(" · ")
-                                            BasicComponent(
-                                                insideMargin = CountUiDefaults.RowPadding,
-                                                title = rule.matchPattern,
-                                                summary = summaryText,
-                                                startAction = { BadgeTile(category?.iconKey) },
-                                                endActions = {
-                                                    CountGlassIconButton(
-                                                        onClick = { deleteRuleWithUndo(rule) },
-                                                        enabled = !busy,
-                                                        size = 36.dp,
-                                                        modifier = Modifier.testTag("删除分类规则-${rule.id}"),
-                                                    ) {
-                                                        Icon(
-                                                            MiuixIcons.Symbol.Close1.toImageVector(),
-                                                            contentDescription = "删除规则",
-                                                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                },
-                                                onClick = { openEditRuleSheet(rule) },
-                                                modifier = Modifier.testTag("分类记忆规则-${rule.id}"),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                }
+            }
+            val filteredPrefs = remember(prefs, query, state.categories, state.accounts, selectableExpenseCategories, selectableIncomeCategories) {
+                if (query.isEmpty()) {
+                    prefs
+                } else {
+                    prefs.filter { pref ->
+                        val cat = categoriesById[pref.categoryId]
+                        val dir = cat?.direction ?: "EXPENSE"
+                        val catName = formatCategoryDisplay(selectableCategoriesFor(dir), pref.categoryId, "分类不存在", state.categories)
+                        val accountName = accountsById[pref.accountId]?.name ?: "账户不存在"
+                        val dirLabel = if (dir == "INCOME") "收入" else "支出"
+                        catName.contains(query, ignoreCase = true) ||
+                            accountName.contains(query, ignoreCase = true) ||
+                            dirLabel.contains(query, ignoreCase = true)
+                    }
+                }
+            }
+            CountSearchBar(
+                query = ruleSearch,
+                onQueryChange = { next ->
+                    ruleSearch = next
+                    if (next.isNotEmpty() && !ruleSearchExpanded) ruleSearchExpanded = true
+                },
+                expanded = ruleSearchExpanded,
+                onExpandedChange = { ruleSearchExpanded = it },
+                inputModifier = Modifier.testTag("商户记忆规则搜索"),
+                label = "搜索商户、关键词、分类、备注或账户",
+            )
+            LazyColumn(
+                state = if (rulesAreLegacy) legacyRulesListState else fixedRulesListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollEndHaptic()
+                    .overScrollVertical()
+                    .testTag("记账习惯列表"),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + countBottomPadding()),
+                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
+            ) {
+                if (!rulesAreLegacy && query.isEmpty()) {
+                    item(key = "habit-controls") { habitControls() }
+                }
+                item(key = "rules-title") { SectionTitle("商户与关键词") }
+                if (filteredRules.isEmpty()) {
+                    item(key = "empty-rules") {
+                        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                            BasicComponent(
+                                insideMargin = CountUiDefaults.RowPadding,
+                                title = if (query.isEmpty()) "暂无商户或关键词规则" else "未找到匹配的记忆规则",
+                                summary = if (query.isEmpty()) {
+                                    "点击右上角「＋」固定分类或备注。".takeUnless { rulesAreLegacy }
+                                } else {
+                                    "可更换关键词或清空搜索条件查看全部规则。"
+                                },
+                            )
                         }
                     }
                 } else {
-                    val query = prefSearch.trim()
-                    val filteredPrefs = remember(prefs, query, state.categories, state.accounts, selectableExpenseCategories, selectableIncomeCategories) {
-                        if (query.isEmpty()) {
-                            prefs
-                        } else {
-                            prefs.filter { pref ->
-                                val cat = categoriesById[pref.categoryId]
-                                val dir = cat?.direction ?: "EXPENSE"
-                                val catName = formatCategoryDisplay(selectableCategoriesFor(dir), pref.categoryId, "分类不存在", state.categories)
-                                val accountName = accountsById[pref.accountId]?.name ?: "账户不存在"
-                                val dirLabel = if (dir == "INCOME") "收入" else "支出"
-                                catName.contains(query, ignoreCase = true) ||
-                                    accountName.contains(query, ignoreCase = true) ||
-                                    dirLabel.contains(query, ignoreCase = true)
+                    item(key = "rules-card") {
+                        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                            filteredRules.forEachIndexed { index, rule ->
+                                if (index > 0) {
+                                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                                }
+                                val selectable = selectableCategoriesFor(rule.direction)
+                                val category = categoriesById[rule.categoryId]
+                                val categoryLabel = formatCategoryDisplay(
+                                    categories = selectable,
+                                    selectedId = rule.categoryId,
+                                    uncategorizedLabel = "分类不存在",
+                                    allCategories = state.categories,
+                                )
+                                val dirLabel = if (rule.direction == "INCOME") "收入" else "支出"
+                                val matchLabel = if (rule.matchType == ClassificationRule.MATCH_EXACT) "精确商户" else "关键词"
+                                val platformLabel = rule.sourcePlatform?.let {
+                                    AutomationPlatform.fromId(it)?.shortName ?: it
+                                } ?: "全部平台"
+                                val originLabel = if (rulesAreLegacy) "旧版记录" else "已固定"
+                                val summaryText = listOfNotNull(
+                                    "$dirLabel · $matchLabel · $platformLabel",
+                                    "分类：$categoryLabel",
+                                    rule.recommendedNote?.takeIf { it.isNotBlank() }?.let { "备注：$it" },
+                                    originLabel,
+                                ).joinToString(" · ")
+                                BasicComponent(
+                                    insideMargin = CountUiDefaults.RowPadding,
+                                    title = rule.matchPattern,
+                                    summary = summaryText,
+                                    startAction = { BadgeTile(category?.iconKey) },
+                                    endActions = {
+                                        CountGlassIconButton(
+                                            onClick = { deleteRuleWithUndo(rule) },
+                                            enabled = !busy,
+                                            size = 36.dp,
+                                            modifier = Modifier.testTag("删除分类规则-${rule.id}"),
+                                        ) {
+                                            Icon(
+                                                MiuixIcons.Symbol.Close1.toImageVector(),
+                                                contentDescription = "删除规则",
+                                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    },
+                                    onClick = { openEditRuleSheet(rule) },
+                                    modifier = Modifier.testTag("分类记忆规则-${rule.id}"),
+                                )
                             }
                         }
                     }
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-                    ) {
-                        CountSearchBar(
-                            query = prefSearch,
-                            onQueryChange = { next ->
-                                prefSearch = next
-                                if (next.isNotEmpty() && !prefSearchExpanded) prefSearchExpanded = true
-                            },
-                            expanded = prefSearchExpanded,
-                            onExpandedChange = { prefSearchExpanded = it },
-                            inputModifier = Modifier.testTag("常用账户记忆搜索"),
-                            label = "搜索分类或账户名称",
-                        )
-                        LazyColumn(
-                            state = if (rulesAreLegacy) legacyPrefsListState else fixedPrefsListState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .scrollEndHaptic()
-                                .overScrollVertical()
-                                .testTag("常用账户记忆列表"),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + countBottomPadding()),
-                            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
-                        ) {
-                            if (!rulesAreLegacy) item(key = "habit-controls") { habitControls() }
-                            if (filteredPrefs.isEmpty()) {
-                                item(key = "empty-prefs") {
-                                    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                                        BasicComponent(
-                                            insideMargin = CountUiDefaults.RowPadding,
-                                            title = if (query.isEmpty()) "暂无常用账户记忆" else "未找到匹配的常用账户",
-                                            summary = if (query.isEmpty()) {
-                                                "点击右上角「＋」固定分类的常用账户。".takeUnless { rulesAreLegacy }
-                                            } else {
-                                                "可更换关键词或清空搜索条件查看全部记录。"
-                                            },
-                                        )
-                                    }
+                }
+                item(key = "prefs-title") { SectionTitle("小类常用账户") }
+                if (filteredPrefs.isEmpty()) {
+                    item(key = "empty-prefs") {
+                        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                            BasicComponent(
+                                insideMargin = CountUiDefaults.RowPadding,
+                                title = if (query.isEmpty()) "暂无常用账户记忆" else "未找到匹配的常用账户",
+                                summary = if (query.isEmpty()) {
+                                    "点击右上角「＋」固定分类的常用账户。".takeUnless { rulesAreLegacy }
+                                } else {
+                                    "可更换关键词或清空搜索条件查看全部记录。"
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "prefs-card") {
+                        Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                            filteredPrefs.forEachIndexed { index, pref ->
+                                if (index > 0) {
+                                    HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                                 }
-                            } else {
-                                item(key = "prefs-card") {
-                                    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-                                        filteredPrefs.forEachIndexed { index, pref ->
-                                            if (index > 0) {
-                                                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                            }
-                                            val category = categoriesById[pref.categoryId]
-                                            val dir = category?.direction ?: "EXPENSE"
-                                            val categoryLabel = if (category == null) {
-                                                "分类不存在"
-                                            } else {
-                                                formatCategoryDisplay(
-                                                    categories = selectableCategoriesFor(dir),
-                                                    selectedId = pref.categoryId,
-                                                    uncategorizedLabel = "分类不存在",
-                                                    allCategories = state.categories,
-                                                )
-                                            }
-                                            val account = accountsById[pref.accountId]
-                                            val accountLabel = when {
-                                                account == null -> "账户不存在"
-                                                account.archived || account.nature != "ASSET" -> "${account.name}（已停用）"
-                                                else -> account.name
-                                            }
-                                            val dirLabel = if (dir == "INCOME") "收入" else "支出"
-                                            val originLabel = if (rulesAreLegacy) "旧版记录" else "已固定"
-                                            BasicComponent(
-                                                insideMargin = CountUiDefaults.RowPadding,
-                                                title = categoryLabel,
-                                                summary = "$dirLabel · 常用账户：$accountLabel · $originLabel",
-                                                startAction = { BadgeTile(category?.iconKey) },
-                                                endActions = {
-                                                    CountGlassIconButton(
-                                                        onClick = { deletePrefWithUndo(pref) },
-                                                        enabled = !busy,
-                                                        size = 36.dp,
-                                                        modifier = Modifier.testTag("删除常用账户-${pref.categoryId}"),
-                                                    ) {
-                                                        Icon(
-                                                            MiuixIcons.Symbol.Close1.toImageVector(),
-                                                            contentDescription = "删除常用账户",
-                                                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                },
-                                                onClick = { openEditPrefSheet(pref) },
-                                                modifier = Modifier.testTag("常用账户记忆-${pref.categoryId}"),
+                                val category = categoriesById[pref.categoryId]
+                                val dir = category?.direction ?: "EXPENSE"
+                                val categoryLabel = if (category == null) {
+                                    "分类不存在"
+                                } else {
+                                    formatCategoryDisplay(
+                                        categories = selectableCategoriesFor(dir),
+                                        selectedId = pref.categoryId,
+                                        uncategorizedLabel = "分类不存在",
+                                        allCategories = state.categories,
+                                    )
+                                }
+                                val account = accountsById[pref.accountId]
+                                val accountLabel = when {
+                                    account == null -> "账户不存在"
+                                    account.archived || account.nature != "ASSET" -> "${account.name}（已停用）"
+                                    else -> account.name
+                                }
+                                val dirLabel = if (dir == "INCOME") "收入" else "支出"
+                                val originLabel = if (rulesAreLegacy) "旧版记录" else "已固定"
+                                BasicComponent(
+                                    insideMargin = CountUiDefaults.RowPadding,
+                                    title = categoryLabel,
+                                    summary = "$dirLabel · 常用账户：$accountLabel · $originLabel",
+                                    startAction = { BadgeTile(category?.iconKey) },
+                                    endActions = {
+                                        CountGlassIconButton(
+                                            onClick = { deletePrefWithUndo(pref) },
+                                            enabled = !busy,
+                                            size = 36.dp,
+                                            modifier = Modifier.testTag("删除常用账户-${pref.categoryId}"),
+                                        ) {
+                                            Icon(
+                                                MiuixIcons.Symbol.Close1.toImageVector(),
+                                                contentDescription = "删除常用账户",
+                                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                    }
-                                }
+                                    },
+                                    onClick = { openEditPrefSheet(pref) },
+                                    modifier = Modifier.testTag("常用账户记忆-${pref.categoryId}"),
+                                )
                             }
                         }
                     }

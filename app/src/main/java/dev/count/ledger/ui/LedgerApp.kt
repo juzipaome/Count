@@ -1382,7 +1382,7 @@ private fun LedgerContent(
                                     summary = "管理每周或每月的固定收支和转账",
                                     onClick = { navigateTo(CountRoute.Recurring) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                                ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "分类与账户记忆",
+                                ArrowPreference(insideMargin = CountUiDefaults.RowPadding, title = "记账习惯",
                                     summary = "自动匹配常用分类与账户",
                                     onClick = { navigateTo(CountRoute.AutomationMemory) })
                                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
