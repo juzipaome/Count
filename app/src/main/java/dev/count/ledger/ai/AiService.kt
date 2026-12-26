@@ -2,6 +2,7 @@ package dev.count.ledger.ai
 
 import android.annotation.SuppressLint
 import android.content.Context
+import androidx.core.content.edit
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
@@ -44,6 +45,7 @@ internal class AiService(
     private val prefs = app.getSharedPreferences(name, Context.MODE_PRIVATE)
     private val alias = name + "_v1"
     private val keyLock = Any()
+    private val counterLock = Any()
     private val requests = Mutex()
     private val settings = Mutex()
     @Volatile private var revision = 0L
@@ -162,7 +164,13 @@ internal class AiService(
                 val prepared = repo.recognition.prepareAiDraft(taskId, config, transfer) ?: return@launch
                 val fingerprint = prepared.second.body.toString().hashCode()
                 val answer = request(config, ledger, prepared.second.body) {
-                    if (!current() || repo.recognition.pendingVersion(taskId) != prepared.first) {
+                    val stillValid = current() && if (transfer != null) {
+                        repo.recognition.pendingVersion(taskId) == prepared.first
+                    } else {
+                        val fresh = repo.recognition.prepareAiDraft(taskId, config, null)
+                        fresh != null && fresh.first >= prepared.first && prepared.second.sameCandidates(fresh.second)
+                    }
+                    if (!stillValid) {
                         false
                     } else {
                         // Serialized by requests. Never retry duplicate events or a failed response.
@@ -183,7 +191,9 @@ internal class AiService(
                         onSupplemented = { supplemented = true },
                     )
                     if (alert != null || supplemented) {
-                        prefs.edit().putLong("draftsApplied", prefs.getLong("draftsApplied", 0) + 1).apply()
+                        synchronized(counterLock) {
+                            prefs.edit { putLong("draftsApplied", prefs.getLong("draftsApplied", 0) + 1) }
+                        }
                     }
                     if (alert == null) return@withWriteAccess
                     if (current() && repo.recognition.pendingVersion(taskId) == alert.taskVersion) {
