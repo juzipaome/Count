@@ -2,6 +2,7 @@ package dev.count.ledger.backup
 
 import dev.count.ledger.automation.appendJsonStringValue
 import dev.count.ledger.automation.parseStrictJsonObject
+import dev.count.ledger.data.LedgerDatabase
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 
@@ -74,12 +75,10 @@ data class BackupManifest(
             append("|tag=").append(c.tags)
             append("|tt=").append(c.transactionTags)
             append("|rt=").append(c.recognitionTasks)
-            if (schemaVersion >= 10) {
-                append("|cr=").append(c.classificationRules)
-                append("|cap=").append(c.categoryAccountPreferences)
-            }
-            if (schemaVersion >= 14) append("|rr=").append(c.recurringRuleRevisions)
-            if (schemaVersion >= 15) append("|ro=").append(c.recurringOccurrences)
+            append("|cr=").append(c.classificationRules)
+            append("|cap=").append(c.categoryAccountPreferences)
+            append("|rr=").append(c.recurringRuleRevisions)
+            append("|ro=").append(c.recurringOccurrences)
         }.toByteArray(Charsets.UTF_8)
     }
 
@@ -166,16 +165,10 @@ data class BackupManifest(
         sb.append(','); appendJsonStringValue(sb, "tags"); sb.append(':').append(counts.tags)
         sb.append(','); appendJsonStringValue(sb, "transaction_tags"); sb.append(':').append(counts.transactionTags)
         sb.append(','); appendJsonStringValue(sb, "recognition_tasks"); sb.append(':').append(counts.recognitionTasks)
-        if (schemaVersion >= 10) {
-            sb.append(','); appendJsonStringValue(sb, "classification_rules"); sb.append(':').append(counts.classificationRules)
-            sb.append(','); appendJsonStringValue(sb, "category_account_preferences"); sb.append(':').append(counts.categoryAccountPreferences)
-        }
-        if (schemaVersion >= 14) {
-            sb.append(','); appendJsonStringValue(sb, "recurring_rule_revisions"); sb.append(':').append(counts.recurringRuleRevisions)
-        }
-        if (schemaVersion >= 15) {
-            sb.append(','); appendJsonStringValue(sb, "recurring_occurrences"); sb.append(':').append(counts.recurringOccurrences)
-        }
+        sb.append(','); appendJsonStringValue(sb, "classification_rules"); sb.append(':').append(counts.classificationRules)
+        sb.append(','); appendJsonStringValue(sb, "category_account_preferences"); sb.append(':').append(counts.categoryAccountPreferences)
+        sb.append(','); appendJsonStringValue(sb, "recurring_rule_revisions"); sb.append(':').append(counts.recurringRuleRevisions)
+        sb.append(','); appendJsonStringValue(sb, "recurring_occurrences"); sb.append(':').append(counts.recurringOccurrences)
         sb.append('}')
         sb.append('}')
         return sb.toString()
@@ -231,7 +224,7 @@ data class BackupManifest(
                 val payloadSha256 = reqStr("payload_sha256").lowercase()
                 val payloadSizeBytes = reqStrictLong(root, "payload_size_bytes")
 
-                if (schemaVersion < 1 || kind !in VALID_KINDS || createdAt <= 0L) return null
+                if (schemaVersion != LedgerDatabase.CURRENT_SCHEMA_VERSION || kind !in VALID_KINDS || createdAt <= 0L) return null
                 if (!isSafeSimpleEntry(payloadEntry)) return null
                 if (!SHA256_REGEX.matches(payloadSha256)) return null
                 if (payloadSizeBytes !in 1L..BackupArchive.MAX_PAYLOAD_BYTES) return null
@@ -283,7 +276,6 @@ data class BackupManifest(
 
                 val countsObj = root["counts"] as? Map<String, Any?> ?: return null
                 fun countField(key: String): Long {
-                    if (!countsObj.containsKey(key)) return 0L
                     val v = reqStrictLong(countsObj, key)
                     require(v >= 0L) { "Negative count for $key" }
                     return v

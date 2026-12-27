@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import androidx.room.RoomWarnings
 
 @Entity(tableName = "tag")
 data class Tag(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String,
@@ -22,6 +23,8 @@ data class BudgetPlan(@PrimaryKey(autoGenerate = true) val id: Long = 0, val nam
     val cycle: String, @ColumnInfo(name = "rollover_policy", defaultValue = "'NONE'") val rolloverPolicy: String = "NONE",
     @ColumnInfo(defaultValue = "0") val archived: Boolean = false)
 
+// UNIQUE(plan_id, start_date) already indexes this foreign key in SQL. Verified by create_seed.py.
+@Suppress(RoomWarnings.MISSING_INDEX_ON_FOREIGN_KEY_CHILD)
 @Entity(tableName = "budget_period", foreignKeys = [
     ForeignKey(entity = BudgetPlan::class, parentColumns = ["id"], childColumns = ["plan_id"], onDelete = ForeignKey.RESTRICT),
 ])

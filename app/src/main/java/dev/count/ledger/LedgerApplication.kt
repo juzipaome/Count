@@ -1,7 +1,6 @@
 package dev.count.ledger
 
 import android.app.Application
-import android.app.job.JobScheduler
 import dev.count.ledger.automation.AutomationOverlayController
 import dev.count.ledger.backup.AutoBackupPolicy
 import dev.count.ledger.backup.BackupInspection
@@ -81,9 +80,6 @@ class LedgerApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         restoreCleanup.start()
-        runCatching {
-            getSystemService(JobScheduler::class.java)?.cancel(AutoBackupPolicy.LEGACY_AUTO_BACKUP_JOB_ID)
-        }
     }
 
     fun triggerAutoBackupOnAppOpenIfNeeded() {

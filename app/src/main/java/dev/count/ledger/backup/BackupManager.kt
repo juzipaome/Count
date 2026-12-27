@@ -2,9 +2,11 @@ package dev.count.ledger.backup
 
 import android.app.NotificationManager
 import android.content.Context
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import dev.count.ledger.LedgerApplication
 import dev.count.ledger.automation.AutomationOverlayController
 import dev.count.ledger.automation.AutomationPlatform
@@ -101,11 +103,11 @@ class BackupManager(
     val localPreRestoreSnapshots: StateFlow<List<LocalPreRestoreSnapshot>> = _localPreRestoreSnapshots.asStateFlow()
 
     fun refreshLocalPreRestoreSnapshots() {
-        if (!preRestoreDir.exists()) {
-            _localPreRestoreSnapshots.value = emptyList()
-            return
-        }
-        val items = preRestoreDir
+        _localPreRestoreSnapshots.value = readPreRestoreSnapshots()
+    }
+
+    private fun readPreRestoreSnapshots() =
+        preRestoreDir
             .listFiles { f -> f.isFile && f.name.startsWith("count-pre-restore-") && f.name.endsWith(".zip") }
             ?.mapNotNull { file ->
                 val manifest = try {
@@ -113,6 +115,7 @@ class BackupManager(
                 } catch (_: Exception) {
                     null
                 } ?: return@mapNotNull null
+                if (manifest.kind != KIND_PRE_RESTORE) return@mapNotNull null
                 LocalPreRestoreSnapshot(
                     file = file,
                     uri = Uri.fromFile(file),
@@ -120,10 +123,8 @@ class BackupManager(
                     sizeBytes = file.length(),
                 )
             }
-            ?.sortedByDescending { it.manifest.createdAt }
+            ?.sortedWith(compareByDescending<LocalPreRestoreSnapshot> { it.manifest.createdAt }.thenByDescending { it.file.name })
             .orEmpty()
-        _localPreRestoreSnapshots.value = items
-    }
 
     suspend fun createManualBackupToUri(
         targetUri: Uri,
@@ -469,7 +470,7 @@ class BackupManager(
             exportMutex.lock()
             try {
                 val entry = localPrefs.pendingCleanupEntries().firstOrNull { it.uri == uriStr }
-                val uri = Uri.parse(uriStr)
+                val uri = uriStr.toUri()
                 val deleted = try {
                     safStorage.deleteDocument(uri) || !safDocumentStillExists(uri)
                 } catch (_: FileNotFoundException) {
@@ -513,7 +514,7 @@ class BackupManager(
     internal fun retryPendingSafCleanup() {
         val pending = localPrefs.pendingCleanupEntries()
         for (entry in pending) {
-            val uri = Uri.parse(entry.uri)
+            val uri = entry.uri.toUri()
             if (entry.requiresUserConfirmation) {
                 val exists = try {
                     safDocumentStillExists(uri)
@@ -598,7 +599,7 @@ class BackupManager(
         entry.trackedDocumentId?.takeIf { it.isNotBlank() }?.let { return it }
         if (entry.reason != "ROTATION_FAILED" && entry.reason != "OWNERSHIP_MISMATCH") return null
         return try {
-            safStorage.getDocumentId(Uri.parse(entry.uri))?.takeIf { it.isNotBlank() }
+            safStorage.getDocumentId(entry.uri.toUri())?.takeIf { it.isNotBlank() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -614,7 +615,7 @@ class BackupManager(
         }
         val tempZip = File(inspectionTempDir(), "cleanup-check-${UUID.randomUUID()}.zip")
         return try {
-            copyUriToFileBounded(Uri.parse(entry.uri), tempZip, BackupArchive.MAX_ARCHIVE_BYTES)
+            copyUriToFileBounded(entry.uri.toUri(), tempZip, BackupArchive.MAX_ARCHIVE_BYTES)
             val actualSha = BackupCrypto.sha256Hex(tempZip)
             val manifest = BackupArchive.readManifestOnly(tempZip)
             if (manifest.kind == KIND_AUTO && manifest.backupId == entry.backupId && actualSha == expectedSha) {
@@ -716,7 +717,7 @@ class BackupManager(
             val activeDb = databaseProvider().also { db = it }
             val treeUriStr = config.treeUri?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("请先选择自动备份目录")
-            val treeUri = Uri.parse(treeUriStr)
+            val treeUri = treeUriStr.toUri()
             if (!safStorage.hasPersistedReadWriteGrant(treeUri)) {
                 throw SecurityException("自动备份目录读写权限已失效，请重新选择目录")
             }
@@ -793,7 +794,7 @@ class BackupManager(
                     documentId = createdDocId,
                     backupId = backupId,
                     finishedAt = finishedAt,
-                    sha256Hex = exported.sha256,
+                    sha256Hex = requireNotNull(exported.sha256),
                 )
                 publishedAndCommitted = true
                 exported.copy(
@@ -962,9 +963,6 @@ class BackupManager(
                     checkCancelled = { callerContext.ensureActive() },
                 )
                 val manifest = BackupArchive.readManifestOnly(tempZip)
-                require(manifest.schemaVersion <= LedgerDatabase.CURRENT_SCHEMA_VERSION) {
-                    "备份版本（Schema ${manifest.schemaVersion}）高于当前应用支持版本，请先升级应用"
-                }
                 callerContext.ensureActive()
                 onBeforeInspectReturn?.invoke()
                 BackupInspection(manifest = manifest, tempZipFile = tempZip)
@@ -997,9 +995,6 @@ class BackupManager(
         emergencyRecovery: Boolean = false,
     ): BackupManifest = withContext(Dispatchers.IO) {
         val manifest = BackupArchive.readManifestOnly(sourceZip)
-        require(manifest.schemaVersion <= LedgerDatabase.CURRENT_SCHEMA_VERSION) {
-            "备份版本（Schema ${manifest.schemaVersion}）高于当前应用支持版本，请先升级应用"
-        }
 
         // Never let startup cleanup race a new restore in this process.
         (appContext as? LedgerApplication)?.restoreCleanup?.join()
@@ -1053,16 +1048,14 @@ class BackupManager(
             DatabaseSwapper.deleteSidecars(tempDbFile)
 
             validateSqliteMagic(tempDbFile)
-            val rawUserVersion = readSqliteUserVersion(tempDbFile)
-            require(rawUserVersion in 1..LedgerDatabase.CURRENT_SCHEMA_VERSION) {
-                "数据库 Schema 版本不受支持：$rawUserVersion"
+            SQLiteDatabase.openDatabase(
+                tempDbFile.path, null, SQLiteDatabase.OPEN_READONLY, DatabaseSwapper.NO_DELETE_ERROR_HANDLER,
+            ).use { sqlite ->
+                require(sqlite.version == manifest.schemaVersion) { "备份清单与数据库版本不一致" }
+                require(sqlite.backupCounts() == manifest.counts) { "备份数据库记录数量与清单不一致" }
             }
-            require(rawUserVersion == manifest.schemaVersion) {
-                "备份清单版本（Schema ${manifest.schemaVersion}）与数据库版本（Schema $rawUserVersion）不一致"
-            }
-            verifyManifestCountsAgainstRawDb(tempDbFile, rawUserVersion, manifest.counts)
 
-            isolatedDb = LedgerDatabase.openExistingForMigration(appContext, tempDbName)
+            isolatedDb = LedgerDatabase.openForRestore(appContext, tempDbName)
             validateAndNormalizeIsolatedDb(isolatedDb)
             // Consent belongs to this installation and cannot be transferred by a backup.
             isolatedDb.openHelper.writableDatabase.execSQL("UPDATE recurring_rule SET auto_post=0 WHERE auto_post=1")
@@ -1125,8 +1118,14 @@ class BackupManager(
                         null
                     }
                     onReplaceDatabase(cleanValidatedFile, preRecord, preRecord == null)
-                    prunePreRestoreFiles(preRestoreDir, MAX_PRE_RESTORE_KEEP)
-                    refreshLocalPreRestoreSnapshots()
+                    val snapshots = readPreRestoreSnapshots()
+                    // Keep the fresh recovery point even if the device clock moved backwards.
+                    if (snapshots.size > MAX_PRE_RESTORE_KEEP && snapshots.any { it.file == preRestoreFile }) {
+                        snapshots.filterNot { it.file == preRestoreFile }
+                            .drop(MAX_PRE_RESTORE_KEEP - 1)
+                            .forEach { it.file.delete() }
+                    }
+                    _localPreRestoreSnapshots.value = snapshots.filter { it.file.exists() }
                     manifest
                 } finally {
                     exportMutex.unlock()
@@ -1215,7 +1214,7 @@ class BackupManager(
             val escapedPath = tempDb.absolutePath.replace("'", "''")
             liveDb.execSQL("VACUUM INTO '$escapedPath'")
 
-            val (schemaVersion, counts) = sanitizeAndCountExportedCopy(tempDb, backupId)
+            val counts = sanitizeAndCountExportedCopy(tempDb, backupId)
             val payloadSize = tempDb.length()
             require(payloadSize in 1L..BackupArchive.MAX_PAYLOAD_BYTES) { "导出数据库体积超出上限" }
             val payloadSha = BackupCrypto.sha256Hex(tempDb)
@@ -1225,7 +1224,7 @@ class BackupManager(
                 val (saltB64, ivB64) = BackupCrypto.generateSaltAndIvB64()
                 val baseManifest = BackupManifest(
                     appVersion = appVersionName,
-                    schemaVersion = schemaVersion,
+                    schemaVersion = LedgerDatabase.CURRENT_SCHEMA_VERSION,
                     backupId = backupId,
                     kind = kind,
                     createdAt = startedAt,
@@ -1262,7 +1261,7 @@ class BackupManager(
             } else {
                 manifest = BackupManifest(
                     appVersion = appVersionName,
-                    schemaVersion = schemaVersion,
+                    schemaVersion = LedgerDatabase.CURRENT_SCHEMA_VERSION,
                     backupId = backupId,
                     kind = kind,
                     createdAt = startedAt,
@@ -1288,7 +1287,7 @@ class BackupManager(
                 kind = kind,
                 status = STATUS_SUCCEEDED,
                 formatVersion = BackupManifest.CURRENT_FORMAT_VERSION,
-                schemaVersion = schemaVersion,
+                schemaVersion = LedgerDatabase.CURRENT_SCHEMA_VERSION,
                 sha256 = zipSha,
                 sizeBytes = zipSize,
                 startedAt = startedAt,
@@ -1320,7 +1319,7 @@ class BackupManager(
         return obj.toString()
     }
 
-    private fun sanitizeAndCountExportedCopy(tempDb: File, currentBackupId: String): Pair<Int, BackupCounts> {
+    private fun sanitizeAndCountExportedCopy(tempDb: File, currentBackupId: String): BackupCounts {
         SQLiteDatabase.openDatabase(
             tempDb.path,
             null,
@@ -1345,108 +1344,30 @@ class BackupManager(
             sqlite.execSQL("DELETE FROM backup_metadata WHERE id = ?", arrayOf(currentBackupId))
             sqlite.execSQL("UPDATE backup_metadata SET document_uri = NULL WHERE document_uri IS NOT NULL")
 
-            val schemaVersion = sqlite.rawQuery("PRAGMA user_version", null).use { cursor ->
-                if (cursor.moveToFirst()) cursor.getInt(0) else LedgerDatabase.CURRENT_SCHEMA_VERSION
-            }
-            fun count(sql: String): Long = sqlite.rawQuery(sql, null).use { c ->
-                if (c.moveToFirst()) c.getLong(0) else 0L
-            }
-            val counts = BackupCounts(
-                accounts = count("SELECT COUNT(*) FROM account"),
-                categories = count("SELECT COUNT(*) FROM category"),
-                liveTransactions = count("SELECT COUNT(*) FROM business_transaction WHERE is_deleted = 0"),
-                deletedTransactions = count("SELECT COUNT(*) FROM business_transaction WHERE is_deleted = 1"),
-                allocations = count("SELECT COUNT(*) FROM consumption_allocation"),
-                budgetPlans = count("SELECT COUNT(*) FROM budget_plan"),
-                tags = count("SELECT COUNT(*) FROM tag"),
-                transactionTags = count("SELECT COUNT(*) FROM transaction_tag"),
-                recognitionTasks = count("SELECT COUNT(*) FROM recognition_task"),
-                classificationRules = count("SELECT COUNT(*) FROM classification_rule"),
-                recurringOccurrences = count("SELECT COUNT(*) FROM recurring_occurrence"),
-                recurringRuleRevisions = count("SELECT COUNT(*) FROM recurring_rule"),
-                categoryAccountPreferences = count("SELECT COUNT(*) FROM category_account_preference"),
-            )
+            require(sqlite.version == LedgerDatabase.CURRENT_SCHEMA_VERSION) { "导出账本版本不匹配" }
+            val counts = sqlite.backupCounts()
             sqlite.rawQuery("PRAGMA journal_mode = DELETE", null).use { it.moveToFirst() }
-            return schemaVersion to counts
+            return counts
         }
     }
 
-    private fun verifyManifestCountsAgainstRawDb(rawDbFile: File, schemaVersion: Int, expected: BackupCounts) {
-        SQLiteDatabase.openDatabase(
-            rawDbFile.path,
-            null,
-            SQLiteDatabase.OPEN_READONLY,
-            DatabaseSwapper.NO_DELETE_ERROR_HANDLER,
-        ).use { sqlite ->
-            fun count(sql: String): Long = sqlite.rawQuery(sql, null).use { c ->
-                if (c.moveToFirst()) c.getLong(0) else 0L
-            }
-            require(count("SELECT COUNT(*) FROM account") == expected.accounts) { "备份账户数量与清单不一致" }
-            require(count("SELECT COUNT(*) FROM category") == expected.categories) { "备份分类数量与清单不一致" }
-
-            if (schemaVersion >= 2) {
-                require(count("SELECT COUNT(*) FROM business_transaction WHERE is_deleted = 0") == expected.liveTransactions) {
-                    "备份有效账单数量与清单不一致"
-                }
-                require(count("SELECT COUNT(*) FROM business_transaction WHERE is_deleted = 1") == expected.deletedTransactions) {
-                    "备份回收站账单数量与清单不一致"
-                }
-            } else {
-                require(expected.liveTransactions == 0L && expected.deletedTransactions == 0L) {
-                    "Schema 1 备份不应包含交易记录计数"
-                }
-            }
-
-            if (schemaVersion >= 3) {
-                require(count("SELECT COUNT(*) FROM consumption_allocation") == expected.allocations) {
-                    "备份返还分配数量与清单不一致"
-                }
-            } else {
-                require(expected.allocations == 0L) { "Schema $schemaVersion 备份不应包含返还分配计数" }
-            }
-
-            if (schemaVersion >= 4) {
-                require(count("SELECT COUNT(*) FROM budget_plan") == expected.budgetPlans) { "备份预算数量与清单不一致" }
-                require(count("SELECT COUNT(*) FROM tag") == expected.tags) { "备份标签数量与清单不一致" }
-            } else {
-                require(expected.budgetPlans == 0L && expected.tags == 0L) {
-                    "Schema $schemaVersion 备份不应包含预算或标签计数"
-                }
-            }
-
-            if (schemaVersion >= 8) {
-                require(count("SELECT COUNT(*) FROM recognition_task") == expected.recognitionTasks) {
-                    "备份识别任务数量与清单不一致"
-                }
-            } else {
-                require(expected.recognitionTasks == 0L) { "Schema $schemaVersion 备份不应包含识别任务计数" }
-            }
-
-            if (schemaVersion >= 9) {
-                require(count("SELECT COUNT(*) FROM transaction_tag") == expected.transactionTags) {
-                    "备份账单标签数量与清单不一致"
-                }
-            } else {
-                require(expected.transactionTags == 0L) { "Schema $schemaVersion 备份不应包含账单标签计数" }
-            }
-
-            val occurrences = if (schemaVersion >= 15) count("SELECT COUNT(*) FROM recurring_occurrence") else 0L
-            require(occurrences == expected.recurringOccurrences) { "周期执行记录数与备份清单不一致" }
-            val revisions = if (schemaVersion >= 14) count("SELECT COUNT(*) FROM recurring_rule") else 0L
-            require(revisions == expected.recurringRuleRevisions) { "周期规则版本数与备份清单不一致" }
-            if (schemaVersion >= 10) {
-                require(count("SELECT COUNT(*) FROM classification_rule") == expected.classificationRules) {
-                    "备份分类记忆规则数量与清单不一致"
-                }
-                require(count("SELECT COUNT(*) FROM category_account_preference") == expected.categoryAccountPreferences) {
-                    "备份分类常用账户数量与清单不一致"
-                }
-            } else {
-                require(expected.classificationRules == 0L && expected.categoryAccountPreferences == 0L) {
-                    "Schema $schemaVersion 备份不应包含分类记忆规则计数"
-                }
-            }
-        }
+    private fun SQLiteDatabase.backupCounts(): BackupCounts {
+        fun count(table: String): Long = DatabaseUtils.queryNumEntries(this, table)
+        return BackupCounts(
+            accounts = count("account"),
+            categories = count("category"),
+            liveTransactions = DatabaseUtils.queryNumEntries(this, "business_transaction", "is_deleted = 0"),
+            deletedTransactions = DatabaseUtils.queryNumEntries(this, "business_transaction", "is_deleted = 1"),
+            allocations = count("consumption_allocation"),
+            budgetPlans = count("budget_plan"),
+            tags = count("tag"),
+            transactionTags = count("transaction_tag"),
+            recognitionTasks = count("recognition_task"),
+            classificationRules = count("classification_rule"),
+            recurringOccurrences = count("recurring_occurrence"),
+            recurringRuleRevisions = count("recurring_rule"),
+            categoryAccountPreferences = count("category_account_preference"),
+        )
     }
 
     private suspend fun validateAndNormalizeIsolatedDb(db: LedgerDatabase) {
@@ -1876,8 +1797,7 @@ class BackupManager(
         // Verify live manifest kind & backupId before pruning any SAF file to prevent clobbering user manual replacements.
         val candidates = selectFilesToPrune(files, trackedMap.keys, MAX_AUTO_BACKUP_KEEP)
         val presentDocIds = files.mapTo(HashSet()) { it.documentId }
-        val prunedMissingIds = trackedMap.keys.filter { it !in presentDocIds }
-        if (prunedMissingIds.isNotEmpty()) {
+        if (trackedMap.keys.any { it !in presentDocIds }) {
             localPrefs.withConfigRevisionLock(expectedRevision, treeUriStr) {
                 val currentTracked = trackedAutoBackups(treeUriStr).toMutableMap()
                 currentTracked.keys.retainAll(presentDocIds)
@@ -1896,92 +1816,45 @@ class BackupManager(
             val committed = localPrefs.withConfigRevisionLock(expectedRevision, treeUriStr) {
                 val retainedMap = trackedAutoBackups(treeUriStr).toMutableMap()
                 val expected = retainedMap[stale.documentId] ?: return@withConfigRevisionLock
-                val expectedSha = expected.sha256Hex?.takeIf { it.isNotBlank() }
+                val expectedSha = expected.sha256Hex
                 val entriesToUpsert = ArrayList<PendingCleanupEntry>(1)
                 val urisToRemove = HashSet<String>(1)
-                when (checkResult) {
-                    is RotationManifestCheck.Verified -> {
-                        val liveManifest = checkResult.manifest
-                        val idMatches = liveManifest.kind == KIND_AUTO && liveManifest.backupId == expected.backupId
-                        if (!idMatches) {
-                            // Content at that documentId no longer matches our AUTO backup; untrack, preserve, and escalate for manual confirmation.
+                fun pending(reason: String, confirm: Boolean) = PendingCleanupEntry(
+                    uri = docUri.toString(),
+                    displayName = stale.displayName,
+                    backupId = expected.backupId,
+                    expectedSha256 = expectedSha,
+                    requiresUserConfirmation = confirm,
+                    reason = reason,
+                    trackedDocumentId = stale.documentId,
+                )
+                when {
+                    checkResult == RotationManifestCheck.TransientReadError -> return@withConfigRevisionLock
+                    checkResult == RotationManifestCheck.AlreadyMissing -> retainedMap.remove(stale.documentId)
+                    checkResult is RotationManifestCheck.Verified &&
+                        checkResult.manifest.kind == KIND_AUTO &&
+                        checkResult.manifest.backupId == expected.backupId &&
+                        checkResult.sha256Hex == expectedSha -> {
+                        val deleted = try {
+                            safStorage.deleteDocument(docUri) || !safDocumentStillExists(docUri)
+                        } catch (_: FileNotFoundException) {
+                            true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (deleted) {
                             retainedMap.remove(stale.documentId)
-                            entriesToUpsert += PendingCleanupEntry(
-                                uri = docUri.toString(),
-                                displayName = stale.displayName,
-                                backupId = expected.backupId,
-                                expectedSha256 = expectedSha,
-                                requiresUserConfirmation = true,
-                                reason = "OWNERSHIP_MISMATCH",
-                                trackedDocumentId = stale.documentId,
-                            )
-                        } else if (expectedSha == null) {
-                            // Legacy 2-part tracked entry without baseline SHA-256: never silently delete; require manual confirmation.
-                            retainedMap.remove(stale.documentId)
-                            entriesToUpsert += PendingCleanupEntry(
-                                uri = docUri.toString(),
-                                displayName = stale.displayName,
-                                backupId = expected.backupId,
-                                expectedSha256 = null,
-                                requiresUserConfirmation = true,
-                                reason = "LEGACY_UNVERIFIED",
-                                trackedDocumentId = stale.documentId,
-                            )
-                        } else if (checkResult.sha256Hex == expectedSha) {
-                            val deleted = try {
-                                safStorage.deleteDocument(docUri) || !safDocumentStillExists(docUri)
-                            } catch (_: FileNotFoundException) {
-                                true
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                false
-                            }
-                            if (deleted) {
-                                retainedMap.remove(stale.documentId)
-                                urisToRemove.add(docUri.toString())
-                            } else {
-                                entriesToUpsert += PendingCleanupEntry(
-                                    uri = docUri.toString(),
-                                    displayName = stale.displayName,
-                                    backupId = expected.backupId,
-                                    expectedSha256 = expectedSha,
-                                    requiresUserConfirmation = false,
-                                    reason = "ROTATION_FAILED",
-                                    trackedDocumentId = stale.documentId,
-                                )
-                            }
+                            urisToRemove.add(docUri.toString())
                         } else {
-                            // Same backupId/kind but digest changed since publish: untrack, preserve file, and queue manual confirmation.
-                            retainedMap.remove(stale.documentId)
-                            entriesToUpsert += PendingCleanupEntry(
-                                uri = docUri.toString(),
-                                displayName = stale.displayName,
-                                backupId = expected.backupId,
-                                expectedSha256 = expectedSha,
-                                requiresUserConfirmation = true,
-                                reason = "OWNERSHIP_MISMATCH",
-                                trackedDocumentId = stale.documentId,
-                            )
+                            entriesToUpsert += pending("ROTATION_FAILED", confirm = false)
                         }
                     }
-                    RotationManifestCheck.AlreadyMissing -> {
+                    else -> {
+                        // Preserve corrupt, unsupported or replaced documents for manual inspection.
                         retainedMap.remove(stale.documentId)
-                    }
-                    RotationManifestCheck.MismatchedOrCorrupt -> {
-                        retainedMap.remove(stale.documentId)
-                        entriesToUpsert += PendingCleanupEntry(
-                            uri = docUri.toString(),
-                            displayName = stale.displayName,
-                            backupId = expected.backupId,
-                            expectedSha256 = expectedSha,
-                            requiresUserConfirmation = true,
-                            reason = "OWNERSHIP_MISMATCH",
-                            trackedDocumentId = stale.documentId,
-                        )
-                    }
-                    RotationManifestCheck.TransientReadError -> {
-                        // Keep tracked when read hit a transient I/O or permission error.
+                        entriesToUpsert += pending("OWNERSHIP_MISMATCH", confirm = true)
                     }
                 }
                 if (retainedMap != trackedAutoBackups(treeUriStr) ||
@@ -2018,20 +1891,6 @@ class BackupManager(
             RotationManifestCheck.TransientReadError
         } finally {
             tempZip.delete()
-        }
-    }
-
-    private fun prunePreRestoreFiles(dir: File, keepCount: Int) {
-        val files = dir.listFiles { f ->
-            f.isFile && f.name.startsWith("count-pre-restore-") && f.name.endsWith(".zip")
-        }
-            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
-            ?: return
-        files.drop(keepCount).forEach { file ->
-            try {
-                file.delete()
-            } catch (_: Exception) {
-            }
         }
     }
 
@@ -2100,19 +1959,6 @@ class BackupManager(
         }
         require(header.contentEquals(expected)) {
             "数据文件不是有效的 SQLite 数据库"
-        }
-    }
-
-    private fun readSqliteUserVersion(dbFile: File): Int {
-        SQLiteDatabase.openDatabase(
-            dbFile.path,
-            null,
-            SQLiteDatabase.OPEN_READONLY,
-            DatabaseSwapper.NO_DELETE_ERROR_HANDLER,
-        ).use { sqlite ->
-            return sqlite.rawQuery("PRAGMA user_version", null).use { cursor ->
-                if (cursor.moveToFirst()) cursor.getInt(0) else 0
-            }
         }
     }
 

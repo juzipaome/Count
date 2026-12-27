@@ -3,6 +3,7 @@ package dev.count.ledger
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import dev.count.ledger.backup.CommitMarkerReadResult
 import dev.count.ledger.backup.DatabaseSwapper
 import dev.count.ledger.backup.SwapRecoveryOutcome
@@ -72,7 +73,7 @@ internal class LedgerDatabaseHost(
             val created = UUID.randomUUID().toString()
             val persisted = hostPrefs.edit().putString(instanceKey, created).commit()
             if (!persisted) {
-                hostPrefs.edit().remove(instanceKey).commit()
+                hostPrefs.edit(commit = true) { remove(instanceKey) }
             }
             ledgerInstanceIdPersisted = persisted
             _ledgerInstanceId.value = created
@@ -84,9 +85,9 @@ internal class LedgerDatabaseHost(
     private fun persistLedgerInstanceIdLocked(nextId: String): String {
         val previous = hostPrefs.getString(instanceKey, null)
         if (!hostPrefs.edit().putString(instanceKey, nextId).commit()) {
-            hostPrefs.edit().apply {
+            hostPrefs.edit(commit = true) {
                 if (previous == null) remove(instanceKey) else putString(instanceKey, previous)
-            }.commit()
+            }
             throw IOException("无法持久化账本实例标识，已保留恢复状态以待重试")
         }
         ledgerInstanceIdPersisted = true

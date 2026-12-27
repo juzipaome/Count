@@ -293,6 +293,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
     }
     val trash = dao.observeTrash().map { values -> values.map { it.checked() } }
     val transferSummaries = dao.observeTransferSummaries().map { values -> values.associateBy { it.transactionId } }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val accountBalances = dao.observeBalanceSources().flatMapLatest { sources ->
         flow {
             while (true) {

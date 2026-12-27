@@ -34,47 +34,25 @@ def verify_room_schema(connection, version):
                                   key['onUpdate'], key['onDelete']) for key in table.get('foreignKeys', [])}
         assert actual_foreign_keys == expected_foreign_keys, name
         actual_indexes = {row[1]: bool(row[2]) for row in connection.execute(f'PRAGMA index_list({name})')}
+        # SQLite creates this covering index for a UNIQUE constraint outside Room's model.
+        if name == 'budget_period':
+            assert any(unique and [r[2] for r in connection.execute(f'PRAGMA index_info({key})')]
+                       == ['plan_id', 'start_date'] for key, unique in actual_indexes.items()), name
         for index in table.get('indices', []):
             assert actual_indexes[index['name']] == index['unique'], name
             actual_columns = [row[2] for row in connection.execute(f"PRAGMA index_info({index['name']})")]
             assert actual_columns == index['columnNames'], name
+    return schema
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    scripts = [(ASSETS / 'p1.sql').read_text(encoding='utf-8')]
     for version in range(1, 17):
-        sql = (ASSETS / 'p1.sql').read_text(encoding='utf-8')
         if version >= 2:
-            sql += '\n' + (ASSETS / '1_2.sql').read_text(encoding='utf-8')
-        if version >= 3:
-            sql += '\n' + (ASSETS / '2_3.sql').read_text(encoding='utf-8')
-        if version >= 4:
-            sql += '\n' + (ASSETS / '3_4.sql').read_text(encoding='utf-8')
-        if version >= 5:
-            sql += '\n' + (ASSETS / '4_5.sql').read_text(encoding='utf-8')
-        if version >= 6:
-            sql += '\n' + (ASSETS / '5_6.sql').read_text(encoding='utf-8')
-        if version >= 7:
-            sql += '\n' + (ASSETS / '6_7.sql').read_text(encoding='utf-8')
-        if version >= 8:
-            sql += '\n' + (ASSETS / '7_8.sql').read_text(encoding='utf-8')
-        if version >= 9:
-            sql += '\n' + (ASSETS / '8_9.sql').read_text(encoding='utf-8')
-        if version >= 10:
-            sql += '\n' + (ASSETS / '9_10.sql').read_text(encoding='utf-8')
-        if version >= 11:
-            sql += '\n' + (ASSETS / '10_11.sql').read_text(encoding='utf-8')
-        if version >= 12:
-            sql += '\n' + (ASSETS / '11_12.sql').read_text(encoding='utf-8')
-        if version >= 13:
-            sql += '\n' + (ASSETS / '12_13.sql').read_text(encoding='utf-8')
-        if version >= 14:
-            sql += '\n' + (ASSETS / '13_14.sql').read_text(encoding='utf-8')
-        if version >= 15:
-            sql += '\n' + (ASSETS / '14_15.sql').read_text(encoding='utf-8')
-        if version >= 16:
-            sql += '\n' + (ASSETS / '15_16.sql').read_text(encoding='utf-8')
+            scripts.append((ASSETS / f'{version-1}_{version}.sql').read_text(encoding='utf-8'))
+        sql = '\n'.join(scripts)
         if version >= 2:
             sql += f'\nPRAGMA user_version={version};'
         with closing(sqlite3.connect(':memory:')) as connection:
@@ -89,9 +67,7 @@ def main():
                     assert existing.execute('PRAGMA user_version').fetchone()[0] == version
                     for (table,) in existing.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
                         assert existing.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
-                    verify_room_schema(existing, version)
-                    schema_file = ASSETS.parents[3] / f'schemas/dev.count.ledger.data.LedgerDatabase/{version}.json'
-                    schema = json.loads(schema_file.read_text(encoding='utf-8'))['database']
+                    schema = verify_room_schema(existing, version)
                     for view in schema.get('views', []):
                         # Whitespace/quoting differ between SQLite and Room's generated SQL.
                         actual = existing.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?',

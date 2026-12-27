@@ -2,6 +2,7 @@ package dev.count.ledger.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -319,7 +320,7 @@ internal fun BackupSettingsScreen(
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "从备份恢复",
-                summary = "支持旧版备份。恢复前会校验文件并保存当前账本快照",
+                summary = "仅支持当前账本版本的备份。恢复前会校验文件并保存当前账本快照",
                 enabled = !working,
                 modifier = Modifier.testTag("操作-从备份恢复"),
                 endActions = {
@@ -610,7 +611,7 @@ internal fun BackupSettingsScreen(
                             pendingManualUriAwaitingPassword = null
                             pendingManualExpectsEncryption = false
                             runTask("正在导出加密账本备份…") {
-                                val created = backupManager.createManualBackupToUri(Uri.parse(savedUri), pwd)
+                                val created = backupManager.createManualBackupToUri(savedUri.toUri(), pwd)
                                 onShowMessage("备份已保存（AES-256 加密，${formatBackupBytes(created.sizeBytes)}）")
                             }
                         } else {
@@ -1128,7 +1129,6 @@ private fun pendingCleanupReasonLabel(reason: String): String = when (reason) {
     "AUDIT_OR_COMMIT_FAILED" -> "备份已写盘但本地状态保存失败，目录此前拒绝自动删除"
     "CONFIG_CHANGED" -> "备份期间目录或加密配置变化，目录此前拒绝自动删除"
     "ROTATION_FAILED" -> "旧自动备份轮转时目录拒绝删除"
-    "LEGACY_UNVERIFIED" -> "历史遗留待清理记录（无指纹信息），请确认后处理"
     "CANCELLED" -> "备份任务被中断后残留的目录文件"
     else -> "自动备份清理残留，请确认是否删除"
 }
@@ -1149,9 +1149,7 @@ internal fun buildRestoreConfirmSummary(
             .append(" · 账单 ").append(c.liveTransactions).append(deletedHint)
             .append(" · 预算 ").append(c.budgetPlans)
             .append(" · 标签 ").append(c.transactionTags)
-        if (manifest.schemaVersion >= 10) {
-            append(" · 记忆规则 ").append(c.classificationRules + c.categoryAccountPreferences)
-        }
+        append(" · 记忆规则 ").append(c.classificationRules + c.categoryAccountPreferences)
         if (emergencyRecovery) {
             append("\n\n注意：当前原账本暂时无法正常打开。确认后系统会先把原异常账本文件原样保全到应用私有隔离目录，再从该备份恢复。")
         } else {

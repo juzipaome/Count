@@ -3,6 +3,7 @@ package dev.count.ledger.backup
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,7 +15,7 @@ import org.json.JSONObject
 
 data class TrackedAutoBackup(
     val backupId: String,
-    val sha256Hex: String? = null,
+    val sha256Hex: String,
 )
 
 data class PendingCleanupEntry(
@@ -83,7 +84,7 @@ class BackupLocalPrefs internal constructor(
             documentId: String?,
             backupId: String,
             finishedAt: Long,
-            sha256Hex: String? = null,
+            sha256Hex: String,
         ) {
             commitAutoBackupSuccessLocked(treeUri, documentId, backupId, finishedAt, sha256Hex)
         }
@@ -108,8 +109,6 @@ class BackupLocalPrefs internal constructor(
 
     init {
         synchronized(configLock) {
-            migrateLegacySuccessTimestampOnceLocked()
-            migrateLegacyPendingCleanupUrisOnceLocked()
             _config = MutableStateFlow(readConfigLocked())
             config = _config.asStateFlow()
         }
@@ -194,23 +193,6 @@ class BackupLocalPrefs internal constructor(
         }
     }
 
-    fun recordTrackedAutoBackup(
-        treeUri: String,
-        documentId: String,
-        backupId: String,
-        sha256Hex: String? = null,
-    ) {
-        synchronized(configLock) {
-            if (treeUri.isBlank() || documentId.isBlank() || backupId.isBlank()) return
-            val existing = trackedAutoBackupsLocked(treeUri).toMutableMap()
-            existing[documentId] = TrackedAutoBackup(
-                backupId = backupId,
-                sha256Hex = sha256Hex?.takeIf { it.isNotBlank() },
-            )
-            retainTrackedAutoBackupsLocked(treeUri, existing)
-        }
-    }
-
     fun trackedAutoBackups(treeUri: String): Map<String, TrackedAutoBackup> = synchronized(configLock) {
         trackedAutoBackupsLocked(treeUri)
     }
@@ -226,31 +208,6 @@ class BackupLocalPrefs internal constructor(
     fun retainTrackedAutoBackups(treeUri: String, keepMap: Map<String, TrackedAutoBackup>) {
         synchronized(configLock) {
             retainTrackedAutoBackupsLocked(treeUri, keepMap)
-        }
-    }
-
-    fun retainTrackedAutoBackupsIfRevisionMatches(
-        expectedRevision: Long,
-        treeUri: String,
-        keepMap: Map<String, TrackedAutoBackup>,
-    ): Boolean = synchronized(configLock) {
-        if (prefs.getLong(KEY_CONFIG_REVISION, 0L) != expectedRevision) return@synchronized false
-        val activeTree = prefs.getString(KEY_TREE_URI, null)?.takeIf { it.isNotBlank() }
-        if (activeTree != treeUri) return@synchronized false
-        retainTrackedAutoBackupsLocked(treeUri, keepMap)
-        true
-    }
-
-    fun removeTrackedAutoBackupByDocumentId(documentId: String, expectedBackupId: String? = null) {
-        if (documentId.isBlank()) return
-        synchronized(configLock) {
-            val storedTree = prefs.getString(KEY_TRACKED_AUTO_TREE_URI, null)?.takeIf { it.isNotBlank() }
-                ?: return@synchronized
-            val existing = trackedAutoBackupsLocked(storedTree)
-            val tracked = existing[documentId] ?: return@synchronized
-            if (!expectedBackupId.isNullOrBlank() && tracked.backupId != expectedBackupId) return@synchronized
-            val updated = existing.toMutableMap().apply { remove(documentId) }
-            retainTrackedAutoBackupsLocked(storedTree, updated)
         }
     }
 
@@ -430,7 +387,7 @@ class BackupLocalPrefs internal constructor(
         documentId: String?,
         backupId: String,
         finishedAt: Long,
-        sha256Hex: String? = null,
+        sha256Hex: String,
     ): Boolean = synchronized(configLock) {
         if (prefs.getLong(KEY_CONFIG_REVISION, 0L) != expectedRevision) {
             return@synchronized false
@@ -474,7 +431,7 @@ class BackupLocalPrefs internal constructor(
     }
 
     private fun restorePrefSnapshotLocked(snapshot: Map<String, PrefSnapshotValue>) {
-        prefs.edit().apply {
+        prefs.edit(commit = true) {
             for ((key, prev) in snapshot) {
                 when (prev) {
                     PrefSnapshotValue.Absent -> remove(key)
@@ -485,7 +442,7 @@ class BackupLocalPrefs internal constructor(
                     is PrefSnapshotValue.Bool -> putBoolean(key, prev.value)
                 }
             }
-        }.commit()
+        }
     }
 
     private fun commitAtomicallyOrRestoreLocked(
@@ -509,12 +466,7 @@ class BackupLocalPrefs internal constructor(
 
     private fun serializeTrackedAutoBackups(keepMap: Map<String, TrackedAutoBackup>): HashSet<String> =
         keepMap.entries.mapTo(HashSet(keepMap.size)) { (docId, tracked) ->
-            val sha = tracked.sha256Hex?.takeIf { it.isNotBlank() }
-            if (sha != null) {
-                "$docId\t${tracked.backupId}\t$sha"
-            } else {
-                "$docId\t${tracked.backupId}"
-            }
+            "$docId\t${tracked.backupId}\t${tracked.sha256Hex}"
         }
 
     private fun commitAutoBackupSuccessLocked(
@@ -522,7 +474,7 @@ class BackupLocalPrefs internal constructor(
         documentId: String?,
         backupId: String,
         finishedAt: Long,
-        sha256Hex: String?,
+        sha256Hex: String,
     ) {
         val updatedTracked = if (!documentId.isNullOrBlank() && treeUri.isNotBlank() && backupId.isNotBlank()) {
             trackedAutoBackupsLocked(treeUri).toMutableMap().apply {
@@ -530,7 +482,7 @@ class BackupLocalPrefs internal constructor(
                     documentId,
                     TrackedAutoBackup(
                         backupId = backupId,
-                        sha256Hex = sha256Hex?.takeIf { it.isNotBlank() },
+                        sha256Hex = sha256Hex,
                     ),
                 )
             }
@@ -565,14 +517,9 @@ class BackupLocalPrefs internal constructor(
         val result = LinkedHashMap<String, TrackedAutoBackup>(raw.size)
         for (entry in raw) {
             val parts = entry.split('\t')
-            if (parts.size >= 2) {
-                val docId = parts[0]
-                val backupId = parts[1]
-                val sha = parts.getOrNull(2)?.takeIf { it.isNotBlank() }
-                if (docId.isNotEmpty() && backupId.isNotEmpty()) {
-                    result[docId] = TrackedAutoBackup(backupId = backupId, sha256Hex = sha)
-                }
-            }
+            if (parts.size != 3 || parts.any { it.isBlank() }) continue
+            val (docId, backupId, sha) = parts
+            result[docId] = TrackedAutoBackup(backupId, sha)
         }
         return result
     }
@@ -669,53 +616,6 @@ class BackupLocalPrefs internal constructor(
         }
     }
 
-    private fun migrateLegacySuccessTimestampOnceLocked() {
-        if (prefs.getBoolean(KEY_SUCCESS_MIGRATED, false)) return
-        val snapshot = snapshotKeysLocked(listOf(KEY_SUCCESS_MIGRATED, KEY_LAST_AUTO_SUCCESS_AT))
-        val storedSuccess = prefs.getLong(KEY_LAST_AUTO_SUCCESS_AT, 0L)
-        val lastRunAt = prefs.getLong(KEY_LAST_AUTO_RUN_AT, 0L)
-        val lastError = prefs.getString(KEY_LAST_AUTO_ERROR, null)?.takeIf { it.isNotBlank() }
-        val ok = prefs.edit().apply {
-            putBoolean(KEY_SUCCESS_MIGRATED, true)
-            if (storedSuccess <= 0L && lastRunAt > 0L && lastError == null) {
-                putLong(KEY_LAST_AUTO_SUCCESS_AT, lastRunAt)
-            }
-        }.commit()
-        if (!ok) {
-            restorePrefSnapshotLocked(snapshot)
-        }
-    }
-
-    private fun migrateLegacyPendingCleanupUrisOnceLocked() {
-        if (!prefs.contains(KEY_PENDING_CLEANUP_URIS)) return
-        val snapshot = snapshotKeysLocked(listOf(KEY_PENDING_CLEANUP_URIS, KEY_PENDING_CLEANUP_ENTRIES))
-        val legacyUris = prefs.getStringSet(KEY_PENDING_CLEANUP_URIS, emptySet()).orEmpty()
-            .filter { it.isNotBlank() }
-        val merged = pendingCleanupEntriesLocked().associateByTo(LinkedHashMap()) { it.uri }
-        for (uri in legacyUris) {
-            if (uri !in merged) {
-                merged[uri] = PendingCleanupEntry(
-                    uri = uri,
-                    backupId = "",
-                    expectedSha256 = null,
-                    requiresUserConfirmation = true,
-                    reason = "LEGACY_UNVERIFIED",
-                )
-            }
-        }
-        val ok = prefs.edit().apply {
-            remove(KEY_PENDING_CLEANUP_URIS)
-            if (merged.isEmpty()) {
-                remove(KEY_PENDING_CLEANUP_ENTRIES)
-            } else {
-                putString(KEY_PENDING_CLEANUP_ENTRIES, serializePendingCleanupEntriesJson(merged.values.toList()))
-            }
-        }.commit()
-        if (!ok) {
-            restorePrefSnapshotLocked(snapshot)
-        }
-    }
-
     private fun refreshLocked() {
         _config.value = readConfigLocked()
     }
@@ -753,8 +653,6 @@ class BackupLocalPrefs internal constructor(
         private const val KEY_TRACKED_AUTO_TREE_URI = "tracked_auto_tree_uri"
         private const val KEY_TRACKED_AUTO_BACKUPS = "tracked_auto_backups"
         private const val KEY_CONFIG_REVISION = "auto_config_revision"
-        private const val KEY_SUCCESS_MIGRATED = "auto_success_at_migrated_v1"
-        private const val KEY_PENDING_CLEANUP_URIS = "pending_cleanup_uris"
         private const val KEY_PENDING_CLEANUP_ENTRIES = "pending_cleanup_entries_v2"
 
         internal fun serializePendingCleanupEntriesJson(entries: List<PendingCleanupEntry>): String {
@@ -791,7 +689,6 @@ class BackupLocalPrefs internal constructor(
                         val requiresUserConfirmation = obj.optBoolean("requiresUserConfirmation", sha.isNullOrBlank())
                         val reason = obj.optString("reason", "CLEANUP_FAILED").ifBlank { "CLEANUP_FAILED" }
                         val trackedDocumentId = obj.optString("tracked_document_id", "")
-                            .ifBlank { obj.optString("trackedDocumentId", "") }
                             .takeIf { it.isNotBlank() }
                         add(
                             PendingCleanupEntry(

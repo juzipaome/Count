@@ -1,5 +1,6 @@
 package dev.count.ledger.backup
 
+import dev.count.ledger.data.LedgerDatabase
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -86,7 +87,7 @@ object BackupArchive {
             readBoundedEntry(zip, manifestEntry, MAX_MANIFEST_BYTES).toString(Charsets.UTF_8)
         }
         return BackupManifest.fromJsonOrNull(manifestJson)
-            ?: throw IllegalArgumentException("备份清单格式不受支持或已损坏")
+            ?: throw IllegalArgumentException("备份清单损坏或版本不匹配，仅支持 Schema ${LedgerDatabase.CURRENT_SCHEMA_VERSION} 的 Count 备份")
     }
 
     fun extractPayload(

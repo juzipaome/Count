@@ -4,7 +4,6 @@ import java.time.Instant
 import java.time.ZoneId
 
 object AutoBackupPolicy {
-    const val LEGACY_AUTO_BACKUP_JOB_ID = 0x430801
     const val FAILURE_RETRY_COOLDOWN_MS = 10L * 60_000L
 
     fun shouldRunOnAppOpen(

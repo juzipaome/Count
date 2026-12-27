@@ -2,6 +2,7 @@ package dev.count.ledger.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import dev.count.ledger.core.Money
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -316,7 +317,7 @@ class SearchHistoryPrefs internal constructor(
     fun clear() {
         synchronized(lock) {
             if (_history.value.isNotEmpty()) {
-                prefs.edit().remove(KEY_HISTORY).apply()
+                prefs.edit { remove(KEY_HISTORY) }
                 _history.value = emptyList()
             }
         }
@@ -341,7 +342,7 @@ class SearchHistoryPrefs internal constructor(
     private fun writeLocked(values: List<String>) {
         val array = JSONArray()
         values.take(MAX_SEARCH_HISTORY_ITEMS).forEach(array::put)
-        prefs.edit().putString(KEY_HISTORY, array.toString()).apply()
+        prefs.edit { putString(KEY_HISTORY, array.toString()) }
     }
 
     companion object {

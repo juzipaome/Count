@@ -35,14 +35,8 @@ abstract class LedgerDatabase : RoomDatabase() {
         const val CURRENT_SCHEMA_VERSION = 16
 
         fun open(context: Context, name: String = "count-ledger.db"): LedgerDatabase =
-            builder(context, name).createFromAsset("db/p${CURRENT_SCHEMA_VERSION}.db").build()
-
-        fun openExistingForMigration(context: Context, name: String): LedgerDatabase =
-            builder(context, name).build()
-
-        private fun builder(context: Context, name: String) =
-            Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
-                .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
+            builder(context, name)
+                .createFromAsset("db/p${CURRENT_SCHEMA_VERSION}.db")
                 .addMigrations(
                     sqlMigration(context, 1, 2), sqlMigration(context, 2, 3), sqlMigration(context, 3, 4),
                     migration4To5(context), migration5To6(context), sqlMigration(context, 6, 7),
@@ -50,6 +44,15 @@ abstract class LedgerDatabase : RoomDatabase() {
                     sqlMigration(context, 10, 11), sqlMigration(context, 11, 12), migration12To13(context),
                     sqlMigration(context, 13, 14), sqlMigration(context, 14, 15), sqlMigration(context, 15, 16),
                 )
+                .build()
+
+        // Restore accepts only an existing database at the current schema, without seeding or upgrading.
+        internal fun openForRestore(context: Context, name: String): LedgerDatabase =
+            builder(context, name).build()
+
+        private fun builder(context: Context, name: String) =
+            Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
+                .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
 
         private fun sqlMigration(context: Context, from: Int, to: Int) = object : Migration(from, to) {
             override fun migrate(db: SupportSQLiteDatabase) {

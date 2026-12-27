@@ -2,11 +2,12 @@ package dev.count.ledger.ai
 
 import android.annotation.SuppressLint
 import android.content.Context
-import androidx.core.content.edit
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.core.content.edit
 import dev.count.ledger.LedgerApplication
 import dev.count.ledger.automation.AutomationAlertDispatcher
 import dev.count.ledger.data.FoundationRepository
@@ -97,10 +98,16 @@ internal class AiService(
         }
     }
 
+    // KTX edit(commit = true) discards the result. These writes must report a failed commit.
+    private inline fun commitPreferences(update: SharedPreferences.Editor.() -> Unit) {
+        val committed = prefs.edit().apply(update).commit()
+        check(committed)
+    }
+
     suspend fun localWrite(ledger: String, key: String, value: String?) = withContext(Dispatchers.IO) {
         check(ledger == ledgerId())
         val encoded = value?.let { Base64.getEncoder().encodeToString(crypt(it.toByteArray(), "local:$key", ledger, true)) }
-        check(prefs.edit().putString("local.$ledger.$key", encoded).commit())
+        commitPreferences { putString("local.$ledger.$key", encoded) }
     }
 
     // Outcomes count completed operations, not distinct bills. Restores and undo are not new checks.
@@ -155,7 +162,7 @@ internal class AiService(
     suspend fun setMonthly(enable: Boolean) = withContext(Dispatchers.IO) {
         settings.withLock {
             check(enabled(ledgerId()))
-            check(prefs.edit().putBoolean("monthly", enable).commit())
+            commitPreferences { putBoolean("monthly", enable) }
         }
     }
 
@@ -177,14 +184,17 @@ internal class AiService(
                 app.writeGate.withWriteAccess {
                     check(ledgerId() == ledger)
                     revision++
-                    check(prefs.edit().putBoolean("on", false).commit())
+                    commitPreferences { putBoolean("on", false) }
                     connection?.disconnect()
                     repository().saveAiConfig(valid)
-                    val editor = prefs.edit().putString("base", valid.baseUrl).putString("ledger", ledger)
-                    if (!enable || !retain) editor.remove("monthly")
-                    if (encrypted != null) editor.putString("secret", encrypted)
-                    else if (!retain) editor.remove("secret")
-                    check(editor.putBoolean("on", enable).commit())
+                    commitPreferences {
+                        putString("base", valid.baseUrl)
+                        putString("ledger", ledger)
+                        if (!enable || !retain) remove("monthly")
+                        if (encrypted != null) putString("secret", encrypted)
+                        else if (!retain) remove("secret")
+                        putBoolean("on", enable)
+                    }
                 }
             }
         }
@@ -365,19 +375,20 @@ internal class AiService(
                 if (answer.isNullOrBlank() || choice.optString("finish_reason") == "length") throw AiFailure("服务未返回完整内容")
                 if (review && !choice.isNull("finish_reason") && choice.optString("finish_reason") != "stop")
                     throw AiFailure("模型未正常完成回答，本批未检查。重试可能重复计费")
-                val result = prefs.edit().putLong("ok", prefs.getLong("ok", 0) + 1)
-                if (review) result.putLong("reviewAnswers", prefs.getLong("reviewAnswers", 0) + 1)
                 val usage = json.optJSONObject("usage")
                 val total = usage?.optLong("total_tokens", -1) ?: -1
                 val currency = usage?.optString("currency").orEmpty()
                 val cost = usage?.optString("cost").orEmpty()
-                if (currency.matches(Regex("[A-Z]{3}")) && cost.matches(Regex("[0-9]{1,12}([.][0-9]{1,12})?"))) {
-                    result.putString("fee", "$cost $currency")
-                } else {
-                    result.remove("fee")
+                prefs.edit {
+                    putLong("ok", prefs.getLong("ok", 0) + 1)
+                    if (review) putLong("reviewAnswers", prefs.getLong("reviewAnswers", 0) + 1)
+                    if (currency.matches(Regex("[A-Z]{3}")) && cost.matches(Regex("[0-9]{1,12}([.][0-9]{1,12})?"))) {
+                        putString("fee", "$cost $currency")
+                    } else {
+                        remove("fee")
+                    }
+                    if (total in 0..100_000_000) putLong("tokens", Math.addExact(prefs.getLong("tokens", 0), total))
                 }
-                if (total in 0..100_000_000) result.putLong("tokens", Math.addExact(prefs.getLong("tokens", 0), total))
-                result.apply()
                 answer
             }
         }

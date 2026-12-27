@@ -2404,11 +2404,11 @@ private fun LedgerContent(
                     var detailError by remember(id) { mutableStateOf<String?>(null) }
                     var settlementPanel by rememberSaveable(id) { mutableStateOf<SettlementPanel?>(null) }
                     LaunchedEffect(id, detailRevision) {
-                        if (detail == null || detail?.transaction?.id != id) {
+                        if (detail?.transaction?.id != id) {
                             loaded = false
                         }
                         detailError = null
-                        try { detail = id?.let { model.transactionDetail(it) } }
+                        try { detail = model.transactionDetail(id) }
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (error: Exception) { detailError = error.message ?: "账单读取失败" }
                         loaded = true
@@ -2444,7 +2444,7 @@ private fun LedgerContent(
                             onManageAllocation = { navigateTo(CountRoute.TransactionAllocations(id)) },
                             onManageLinkedAllocation = { navigateTo(CountRoute.TransactionAllocations(it)) },
                             onOpenCase = { kind, amount -> detail?.transaction?.let { model.openSettlementCase(it.id, it.version, kind, amount) } },
-                            onUpdateCase = { kind, version, amount -> id?.let { model.updateSettlementExpected(it, kind, version, amount) } },
+                            onUpdateCase = { kind, version, amount -> model.updateSettlementExpected(id, kind, version, amount) },
                             onSetCaseClosed = { kind, version, closed ->
                                 val expenseMonth = detail?.transaction?.let { YearMonth.from(localTime(it).toLocalDate()) }
                                 val currentMonth = YearMonth.from(budgetToday)
@@ -2457,7 +2457,7 @@ private fun LedgerContent(
                                     }
                                 }
                             },
-                            onRemoveCase = { kind, version -> id?.let { model.removeSettlementCase(it, kind, version) } },
+                            onRemoveCase = { kind, version -> model.removeSettlementCase(id, kind, version) },
                             onClassifyIncome = { navigateTo(CountRoute.TransactionIncomeClassification(id)) },
                             onNewRefundReceipt = { navigateTo(CountRoute.TransactionReceiptNew(id)) },
                             onNewSettlementReceipt = { navigateTo(CountRoute.TransactionSettlementNew(id)) },
@@ -2471,7 +2471,7 @@ private fun LedgerContent(
                     var loaded by remember(id) { mutableStateOf(false) }
                     var readError by remember(id) { mutableStateOf<String?>(null) }
                     LaunchedEffect(id) {
-                        try { detail = id?.let { model.transactionDetail(it) } }
+                        try { detail = model.transactionDetail(id) }
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (error: Exception) { readError = error.message }
                         loaded = true
@@ -2495,7 +2495,7 @@ private fun LedgerContent(
                     var loaded by remember(id) { mutableStateOf(false) }
                     LaunchedEffect(id, detailRevision) {
                         loaded = false
-                        receipt = id?.let { model.transactionDetail(it) }
+                        receipt = model.transactionDetail(id)
                         val currentReceipt = receipt
                         val allOptions = currentReceipt?.let { model.receiptExpenseOptions() }.orEmpty()
                         expenseOptions = allOptions
@@ -2533,7 +2533,7 @@ private fun LedgerContent(
                     var expense by remember(expenseId) { mutableStateOf<dev.count.ledger.data.TransactionDetail?>(null) }
                     var loaded by remember(expenseId) { mutableStateOf(false) }
                     LaunchedEffect(expenseId) {
-                        expense = expenseId?.let { model.transactionDetail(it) }
+                        expense = model.transactionDetail(expenseId)
                         loaded = true
                     }
                     SecondaryPage(title = "退款 / 商品返利", recordingSnackbar = true, onBack = { popBack() }) {
@@ -2547,7 +2547,7 @@ private fun LedgerContent(
                     var expense by remember(expenseId) { mutableStateOf<dev.count.ledger.data.TransactionDetail?>(null) }
                     var loaded by remember(expenseId) { mutableStateOf(false) }
                     LaunchedEffect(expenseId) {
-                        expense = expenseId?.let { model.transactionDetail(it) }
+                        expense = model.transactionDetail(expenseId)
                         loaded = true
                     }
                     SecondaryPage(title = "报销 / AA 到账", recordingSnackbar = true, onBack = { popBack() }) {
@@ -2569,7 +2569,7 @@ private fun LedgerContent(
                     var editType by rememberSaveable(id) { mutableStateOf<String?>(null) }
                     LaunchedEffect(id) {
                         try {
-                            editing = id?.let { model.transactionDetail(it) }
+                            editing = model.transactionDetail(id)
                             editing?.takeIf { it.transaction.type == "ADJUSTMENT" }?.let { detail ->
                                 val entry = detail.entries.single()
                                 adjustmentTarget = Math.addExact(requireNotNull(model.adjustmentBeforeBalance(

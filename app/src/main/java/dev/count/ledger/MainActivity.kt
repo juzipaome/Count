@@ -3,7 +3,6 @@ package dev.count.ledger
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -16,6 +15,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -201,7 +201,7 @@ class MainActivity : ComponentActivity() {
         val key = (preference.colorMode.ordinal shl 1) or if (systemDark) 1 else 0
         if (lastEdgeToEdgeKey != key) {
             lastEdgeToEdgeKey = key
-            window.setBackgroundDrawable(ColorDrawable(if (isDark) Color.BLACK else 0xFFF7F7F7.toInt()))
+            window.setBackgroundDrawable((if (isDark) Color.BLACK else 0xFFF7F7F7.toInt()).toDrawable())
             enableEdgeToEdge(
                 statusBarStyle = systemBarStyle(preference.colorMode),
                 navigationBarStyle = systemBarStyle(preference.colorMode),
