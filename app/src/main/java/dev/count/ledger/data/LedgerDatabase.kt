@@ -35,35 +35,25 @@ abstract class LedgerDatabase : RoomDatabase() {
         const val CURRENT_SCHEMA_VERSION = 16
 
         fun open(context: Context, name: String = "count-ledger.db"): LedgerDatabase =
-            Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
-                .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
-                .createFromAsset("db/p16.db")
-                .addMigrations(migration1To2(context), migration2To3(context), migration3To4(context), migration4To5(context))
-                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context), migration13To14(context), migration14To15(context), migration15To16(context))
-                .build()
+            builder(context, name).createFromAsset("db/p${CURRENT_SCHEMA_VERSION}.db").build()
 
         fun openExistingForMigration(context: Context, name: String): LedgerDatabase =
+            builder(context, name).build()
+
+        private fun builder(context: Context, name: String) =
             Room.databaseBuilder(context.applicationContext, LedgerDatabase::class.java, name)
                 .openHelperFactory(NoDeleteCorruptionOpenHelperFactory())
-                .addMigrations(migration1To2(context), migration2To3(context), migration3To4(context), migration4To5(context))
-                .addMigrations(migration5To6(context), migration6To7(context), migration7To8(context), migration8To9(context), migration9To10(context), migration10To11(context), migration11To12(context), migration12To13(context), migration13To14(context), migration14To15(context), migration15To16(context))
-                .build()
+                .addMigrations(
+                    sqlMigration(context, 1, 2), sqlMigration(context, 2, 3), sqlMigration(context, 3, 4),
+                    migration4To5(context), migration5To6(context), sqlMigration(context, 6, 7),
+                    sqlMigration(context, 7, 8), migration8To9(context), sqlMigration(context, 9, 10),
+                    sqlMigration(context, 10, 11), sqlMigration(context, 11, 12), migration12To13(context),
+                    sqlMigration(context, 13, 14), sqlMigration(context, 14, 15), sqlMigration(context, 15, 16),
+                )
 
-        fun migration1To2(context: Context): Migration = object : Migration(1, 2) {
+        private fun sqlMigration(context: Context, from: Int, to: Int) = object : Migration(from, to) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/1_2.sql")
-            }
-        }
-
-        fun migration2To3(context: Context): Migration = object : Migration(2, 3) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/2_3.sql")
-            }
-        }
-
-        fun migration3To4(context: Context): Migration = object : Migration(3, 4) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/3_4.sql")
+                executeMigrationSql(context, db, "db/${from}_$to.sql")
             }
         }
 
@@ -117,18 +107,6 @@ abstract class LedgerDatabase : RoomDatabase() {
             }
         }
 
-        fun migration6To7(context: Context): Migration = object : Migration(6, 7) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/6_7.sql")
-            }
-        }
-
-        fun migration7To8(context: Context): Migration = object : Migration(7, 8) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/7_8.sql")
-            }
-        }
-
         fun migration8To9(context: Context): Migration = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.query(
@@ -142,42 +120,6 @@ abstract class LedgerDatabase : RoomDatabase() {
                     }
                 }
                 executeMigrationSql(context, db, "db/8_9.sql")
-            }
-        }
-
-        fun migration9To10(context: Context): Migration = object : Migration(9, 10) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/9_10.sql")
-            }
-        }
-
-        fun migration10To11(context: Context): Migration = object : Migration(10, 11) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/10_11.sql")
-            }
-        }
-
-        fun migration11To12(context: Context): Migration = object : Migration(11, 12) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/11_12.sql")
-            }
-        }
-
-        fun migration15To16(context: Context): Migration = object : Migration(15, 16) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/15_16.sql")
-            }
-        }
-
-        fun migration14To15(context: Context): Migration = object : Migration(14, 15) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/14_15.sql")
-            }
-        }
-
-        fun migration13To14(context: Context): Migration = object : Migration(13, 14) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                executeMigrationSql(context, db, "db/13_14.sql")
             }
         }
 

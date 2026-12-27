@@ -27,6 +27,9 @@
 -keepclassmembers class dev.count.ledger.ui.AiStatsScope** { *** Companion; }
 
 # Miuix UI / Glass / Blur / Nav
--keep class top.yukonga.miuix.** { *; }
+# Symbol getters are statically referenced. Drop unused vectors only, keeping
+# the original names and protection for referenced symbols and the UI runtime.
+-keep class !top.yukonga.miuix.kmp.icon.symbol.*Kt,top.yukonga.miuix.** { *; }
+-keep,allowshrinking class top.yukonga.miuix.kmp.icon.symbol.*Kt { *; }
 -dontwarn top.yukonga.miuix.**
 -dontwarn org.jetbrains.annotations.**

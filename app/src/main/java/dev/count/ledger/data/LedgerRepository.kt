@@ -146,6 +146,25 @@ data class ExpenseProjection(
     val budgetStatus: String,
     val returnedMinor: Long = Math.subtractExact(grossMinor, temporaryNetMinor),
 )
+
+internal fun ExpenseComponents.project(): ExpenseProjection {
+    check(grossStorageType == "integer" && refundStorageType == "integer" &&
+        reimbursementStorageType == "integer" && aaStorageType == "integer") {
+        "消费金额存储类型异常"
+    }
+    val returned = Math.addExact(Math.addExact(refundRebateMinor, reimbursementMinor), aaMinor)
+    val net = Math.subtractExact(grossMinor, returned)
+    val status = when {
+        net < 0 -> "OVER_RECOVERED"
+        restoreConflictCount > 0 -> "RESTORE_CONFLICT"
+        openCount > 0 -> "PENDING"
+        else -> "FINAL"
+    }
+    return ExpenseProjection(grossMinor, refundRebateMinor, net, net.takeIf { status == "FINAL" }, status,
+        expenseDate, if (status == "OVER_RECOVERED" || status == "RESTORE_CONFLICT") "CONFLICT" else status,
+        returnedMinor = returned)
+}
+
 data class SettlementCaseProjection(val value: SettlementCase, val allocatedMinor: Long,
                                     val remainingMinor: Long?)
 
@@ -626,23 +645,6 @@ class LedgerRepository(private val database: LedgerDatabase) {
             dao.bumpOriginalVersion(fromId, fromVersion, Math.addExact(fromVersion, 1), now) == 1 &&
             (fromId == targetId || dao.bumpVersion(targetId, targetVersion, Math.addExact(targetVersion, 1), now) == 1)) { "账单已变化" }
         validateExpenseComponents(dao.affectedExpenseIds(receiptId) + fromId)
-    }
-
-    internal fun ExpenseComponents.project(): ExpenseProjection {
-        check(listOf(grossStorageType, refundStorageType, reimbursementStorageType, aaStorageType).all { it == "integer" }) {
-            "消费金额存储类型异常"
-        }
-        val returned = Math.addExact(Math.addExact(refundRebateMinor, reimbursementMinor), aaMinor)
-        val net = Math.subtractExact(grossMinor, returned)
-        val status = when {
-            net < 0 -> "OVER_RECOVERED"
-            restoreConflictCount > 0 -> "RESTORE_CONFLICT"
-            openCount > 0 -> "PENDING"
-            else -> "FINAL"
-        }
-        return ExpenseProjection(grossMinor, refundRebateMinor, net, net.takeIf { status == "FINAL" }, status,
-            expenseDate, if (status in setOf("OVER_RECOVERED", "RESTORE_CONFLICT")) "CONFLICT" else status,
-            returnedMinor = returned)
     }
 
     suspend fun receiptImpact(expenseId: Long): List<ReceiptImpact> = database.withTransaction {

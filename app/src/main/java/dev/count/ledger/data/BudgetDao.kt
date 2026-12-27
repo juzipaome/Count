@@ -11,7 +11,8 @@ interface BudgetDao {
     @Query("SELECT * FROM budget_plan ORDER BY archived, id") fun plans(): Flow<List<BudgetPlan>>
     @Query("SELECT budget_period.*, typeof(limit_minor) AS limit_type FROM budget_period ORDER BY start_date DESC, id DESC")
     fun periods(): Flow<List<CheckedBudgetPeriod>>
-    @Query("SELECT * FROM v_expense_components WHERE exclude_from_budget = 0") fun expenses(): Flow<List<ExpenseComponents>>
+    @Query("SELECT * FROM v_expense_components WHERE exclude_from_budget = 0 AND expense_date >= :start AND expense_date < :end")
+    fun expenses(start: String, end: String): Flow<List<ExpenseComponents>>
     @Query("SELECT * FROM budget_plan ORDER BY id") suspend fun allPlans(): List<BudgetPlan>
     @Query("SELECT budget_period.*, typeof(limit_minor) AS limit_type FROM budget_period WHERE plan_id=:id ORDER BY start_date DESC")
     suspend fun planPeriods(id: Long): List<CheckedBudgetPeriod>

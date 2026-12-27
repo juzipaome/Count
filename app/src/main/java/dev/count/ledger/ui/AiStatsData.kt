@@ -4,9 +4,10 @@ import dev.count.ledger.ai.safeLabel
 import dev.count.ledger.core.Money
 import dev.count.ledger.data.CategoryRank
 import dev.count.ledger.data.FoundationRepository
-import dev.count.ledger.data.LedgerEntrySummary
 import dev.count.ledger.data.StatisticsPeriod
 import dev.count.ledger.data.statisticsDateOf
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -30,10 +31,16 @@ internal fun spendingSignals(rows: List<LocalBill>): Map<Long, List<String>> {
     val result = mutableMapOf<Long, MutableList<String>>()
     fun flag(row: LocalBill, text: String) { result.getOrPut(row.tx.id) { mutableListOf() }.add(text) }
     if (paid.size >= 5) {
-        val amounts = paid.map { it.amountMinor }.sorted()
-        val median = amounts[amounts.size / 2]
-        paid.filter { it.amountMinor / 3 >= median }.forEach {
-            flag(it, "异常消费候选 · 达范围支出中位数 ¥${Money.format(median)} 的 3 倍或以上")
+        val amounts = LongArray(paid.size) { paid[it].amountMinor }.apply { sort() }
+        // Average the two middle values exactly, including half a cent for even samples.
+        val lower = amounts[(amounts.size - 1) / 2]
+        val upper = amounts[amounts.size / 2]
+        val median = (lower.toBigDecimal() + upper.toBigDecimal()).divide(BigDecimal.valueOf(2))
+        val threshold = (median * BigDecimal.valueOf(3)).setScale(0, RoundingMode.CEILING)
+        if (threshold <= amounts.last().toBigDecimal()) {
+            val minimum = threshold.longValueExact()
+            val reason = "异常消费候选 · 达范围支出中位数 ¥${median.movePointLeft(2).toPlainString()} 的 3 倍或以上"
+            for (bill in paid) if (bill.amountMinor >= minimum) flag(bill, reason)
         }
     }
     paid.filter { !it.tx.merchant.isNullOrBlank() }.groupBy { it.tx.merchant!!.trim().lowercase() to it.amountMinor }
@@ -64,7 +71,7 @@ internal suspend fun loadAiStats(
 
     val month = YearMonth.from(start)
     val range = repo.statistics.rangeDetails(start, end.plusDays(1), scope.direction, scope.categoryId,
-        scope.categoryExact).first()
+        scope.categoryExact, includeMonthly = true).first()
     val stats = range.total
     val hasExpense = scope.direction != "INCOME"
     val hasIncome = scope.direction != "EXPENSE"

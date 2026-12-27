@@ -109,6 +109,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 }
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    // Old empty databases are migration fixtures. Keep the current seed and every upgrade script.
+    variant.androidResources.ignoreAssetsPatterns.addAll((1..15).map { "p$it.db" } + "p1.sql")
+}
+
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21) } }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 

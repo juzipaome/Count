@@ -72,8 +72,6 @@ data class StatisticsReport(
     val error: String? = null,
     val period: StatisticsPeriod? = month?.let(StatisticsPeriod::Month),
 )
-data class StatisticsTrendReport(val endMonth: YearMonth? = null,
-    val value: StatisticsTrend? = null, val error: String? = null)
 data class StatisticsSixMonthTrendReport(
     val endMonth: YearMonth? = null,
     val value: StatisticsSixMonthTrend? = null,
@@ -133,13 +131,13 @@ class FoundationViewModel(
     private val _statisticsGranularity = MutableStateFlow(StatisticsGranularity.MONTH)
     private val selectedStatisticsMonth = MutableStateFlow<YearMonth?>(null)
     private val selectedStatisticsYear = MutableStateFlow<Int?>(null)
-    val statisticsMonth = combine(selectedStatisticsMonth, budgetToday) { selected, day -> selected ?: YearMonth.from(day) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), YearMonth.from(budgetToday.value))
     val statisticsPeriod = combine(
         _statisticsGranularity,
-        statisticsMonth,
+        selectedStatisticsMonth,
         selectedStatisticsYear,
-    ) { granularity, month, selectedYear ->
+        budgetToday,
+    ) { granularity, selectedMonth, selectedYear, day ->
+        val month = selectedMonth ?: YearMonth.from(day)
         when (granularity) {
             StatisticsGranularity.MONTH -> StatisticsPeriod.Month(month)
             StatisticsGranularity.YEAR -> StatisticsPeriod.Year(selectedYear ?: month.year)
@@ -152,16 +150,6 @@ class FoundationViewModel(
     val statisticsReport = statisticsPeriod
         .flatMapLatest { period -> statisticsSummaryFor(period) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StatisticsReport())
-    val statisticsTrend = statisticsMonth
-        .flatMapLatest { month -> repository.statistics.trend(month)
-            .map { StatisticsTrendReport(month, it) }
-            .retryWhen { error, _ ->
-                emit(StatisticsTrendReport(month, error = if (error is ArithmeticException) "趋势金额超出整数范围" else
-                    error.message ?: "趋势读取失败"))
-                kotlinx.coroutines.delay(5000)
-                true
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StatisticsTrendReport())
     val statisticsSixMonthTrend = statisticsPeriod
         .flatMapLatest { period -> periodTrendFor(period) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StatisticsSixMonthTrendReport())
@@ -173,9 +161,6 @@ class FoundationViewModel(
 
     private fun currentStatisticsMonth(): YearMonth =
         selectedStatisticsMonth.value ?: YearMonth.from(budgetToday.value)
-
-    fun statisticsSummaryFor(month: YearMonth): Flow<StatisticsReport> =
-        statisticsSummaryFor(StatisticsPeriod.Month(month))
 
     fun statisticsSummaryFor(period: StatisticsPeriod): Flow<StatisticsReport> {
         val anchor = statisticsAnchorMonth(period)
@@ -194,9 +179,6 @@ class FoundationViewModel(
             }
     }
 
-    fun sixMonthTrendFor(endMonth: YearMonth): Flow<StatisticsSixMonthTrendReport> =
-        periodTrendFor(StatisticsPeriod.Month(endMonth))
-
     fun periodTrendFor(period: StatisticsPeriod): Flow<StatisticsSixMonthTrendReport> {
         val anchor = statisticsAnchorMonth(period)
         return repository.statistics.periodTrend(period)
@@ -213,9 +195,6 @@ class FoundationViewModel(
                 true
             }
     }
-
-    fun expenseCategoryDetailFor(endMonth: YearMonth, rootCategoryId: Long?): Flow<ExpenseCategoryDetailReport> =
-        expenseCategoryDetailFor(StatisticsPeriod.Month(endMonth), rootCategoryId)
 
     fun expenseCategoryDetailFor(period: StatisticsPeriod, rootCategoryId: Long?): Flow<ExpenseCategoryDetailReport> {
         val anchor = statisticsAnchorMonth(period)
@@ -244,9 +223,6 @@ class FoundationViewModel(
                 true
             }
     }
-
-    fun monthDetailsFor(month: YearMonth): Flow<MonthDetailsReport> =
-        periodDetailsFor(StatisticsPeriod.Month(month))
 
     fun periodDetailsFor(period: StatisticsPeriod): Flow<MonthDetailsReport> {
         val anchor = statisticsAnchorMonth(period)

@@ -7,6 +7,7 @@ import java.time.YearMonth
 import java.time.ZoneOffset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 internal const val OTHER_SHARE_CATEGORY_ID = -1L
@@ -227,14 +228,13 @@ internal data class RangeStatisticDetails(
 
 class StatisticsRepository(private val database: LedgerDatabase, private val budget: BudgetRepository) {
     private val dao = database.statistics()
-    private val ledger = LedgerRepository(database)
 
     fun monthlyOverview(month: YearMonth) = statisticsMonthRange(month).let { (start, end) ->
         combine(
             dao.expenses(start.toString(), end.toString()),
             dao.incomes(start.toString(), end.toString()),
         ) { expenses, incomes ->
-            val projections = expenses.map { with(ledger) { it.project() } }
+            val projections = expenses.map { it.project() }
             computeMonthlyOverview(month, projections, incomes)
         }
     }
@@ -242,7 +242,7 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
     fun trend(endMonth: YearMonth) = trendMonths(endMonth).let { months ->
         dao.expenses(months.first().atDay(1).toString(), endMonth.plusMonths(1).atDay(1).toString())
             .map { rows ->
-                val projections = rows.map { with(ledger) { it.project() } }
+                val projections = rows.map { it.project() }
                 StatisticsTrend(trendPoints(months, projections))
             }
     }
@@ -259,7 +259,7 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             dao.expenses(start, end),
             dao.incomeRows(start, end),
         ) { expenses, incomes ->
-            val projections = expenses.map { with(ledger) { it.project() } }
+            val projections = expenses.map { it.project() }
             val checkedIncomes = incomes.map { it.checked() }
             computeSixMonthTrend(months, projections, checkedIncomes, baselineMonth, period = period)
         }
@@ -276,9 +276,7 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             dao.expenses(start, end),
             database.foundation().categories(),
         ) { expenses, categories ->
-            computeCategorySixMonthTrend(months, rootCategoryId, expenses, categories, period = period) { component ->
-                with(ledger) { component.project() }
-            }
+            computeCategorySixMonthTrend(months, rootCategoryId, expenses, categories, period = period) { it.project() }
         }
     }
 
@@ -293,53 +291,25 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             dao.periodDetailRows(start, end),
             database.foundation().categories(),
         ) { rows, categories ->
-            computeExpenseCategoryDetailSnapshot(period, rootCategoryId, rows, categories) { component ->
-                with(ledger) { component.project() }
-            }
+            computeExpenseCategoryDetailSnapshot(period, rootCategoryId, rows, categories) { it.project() }
         }
     }
 
-    fun summary(period: StatisticsPeriod): Flow<StatisticsSummary> = when (period) {
-        is StatisticsPeriod.Month -> summary(period.yearMonth)
-        is StatisticsPeriod.Year -> statisticsYearRange(period.year).let { (start, end) ->
-            combine(
-                dao.expenses(start.toString(), end.toString()),
-                dao.incomeRows(start.toString(), end.toString()),
-                dao.externalEntries(start.toString(), end.toString()),
-                database.foundation().categories(),
-            ) { expenses, incomeRows, entries, categories ->
-                computeStatisticsSummary(
-                    period = period,
-                    expenses = expenses,
-                    incomeRows = incomeRows,
-                    entries = entries,
-                    categories = categories,
-                    budgetUsages = emptyList(),
-                ) { component ->
-                    with(ledger) { component.project() }
-                }
-            }
-        }
-    }
+    fun summary(month: YearMonth) = summary(StatisticsPeriod.Month(month))
 
-    fun summary(month: YearMonth) = statisticsMonthRange(month).let { (start, end) ->
+    fun summary(period: StatisticsPeriod): Flow<StatisticsSummary> = statisticsPeriodRange(period).let { (start, end) ->
+        val usages = when (period) {
+            is StatisticsPeriod.Month -> budget.progressForMonth(period.yearMonth)
+            is StatisticsPeriod.Year -> flowOf(emptyList())
+        }
         combine(
             dao.expenses(start.toString(), end.toString()),
             dao.incomeRows(start.toString(), end.toString()),
             dao.externalEntries(start.toString(), end.toString()),
             database.foundation().categories(),
-            budget.progressForMonth(month),
-        ) { expenses, incomeRows, entries, categories, usages ->
-            computeStatisticsSummary(
-                period = StatisticsPeriod.Month(month),
-                expenses = expenses,
-                incomeRows = incomeRows,
-                entries = entries,
-                categories = categories,
-                budgetUsages = usages,
-            ) { component ->
-                with(ledger) { component.project() }
-            }
+            usages,
+        ) { expenses, incomeRows, entries, categories, budgets ->
+            computeStatisticsSummary(period, expenses, incomeRows, entries, categories, budgets, ExpenseComponents::project)
         }
     }
 
@@ -351,9 +321,7 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
             dao.periodDetailRows(start.toString(), end.toString()),
             database.foundation().categories(),
         ) { rows, categories ->
-            computePeriodStatisticDetails(period, rows, categories) { components ->
-                with(ledger) { components.project() }
-            }
+            computePeriodStatisticDetails(period, rows, categories) { it.project() }
         }
     }
 
@@ -363,12 +331,13 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
         direction: String?,
         categoryId: Long?,
         categoryExact: Boolean,
+        includeMonthly: Boolean = false,
     ) =
         combine(dao.periodDetailRows(start.toString(), endExclusive.toString()), database.foundation().categories()) {
                 rows, categories ->
             val selectedIds = categoryId?.takeUnless { it == 0L }
                 ?.let { if (categoryExact) setOf(it) else categoryIds(it, categories) }.orEmpty()
-            val selectedRows = rows.filter { row ->
+            val selectedRows = if (direction == null && categoryId == null) rows else rows.filter { row ->
                 val transaction = row.entry.transaction
                 val isExpense = transaction.type == "EXPENSE"
                 val rowDirection = if (isExpense) "EXPENSE" else "INCOME"
@@ -383,13 +352,11 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
                 }
             }
             fun aggregate(month: YearMonth, periodRows: List<PeriodDetailRow>) =
-                computePeriodStatisticDetails(StatisticsPeriod.Month(month), periodRows, categories) {
-                    with(ledger) { it.project() }
-                }
+                computePeriodStatisticDetails(StatisticsPeriod.Month(month), periodRows, categories, ExpenseComponents::project)
 
             val firstMonth = YearMonth.from(start)
             val lastMonth = YearMonth.from(endExclusive.minusDays(1))
-            val monthly = if (firstMonth == lastMonth) emptyList() else {
+            val monthly = if (!includeMonthly || firstMonth == lastMonth) emptyList() else {
                 val recentStart = maxOf(firstMonth, lastMonth.minusMonths(23))
                 val rowsByMonth = selectedRows.groupBy { YearMonth.from(statisticsDateOf(it.entry.transaction)) }
                 generateSequence(recentStart) { it.plusMonths(1) }.takeWhile { it <= lastMonth }

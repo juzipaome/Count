@@ -102,14 +102,12 @@ internal suspend fun localLedgerAnswer(
         catch (_: Exception) { throw AiFailure("日期无效，请检查年月日") }
     val years = StatisticsPeriod.MIN_STATISTICS_YEAR..StatisticsPeriod.MAX_STATISTICS_YEAR
     if (start > end || start.year !in years || end.year !in years) throw AiFailure("日期超出统计范围")
-    val stats = repo.statistics.rangeDetails(start, end.plusDays(1), scope.direction, scope.categoryId,
-        scope.categoryExact).first().total
-    val categories = stats.categories.associateBy { it.id }
-    val heading = listOfNotNull("$start 至 $end", scope.direction?.let { typeName(it) },
+    fun heading(categories: Map<Long, Category>) = listOfNotNull("$start 至 $end", scope.direction?.let { typeName(it) },
         scope.categoryId?.let { (categories[it]?.name ?: "未分类") + if (scope.categoryExact) "（仅本级）" else "" },
         subject.ifBlank { "收支" }).joinToString(" · ")
     if (subject == "预算") {
         if (command != null || scope.direction == "INCOME") throw AiFailure("请在支出范围查看预算")
+        val categories = repo.categories.first().associateBy { it.id }
         val plans = repo.budget.progressForRange(start, end.plusDays(1), includeEvidence = true).first().filter {
             scope.categoryId == null || it.plan.categoryId == scope.categoryId &&
                 (!scope.categoryExact || categories.values.none { c -> c.parentId == scope.categoryId })
@@ -132,8 +130,11 @@ internal suspend fun localLedgerAnswer(
             }
             LocalMatch(id, "${projection.expenseDate} · $amount", sources.joinToString("、") { it.first })
         }.sortedByDescending { it.title }
-        return@withContext LocalAnswer(heading + "\n" + lines.ifBlank { "没有匹配的预算" }, links)
+        return@withContext LocalAnswer(heading(categories) + "\n" + lines.ifBlank { "没有匹配的预算" }, links)
     }
+    val stats = repo.statistics.rangeDetails(start, end.plusDays(1), scope.direction, scope.categoryId,
+        scope.categoryExact).first().total
+    val categories = stats.categories.associateBy { it.id }
     val bills = stats.localBills()
     val receivables = if (subject == "待回款")
         repo.ledger.pendingExpenses.first().associateBy { it.transaction.id } else emptyMap()
@@ -221,7 +222,7 @@ internal suspend fun localLedgerAnswer(
                 category?.name)
         }
     val summary = buildList {
-        add(heading)
+        add(heading(categories))
         if (kind == "商户" || kind == "商品") add("按名称包含「$term」匹配")
         if (subject == "美团外卖") add("按美团与外卖、外送或餐饮线索匹配，请核对明细")
         if (subject == "买药" || subject == "药费") add("按药店、药品等关键词匹配，可能有遗漏或非药品")

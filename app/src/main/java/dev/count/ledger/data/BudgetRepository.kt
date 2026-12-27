@@ -4,9 +4,13 @@ import androidx.room.withTransaction
 import dev.count.ledger.core.Money
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 
 data class BudgetProgress(val plan: BudgetPlan, val period: BudgetPeriod, val confirmed: Long,
     val pending: Long, val pendingCount: Long, val conflictCount: Long, val remaining: Long,
@@ -14,66 +18,70 @@ data class BudgetProgress(val plan: BudgetPlan, val period: BudgetPeriod, val co
 
 class BudgetRepository(private val database: LedgerDatabase) {
     private val dao = database.budget()
-    private val ledger = LedgerRepository(database)
     private val currentDay = MutableStateFlow(LocalDate.now())
     val today = currentDay.asStateFlow()
     val plans = dao.plans()
     val periods = dao.periods()
-    val progress = combine(dao.plans(), dao.periods(), dao.expenses(), database.foundation().categories(), currentDay) {
-            plans, periods, expenses, categories, currentDate ->
-        val date = currentDate.toString()
-        plans.filterNot { it.archived }.mapNotNull { plan ->
-            val period = periods.map { it.checked() }.firstOrNull {
-                it.planId == plan.id && it.startDate <= date && date < it.endDate
-            } ?: return@mapNotNull null
-            calculateProgress(plan, period, expenses, categories)
-        }
-    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val progress = currentDay.flatMapLatest { observeProgress(it) }
 
     fun progressForMonth(month: YearMonth) =
         progressForRange(month.atDay(1), month.plusMonths(1).atDay(1))
 
     internal fun progressForRange(from: LocalDate, until: LocalDate, includeEvidence: Boolean = false) =
-        combine(dao.plans(), dao.periods(), dao.expenses(), database.foundation().categories()) {
-                plans, periods, expenses, categories ->
-            val start = from.toString()
-            val end = until.toString()
-            plans.filter { !it.archived }.flatMap { plan ->
-                periods.map { it.checked() }.filter { it.planId == plan.id && it.startDate < end && it.endDate > start }
-                    .map { calculateProgress(plan, it, expenses, categories,
-                        maxOf(it.startDate, start), minOf(it.endDate, end), includeEvidence) }
+        observeProgress(from, until, includeEvidence)
+
+    // The live view uses entire active periods. Historical queries clip usage to the requested dates.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeProgress(start: LocalDate, endExclusive: LocalDate? = null, includeEvidence: Boolean = false) =
+        combine(plans, periods) { plans, periods ->
+            val from = start.toString()
+            val until = (endExclusive ?: start.plusDays(1)).toString()
+            val byPlan = periods.asSequence().map { it.checked() }
+                .filter { it.startDate < until && it.endDate > from }.groupBy { it.planId }
+            plans.filterNot { it.archived }.flatMap { plan ->
+                byPlan[plan.id].orEmpty().map { period -> plan to period }
+            }
+        }.distinctUntilChanged().flatMapLatest { active ->
+            if (active.isEmpty()) return@flatMapLatest flowOf(emptyList<BudgetProgress>())
+            val from = if (endExclusive == null) active.minOf { it.second.startDate } else start.toString()
+            val until = endExclusive?.toString() ?: active.maxOf { it.second.endDate }
+            combine(dao.expenses(from, until), database.foundation().categories()) { expenses, categories ->
+                active.map { (plan, period) ->
+                    calculateProgress(plan, period, expenses, categories, includeEvidence)
+                }
             }
         }
 
     private fun calculateProgress(plan: BudgetPlan, period: BudgetPeriod, expenses: List<ExpenseComponents>,
-                                  categories: List<Category>, from: String = period.startDate,
-                                  until: String = period.endDate, includeEvidence: Boolean = false): BudgetProgress {
+                                  categories: List<Category>, includeEvidence: Boolean): BudgetProgress {
         val evidence = if (includeEvidence) mutableMapOf<Long, ExpenseProjection>() else null
-        val budgetExpenses = expenses.filterNot { it.excludeFromBudget }
-        val ids = if (plan.scopeType == "CATEGORY") categoryIds(plan.categoryId!!, categories) else emptySet()
+        val ids = if (plan.scopeType == "CATEGORY") categoryIds(plan.categoryId!!, categories) else null
         var confirmed = 0L
         var pending = 0L
         var pendingCount = 0L
         var conflictCount = 0L
-        budgetExpenses.filter { it.expenseDate >= from &&
-            it.expenseDate < until && (plan.scopeType == "TOTAL" || it.categoryId in ids) }
-            .forEach { component ->
-                val value = with(ledger) { component.project() }
-                evidence?.put(component.expenseId, value)
-                when (value.budgetStatus) {
-                    "FINAL" -> confirmed = Math.addExact(confirmed, value.finalPersonalMinor!!)
-                    "PENDING" -> { pending = Math.addExact(pending, value.temporaryNetMinor); pendingCount = Math.addExact(pendingCount, 1) }
-                    else -> conflictCount = Math.addExact(conflictCount, 1)
-                }
-            }
         var unclassified = 0L
-        if (plan.scopeType == "CATEGORY") budgetExpenses.filter { it.expenseDate >= from && it.expenseDate < until && it.categoryId == null }
-            .forEach { component ->
-                val value = with(ledger) { component.project() }
-                if (value.budgetStatus == "FINAL") unclassified = Math.addExact(unclassified, value.finalPersonalMinor!!)
+        for (component in expenses) {
+            if (component.expenseDate < period.startDate || component.expenseDate >= period.endDate) continue
+            if (ids != null && component.categoryId != null && component.categoryId !in ids) continue
+            val value = component.project()
+            if (ids != null && component.categoryId == null) {
+                value.finalPersonalMinor?.let { unclassified = Money.add(unclassified, it) }
+                continue
             }
+            evidence?.put(component.expenseId, value)
+            when (value.budgetStatus) {
+                "FINAL" -> confirmed = Money.add(confirmed, requireNotNull(value.finalPersonalMinor))
+                "PENDING" -> {
+                    pending = Money.add(pending, value.temporaryNetMinor)
+                    pendingCount = Math.addExact(pendingCount, 1)
+                }
+                else -> conflictCount = Math.addExact(conflictCount, 1)
+            }
+        }
         return BudgetProgress(plan, period, confirmed, pending, pendingCount, conflictCount,
-            Math.subtractExact(period.limitMinor, confirmed), unclassified, evidence.orEmpty())
+            Money.subtract(period.limitMinor, confirmed), unclassified, evidence.orEmpty())
     }
 
     suspend fun save(original: BudgetPlan?, name: String, scope: String,
