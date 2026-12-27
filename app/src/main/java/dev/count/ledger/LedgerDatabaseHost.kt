@@ -84,7 +84,8 @@ internal class LedgerDatabaseHost(
     @SuppressLint("ApplySharedPref")
     private fun persistLedgerInstanceIdLocked(nextId: String): String {
         val previous = hostPrefs.getString(instanceKey, null)
-        if (!hostPrefs.edit().putString(instanceKey, nextId).commit()) {
+        val persisted = hostPrefs.edit().putString(instanceKey, nextId).commit()
+        if (!persisted) {
             hostPrefs.edit(commit = true) {
                 if (previous == null) remove(instanceKey) else putString(instanceKey, previous)
             }

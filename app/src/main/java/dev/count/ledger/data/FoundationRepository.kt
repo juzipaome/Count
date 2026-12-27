@@ -49,10 +49,10 @@ class FoundationRepository(private val database: LedgerDatabase) {
         val updated = rule.copy(
             revision = Math.incrementExact(rule.revision),
             effectiveDay = today.toEpochDay(),
-            accountVersion = if (statusChange) previous?.accountVersion else account?.version,
-            toAccountVersion = if (statusChange) previous?.toAccountVersion else rule.toAccountId?.let { dao.account(it)?.version },
-            categoryName = if (statusChange) previous?.categoryName else category?.name,
-            categoryParentId = if (statusChange) previous?.categoryParentId else category?.parentId,
+            accountVersion = if (statusChange) previous.accountVersion else account?.version,
+            toAccountVersion = if (statusChange) previous.toAccountVersion else rule.toAccountId?.let { dao.account(it)?.version },
+            categoryName = if (statusChange) previous.categoryName else category?.name,
+            categoryParentId = if (statusChange) previous.categoryParentId else category?.parentId,
         )
         var next = updated.nextDate(today)
         while (next != null && dao.hasOccurrence(rule.id, next.toEpochDay(), updated.period(next))) {

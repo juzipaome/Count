@@ -368,8 +368,8 @@ internal fun RecurringReviewPage(
             FormText(note, { note = it }, "备注（可选）")
             if (beforeOpening && state.hidden) Text("请先显示账户金额，再确认前移期初")
             else {
-                if (beforeFrom) FormText(openingAmount, { openingAmount = it }, "${account?.name} $date 开始前的余额", KeyboardType.Decimal)
-                if (beforeTo) FormText(toOpeningAmount, { toOpeningAmount = it }, "${to?.name} $date 开始前的余额", KeyboardType.Decimal)
+                if (beforeFrom) FormText(openingAmount, { openingAmount = it }, "${account.name} $date 开始前的余额", KeyboardType.Decimal)
+                if (beforeTo) FormText(toOpeningAmount, { toOpeningAmount = it }, "${to.name} $date 开始前的余额", KeyboardType.Decimal)
             }
             TextButton(text = "跳过本期", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                 prompt = RecurringPrompt("跳过后本期不会再生成，其他期次不受影响。", {

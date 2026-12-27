@@ -397,8 +397,8 @@ internal fun ExpenseEditor(
             original != null && (
                 !original.merchant.isNullOrBlank() ||
                     original.billLocation().label() != null ||
-                    editing?.items?.isNotEmpty() == true ||
-                    editing?.tags?.isNotEmpty() == true ||
+                    editing.items.isNotEmpty() ||
+                    editing.tags.isNotEmpty() ||
                     original.excludeFromStats ||
                     original.excludeFromBudget ||
                     original.discountMinor > 0L
@@ -1379,7 +1379,7 @@ internal fun ExpenseEditor(
                         )
                     }
                 }
-                if (toBeforeOpening && toAccount != null) {
+                if (toBeforeOpening) {
                     Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                         Text(
                             "转入账户 ${toAccount.name} 早于期初，请确认更早期初",
