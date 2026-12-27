@@ -627,12 +627,13 @@ class WeChatAccessibilityService : AccessibilityService() {
             val decisionAfterState = AutomationWindowPolicy.evaluate(platform, trackedAfterState)
             val canReadStateTexts = decisionAfterState == ActivityAccessDecision.ALLOW_DIRECT ||
                 (decisionAfterState == ActivityAccessDecision.ALLOW_IF_CHECKOUT_ARMED && isCheckoutArmed(platform, now))
-            if (canReadStateTexts) {
-                val texts = event.text.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            if (canReadStateTexts && !event.isPassword) {
+                val texts = event.text.asSequence().mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+                    .take(MAX_EVENT_TEXTS).toList()
                 if (texts.isNotEmpty()) {
                     synchronized(lastStateEventTexts) {
                         lastStateEventTexts.clear()
-                        lastStateEventTexts += texts.take(MAX_EVENT_TEXTS)
+                        lastStateEventTexts += texts
                     }
                 }
             }
@@ -1080,12 +1081,13 @@ class WeChatAccessibilityService : AccessibilityService() {
                 val root = runCatching { window.root }.getOrNull() ?: continue
                 try {
                     if (root.packageName?.toString() == targetPackage) {
+                        val refreshed = runCatching { root.refresh() }.getOrDefault(false)
+                        if (root.packageName?.toString() != targetPackage) continue
                         seenWindowIds += window.id
                         windowCount++
                         state.segmentStarts += state.lines.size
-                        val refreshed = runCatching { root.refresh() }.getOrDefault(false)
                         if (targetPackage in AutomationPlatform.MEITUAN.packages && refreshed && window.isActive &&
-                            root.windowId == window.id && root.packageName?.toString() == targetPackage
+                            root.windowId == window.id
                         ) activeWindowId = window.id
                         traverseNode(root, 0, state, earlyAbortMarkers)
                     }
@@ -1110,10 +1112,12 @@ class WeChatAccessibilityService : AccessibilityService() {
                     state.visitedNodes < MAX_NODES &&
                     state.collectedChars < MAX_TOTAL_CHARS
                 ) {
-                    windowCount++
-                    state.segmentStarts += state.lines.size
                     runCatching { activeRoot.refresh() }
-                    traverseNode(activeRoot, 0, state, earlyAbortMarkers)
+                    if (activeRoot.packageName?.toString() == targetPackage) {
+                        windowCount++
+                        state.segmentStarts += state.lines.size
+                        traverseNode(activeRoot, 0, state, earlyAbortMarkers)
+                    }
                 }
             } finally {
                 @Suppress("DEPRECATION")
@@ -1380,6 +1384,33 @@ class WeChatAccessibilityService : AccessibilityService() {
         private fun isWebViewClassName(cls: String): Boolean =
             cls.contains("WebView", ignoreCase = true) || cls.contains("XWeb", ignoreCase = true)
 
+        private inline fun collectNodeLines(
+            node: AccessibilityNodeInfo,
+            lines: MutableList<String>,
+            markers: Set<String>,
+            onAdded: (Int) -> Unit,
+        ): String? {
+            val text = node.text?.toString()?.trim()
+            if (!text.isNullOrEmpty()) {
+                if (text in markers) return text
+                lines += text
+                onAdded(text.length)
+            }
+            val desc = node.contentDescription?.toString()?.trim()
+            if (!desc.isNullOrEmpty() && desc != text && desc != lines.lastOrNull()) {
+                if (desc in markers) return desc
+                lines += desc
+                onAdded(desc.length)
+            }
+            val title = node.paneTitle?.toString()?.trim()
+            if (!title.isNullOrEmpty() && title != text && title != desc && title != lines.lastOrNull()) {
+                if (title in markers) return title
+                lines += title
+                onAdded(title.length)
+            }
+            return null
+        }
+
         private fun traverseNode(
             node: AccessibilityNodeInfo,
             depth: Int,
@@ -1395,6 +1426,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                 state.maxDepth = depth
             }
             state.visitedNodes++
+            if (node.isPassword) return
 
             val cls = node.className?.toString() ?: ""
             if (isWebViewClassName(cls)) {
@@ -1411,42 +1443,10 @@ class WeChatAccessibilityService : AccessibilityService() {
                 state.visibleWebViewCount++
             }
 
-            val text = node.text?.toString()?.trim()
-            if (!text.isNullOrEmpty()) {
-                if (text in earlyAbortMarkers) {
-                    state.abortedAsExcluded = true
-                    state.abortedMarker = text
-                    return
-                }
-                state.lines += text
-                state.collectedChars += text.length
-            }
-            val desc = node.contentDescription?.toString()?.trim()
-            if (!desc.isNullOrEmpty()) {
-                if (desc in earlyAbortMarkers) {
-                    state.abortedAsExcluded = true
-                    state.abortedMarker = desc
-                    return
-                }
-                if (desc != text && state.lines.lastOrNull() != desc) {
-                    state.lines += desc
-                    state.collectedChars += desc.length
-                }
-            }
-            val paneTitle = node.paneTitle?.toString()?.trim()
-            if (!paneTitle.isNullOrEmpty()) {
-                if (paneTitle in earlyAbortMarkers) {
-                    state.abortedAsExcluded = true
-                    state.abortedMarker = paneTitle
-                    return
-                }
-                if (paneTitle != text &&
-                    paneTitle != desc &&
-                    state.lines.lastOrNull() != paneTitle
-                ) {
-                    state.lines += paneTitle
-                    state.collectedChars += paneTitle.length
-                }
+            collectNodeLines(node, state.lines, earlyAbortMarkers) { state.collectedChars += it }?.let {
+                state.abortedAsExcluded = true
+                state.abortedMarker = it
+                return
             }
 
             val childCount = node.childCount
@@ -1479,37 +1479,10 @@ class WeChatAccessibilityService : AccessibilityService() {
                 return
             }
             state.hiddenWebViewNodes++
-
-            val text = node.text?.toString()?.trim()
-            if (!text.isNullOrEmpty()) {
-                if (text in earlyAbortMarkers) {
-                    state.hiddenWebViewAbortedMarker = text
-                    return
-                }
-                state.hiddenWebViewLines += text
-            }
-            val desc = node.contentDescription?.toString()?.trim()
-            if (!desc.isNullOrEmpty()) {
-                if (desc in earlyAbortMarkers) {
-                    state.hiddenWebViewAbortedMarker = desc
-                    return
-                }
-                if (desc != text && state.hiddenWebViewLines.lastOrNull() != desc) {
-                    state.hiddenWebViewLines += desc
-                }
-            }
-            val paneTitle = node.paneTitle?.toString()?.trim()
-            if (!paneTitle.isNullOrEmpty()) {
-                if (paneTitle in earlyAbortMarkers) {
-                    state.hiddenWebViewAbortedMarker = paneTitle
-                    return
-                }
-                if (paneTitle != text &&
-                    paneTitle != desc &&
-                    state.hiddenWebViewLines.lastOrNull() != paneTitle
-                ) {
-                    state.hiddenWebViewLines += paneTitle
-                }
+            if (node.isPassword) return
+            collectNodeLines(node, state.hiddenWebViewLines, earlyAbortMarkers) {}?.let {
+                state.hiddenWebViewAbortedMarker = it
+                return
             }
 
             val childCount = node.childCount

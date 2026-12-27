@@ -3185,7 +3185,7 @@ class RecognitionRepository(
             }
         }
         require(amountMinor > 0L) { "金额必须大于0" }
-        val overlap = foundation.recurring.paymentOverlap(txType, amountMinor, payload.occurredAt)
+        val overlap = foundation.recurring.paymentOverlap(txType, amountMinor, payload.occurredAt, payload.utcOffsetMin)
         if (overlap != null && overlap != acceptedOverlap) throw RecurringOverlapException(overlap)
         val accountId = requireNotNull(payload.accountId) {
             when {

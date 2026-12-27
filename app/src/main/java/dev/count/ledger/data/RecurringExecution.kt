@@ -10,6 +10,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 @Entity(
     tableName = "recurring_occurrence",
@@ -45,6 +46,8 @@ data class RecurringEdit(
     val toAccountId: Long? = null,
     val toOpening: OpeningConfirmation? = null,
 )
+
+internal const val RECURRING_KEY_PREFIX = "recurring:"
 
 data class RecurringOverlap(val reason: String, val evidence: List<String>)
 class RecurringOverlapException(val overlap: RecurringOverlap) : IllegalArgumentException(overlap.reason)
@@ -128,7 +131,7 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
 
     private suspend fun post(rule: RecurringRule, row: RecurringOccurrence, start: ZonedDateTime,
                              edit: RecurringEdit?): Long {
-        val key = "recurring:${rule.id}:${row.period}"
+        val key = "$RECURRING_KEY_PREFIX${rule.id}:${row.period}"
         if (rule.direction == "TRANSFER") {
             val to = requireNotNull(rule.toAccountId) { "请选择转入账户" }
             val openings = buildMap {
@@ -178,16 +181,23 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
         }
     }
 
-    internal suspend fun paymentOverlap(direction: String, amount: Long?, at: Long): RecurringOverlap? {
+    internal suspend fun paymentOverlap(direction: String, amount: Long?, at: Long, offsetMin: Int? = null): RecurringOverlap? {
         if (amount == null || direction !in setOf("EXPENSE", "INCOME", "TRANSFER")) return null
         val zone = ZoneId.systemDefault()
-        val day = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
-        val matches = dao.matchingOccurrences(null, direction, amount, day.toEpochDay(),
-            day.atStartOfDay(zone).toInstant().toEpochMilli(), day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        val instant = Instant.ofEpochMilli(at)
+        val deviceDay = instant.atZone(zone).toLocalDate()
+        val originalDay = offsetMin?.takeIf { it in -840..840 }
+            ?.let { instant.atOffset(ZoneOffset.ofTotalSeconds(it * 60)).toLocalDate() }
+        val matches = listOfNotNull(deviceDay, originalDay).distinct().flatMap { day ->
+            dao.matchingOccurrences(null, direction, amount, day.toEpochDay(),
+                day.atStartOfDay(zone).toInstant().toEpochMilli(), day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+                .map { day to it }
+        }.distinctBy { it.second }
         if (matches.isEmpty()) return null
-        val kind = if (matches.any { it.state == "POSTED" }) "已入账的周期账单" else "待处理的周期记录"
-        return RecurringOverlap("$day 有同方向同金额的$kind，请核对是否重复",
-            matches.map { "${it.ruleId}:${it.plannedDay}:${it.state}" })
+        val kind = if (matches.any { it.second.state == "POSTED" }) "已入账的周期账单" else "待处理的周期记录"
+        val dates = matches.map { it.first }.distinct().joinToString("、")
+        return RecurringOverlap("$dates 有同方向同金额的$kind，请核对是否重复",
+            matches.map { (_, row) -> "${row.ruleId}:${row.plannedDay}:${row.state}" })
     }
 
     private suspend fun overlap(rule: RecurringRule, start: ZonedDateTime): RecurringOverlap? {
@@ -195,9 +205,20 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
         val end = start.toLocalDate().plusDays(1).atStartOfDay(start.zone).toInstant().toEpochMilli()
         val evidence = mutableListOf<String>()
         val reasons = mutableListOf<String>()
-        val bills = database.ledger().liveTransactionsByTypeAmountInWindow(rule.direction, rule.amountMinor, at, end - 1)
+        // Keep device-day matches and also check the original local dates used by reports.
+        val day = start.toLocalDate()
+        val utc = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val dayMs = 86_400_000L
+        val maxOffset = 840 * 60_000L
+        fun sameDay(time: Long, offsetMin: Int): Boolean {
+            val midnight = utc - offsetMin * 60_000L
+            return time in at until end || time in midnight until midnight + dayMs
+        }
+        val bills = database.ledger().liveTransactionsByTypeAmountInWindow(rule.direction, rule.amountMinor,
+            minOf(at, utc - maxOffset), maxOf(end, utc + dayMs + maxOffset) - 1)
+            .map { it.checked() }.filter { sameDay(it.occurredAt, it.utcOffsetMin) }
         if (bills.isNotEmpty()) {
-            evidence += bills.map { it.checked().let { tx -> "bill:${tx.id}:${tx.version}" } }
+            evidence += bills.map { "bill:${it.id}:${it.version}" }
             reasons += "已入账账单"
         }
         val pending = dao.matchingOccurrences(rule.id, rule.direction, rule.amountMinor,
@@ -208,7 +229,7 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
         }
         for (task in dao.unconfirmedPayments()) {
             val payment = AutomationDraftPayload.fromJsonOrNull(task.parsedJson) ?: continue
-            if (payment.transactionType == rule.direction && payment.occurredAt in at until end &&
+            if (payment.transactionType == rule.direction && sameDay(payment.occurredAt, payment.utcOffsetMin) &&
                 (payment.amountMinor == rule.amountMinor || payment.observedAmountMinor == rule.amountMinor)) {
                 evidence += "payment:${task.id}:${task.version}"
                 if ("支付识别草稿" !in reasons) reasons += "支付识别草稿"

@@ -473,7 +473,6 @@ internal fun ExpenseEditor(
             }
         }
     }
-    val currentBalance = account?.let { state.balances?.get(it.id) }
     val categories = remember(state.categories, type) { filterSelectableCategories(state.categories, type) }
     val roots = categories.filter { it.parentId == null }
     val pinnedIds = if (type == "INCOME") state.pinnedIncomeCategoryIds else state.pinnedExpenseCategoryIds
@@ -491,27 +490,27 @@ internal fun ExpenseEditor(
     val shortcuts = (pinnedIds.asSequence() + frequentIds.asSequence() + roots.asSequence().map { it.id })
         .distinct().mapNotNull(categoriesById::get).take(7).toList()
     val occurred = runCatching { LocalDateTime.parse(time, transactionTimeFormatter).atZone(ZoneId.systemDefault()) }.getOrNull()
+    val newAdjustmentNow = isAdjustment && original == null && time == editorInitialTime
     val effectiveOccurredAt = when {
         original != null && time == originalTime -> original.occurredAt
-        useAutoPlace -> editorStartedAt
+        useAutoPlace || newAdjustmentNow -> editorStartedAt
         else -> occurred?.toInstant()?.toEpochMilli()
     }
     val beforeOpening = account != null && effectiveOccurredAt != null && effectiveOccurredAt < account.openingAt
     val toBeforeOpening = isTransfer && toAccount != null && effectiveOccurredAt != null && effectiveOccurredAt < toAccount.openingAt
-    val accountVersion = account?.version
-    var adjustmentBefore by remember(originalId, accountId, effectiveOccurredAt, openingDate, openingAmount) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(originalId, accountId, effectiveOccurredAt, openingDate, openingAmount, accountVersion) {
-        if (editing?.transaction?.type != "ADJUSTMENT" || account == null || effectiveOccurredAt == null) return@LaunchedEffect
-        val originalEntryId = editing.entries.single().id
-        val originalTransactionId = requireNotNull(original).id
-        adjustmentBefore = runCatching {
-            val confirmation = if (beforeOpening) OpeningConfirmation(account.version,
-                LocalDate.parse(openingDate).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
-                Money.parse(openingAmount)) else null
-            model.adjustmentBeforeBalance(account.id, effectiveOccurredAt, originalTransactionId, originalEntryId, confirmation)
-        }.getOrNull()
-    }
-    val previewBalance = if (editing?.transaction?.type == "ADJUSTMENT") adjustmentBefore else currentBalance
+    val previewBalance = if (isAdjustment && !state.hidden && account != null && effectiveOccurredAt != null) {
+        key(originalId, account.id, account.version, effectiveOccurredAt, openingDate, openingAmount) {
+            produceState<Long?>(null, state.balances?.get(account.id)) {
+                value = runCatching {
+                    val confirmation = if (beforeOpening) OpeningConfirmation(account.version,
+                        LocalDate.parse(openingDate).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                        Money.parse(openingAmount)) else null
+                    model.adjustmentBeforeBalance(account.id, effectiveOccurredAt, original?.id,
+                        editing?.entries?.single()?.id, confirmation)
+                }.getOrNull()
+            }.value
+        }
+    } else null
     val adjustmentDelta = remember(amount, previewBalance) {
         runCatching { previewBalance?.let { balance -> Math.subtractExact(Money.parse(amount), balance) } }.getOrNull()
     }
@@ -822,12 +821,16 @@ internal fun ExpenseEditor(
                 } else if (isAdjustment) {
                     val unchangedTime = original != null && time == originalTime
                     val offset = if (unchangedTime) original.utcOffsetMin else at.offset.totalSeconds / 60
-                    val precision = if (unchangedTime) original.timePrecision else "MINUTE"
+                    val precision = when {
+                        unchangedTime -> original.timePrecision
+                        newAdjustmentNow -> "EXACT"
+                        else -> "MINUTE"
+                    }
                     val action: () -> Unit = { if (original != null) model.editAdjustment(original.id, original.version,
                         AdjustmentEditDraft(selectedAccount.id, minor, occurredAt, offset, note, precision),
                         openings[selectedAccount.id], done)
                     else model.saveAdjustment(AdjustmentDraft(operationKey, selectedAccount.id,
-                        delta, occurredAt, offset, note, precision), openings[selectedAccount.id], done) }
+                        delta, occurredAt, offset, note, precision, targetBalance = minor), openings[selectedAccount.id], done) }
                     action
                 } else {
                     val unchangedTime = original != null && time == originalTime
@@ -1201,7 +1204,7 @@ internal fun ExpenseEditor(
                     HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = if (editing == null) "当前余额" else "调整前余额",
+                        title = "调整前余额",
                         endActions = {
                             Text(
                                 previewBalance?.let(Money::formatDisplay) ?: if (account == null) "未选择账户" else "未知",

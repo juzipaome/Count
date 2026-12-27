@@ -894,11 +894,9 @@ internal fun formatMom(current: Long, previous: Long?): Pair<String, Boolean?> {
     val bps = absDiff.multiply(BigInteger.valueOf(10_000L)).multiply(two)
         .add(den)
         .divide(den.multiply(two))
-        .longValueExact()
-    val whole = bps / 100L
-    val frac = (bps % 100L).toString().padStart(2, '0')
+    val percent = bps.toBigDecimal(2).toPlainString()
     val isIncrease = diff.signum() > 0
-    return "${if (isIncrease) "↑" else "↓"} $whole.$frac%" to isIncrease
+    return "${if (isIncrease) "↑" else "↓"} $percent%" to isIncrease
 }
 
 internal fun divideRoundHalfUpSigned(numerator: Long, divisor: Long): Long {

@@ -96,6 +96,7 @@ object WeChatPaymentParser {
     private val cardTailExtractRegex = Regex("""(?:[（(]\s*(?:尾号\s*|\*{2,}\s*)?|尾号\s*[:：]?\s*|卡号\s*[:：]?\s*|(?:储蓄卡|信用卡|借记卡|贷记卡|银行卡)\s*(?:尾号\s*|\*{2,}\s*)?|(?<![\d*])\*{2,}\s*)(\d{4})(?!\d)(?:\s*[)）])?""")
     private val phoneMaskRegex = Regex("""(?<!\d)(1[3-9]\d)[ -]?\d{4}[ -]?(\d{4})(?!\d)""")
     private val standaloneMaskedCardRegex = Regex("""^[\u4e00-\u9fa5A-Za-z]{2,16}(?:银行)?(?:储蓄卡|借记卡|信用卡)\(\*{4}\)$""")
+    private val unicodeAmountSign = Regex("""^([−－＋])(?=\s*(?:¥|\d|$))""")
     private val loneSignRegex = Regex("""^[+-]$""")
     private val loneCurrencyRegex = Regex("""^[+-]?\s*¥$""")
     private val pureIntegerRegex = Regex("""^\d{1,9}$""")
@@ -105,8 +106,11 @@ object WeChatPaymentParser {
     private val unsignedIntDotRegex = Regex("""^\d+\.$""")
     private val splitIntDotRegex = Regex("""^[+-]?\s*¥?\s*\d+\.$""")
     private val splitFractionRegex = Regex("""^\d{1,2}(?:元)?$""")
-    internal val currencyAmountRegex = Regex("""([+-])?\s*¥\s*(\d+(?:\.\d{1,2})?)""")
-    internal val yuanAmountRegex = Regex("""([+-])?\s*(\d+(?:\.\d{1,2})?)\s*元""")
+    private const val GROUPED_INTEGER = """\d{1,3}(?:[,，]\d{3})+"""
+    private const val MONEY_VALUE = """(?:$GROUPED_INTEGER|\d+)(?:\.\d{1,2})?"""
+    private val groupedNumberLine = Regex("""^[+-]?\s*¥?\s*$GROUPED_INTEGER(?:\.\d{0,2})?\s*元?$""")
+    internal val currencyAmountRegex = Regex("""([+-])?\s*¥\s*($MONEY_VALUE)(?![\d.]|[,，]\d)""")
+    internal val yuanAmountRegex = Regex("""(?<![\d.,，])([+-])?\s*($MONEY_VALUE)\s*元""")
     internal val standaloneAmountRegex = Regex("""^([+-])?\s*¥?\s*(\d+\.\d{1,2})$""")
     internal val positiveIncomeHeaderRegex = Regex("""^\+\s*¥?\s*\d+(?:\.\d{1,2})\s*元?$""")
     internal val negativeHeaderAmountRegex = Regex("""^-\s*¥?\s*\d+(?:\.\d{1,2})\s*元?$""")
@@ -147,10 +151,11 @@ object WeChatPaymentParser {
         "全额退款", "部分退款", "退款已到账", "退款到账",
         "已退回零钱", "已退回零钱通", "已退回银行卡", "已退回余额",
     )
-    private val pendingRefundMarkers = listOf(
+    private val unsettledRefundMarkers = listOf(
+        "退款失败", "退款已取消", "退款已关闭",
         "退款中", "退款处理中", "退款申请中", "退款受理中", "退款审核中", "售后处理中",
     )
-    private val refundMarkers = settledRefundMarkers + pendingRefundMarkers + listOf(
+    private val refundMarkers = settledRefundMarkers + unsettledRefundMarkers + listOf(
         "退款金额", "退回金额", "退款详情", "售后详情", "退款单号", "退款时间",
         "退款至", "退回至", "退款商品", "-退款", "退款-",
     )
@@ -240,7 +245,7 @@ object WeChatPaymentParser {
     )
     private val actualPaidLabels = listOf("实付金额", "实际支付", "付款金额", "实付")
     private val discountOrNonPaidLabels = listOf(
-        "优惠", "立减", "折扣", "满减", "满减券", "提现券", "红包抵扣", "券抵扣", "代金券",
+        "优惠", "立减", "折扣", "满减", "共计省", "合计省", "已省", "立省", "共省", "提现券", "红包抵扣", "券抵扣", "代金券",
         "零钱余额", "可用余额", "账户余额", "原价", "订单金额", "商品金额", "商品总额", "总价", "服务费", "手续费",
     )
     private val discountSummaryLabels = listOf(
@@ -374,7 +379,7 @@ object WeChatPaymentParser {
                 joinedText.contains("退款时间") ||
                 joinedText.contains("退款至") ||
                 joinedText.contains("退回至")
-            if (!hasSettledRefund || !isRefundDetail) {
+            if (!hasSettledRefund || !isRefundDetail || unsettledRefundMarkers.any { joinedText.contains(it) }) {
                 return WeChatParseOutcome.Ignored("refund_not_expense")
             }
             if (!allowHistoryDetail) {
@@ -913,8 +918,17 @@ object WeChatPaymentParser {
         return masked
     }
 
+    private fun String.withoutGrouping() = replace(",", "").replace("，", "")
+
     internal fun healAndMaskLines(rawLines: List<String>): List<String> {
-        val cleaned = rawLines.map(::normalizeLine).filter { it.isNotEmpty() }
+        val cleaned = rawLines.mapNotNull { raw ->
+            val line = unicodeAmountSign.replace(normalizeLine(raw)) { if (it.value == "＋") "+" else "-" }
+            when {
+                line.isEmpty() -> null
+                (',' in line || '，' in line) && groupedNumberLine.matches(line) -> line.withoutGrouping()
+                else -> line
+            }
+        }
         if (cleaned.isEmpty()) return emptyList()
 
         val merged = ArrayList<String>(cleaned.size)
@@ -925,6 +939,13 @@ object WeChatPaymentParser {
             val afterNext = cleaned.getOrNull(i + 2)
             val afterAfterNext = cleaned.getOrNull(i + 3)
             val afterAfterAfterNext = cleaned.getOrNull(i + 4)
+            if (next == "." && signedCurrencyIntegerRegex.matches(current) &&
+                (afterNext == null || !splitFractionRegex.matches(afterNext))) {
+                // A broken fractional part must never turn into an exact whole-yuan payment.
+                merged += "$current."
+                i += 2
+                continue
+            }
             if (next != null && loneSignRegex.matches(current)) {
                 if (afterNext != null &&
                     afterAfterNext != null &&
@@ -962,7 +983,7 @@ object WeChatPaymentParser {
                     i += 4
                     continue
                 }
-                if (afterNext != null && loneCurrencyRegex.matches(next) && amountBodyOnlyRegex.matches(afterNext)) {
+                if (afterNext != null && loneCurrencyRegex.matches(next) && amountBodyOnlyRegex.matches(afterNext) && afterAfterNext != ".") {
                     merged += "${current}¥$afterNext"
                     i += 3
                     continue
@@ -994,7 +1015,7 @@ object WeChatPaymentParser {
                     i += 3
                     continue
                 }
-                if (amountBodyOnlyRegex.matches(next)) {
+                if (amountBodyOnlyRegex.matches(next) && afterNext != ".") {
                     merged += "${current.replace(" ", "")}$next"
                     i += 2
                     continue
@@ -1046,7 +1067,7 @@ object WeChatPaymentParser {
         fun isNonPaid(line: String): Boolean =
             isDiscountLine(line) || extraDiscountKeywords.any { line.contains(it) }
         fun isProtectedPaidLine(line: String): Boolean =
-            customActualPaidLabels.any { line.startsWith(it) } ||
+            (!isNonPaid(line) && customActualPaidLabels.any { line.startsWith(it) }) ||
                 expenseSummaryHeaderRegex.matches(line) ||
                 incomeSummaryHeaderRegex.matches(line)
 
@@ -1093,6 +1114,15 @@ object WeChatPaymentParser {
             val matchedLabel = customActualPaidLabels.firstOrNull { line.startsWith(it) }
             if (matchedLabel != null) {
                 val remainder = line.removePrefix(matchedLabel).trimStart(':', '：', ' ')
+                if (isNonPaid(line)) {
+                    // "实付 ¥88.50（已优惠）" carries a payment, "合计优惠 ¥12.00" does not.
+                    val amount = currencyAmountRegex.matchAt(remainder, 0) ?: yuanAmountRegex.matchAt(remainder, 0)
+                    if (amount != null) {
+                        parseAmountCandidatesInLine(amount.value, allowNegativeExpense, allowPositiveIncome)
+                            .singleOrNull()?.let { return it to AmountExtractionStatus.EXACT }
+                    }
+                    continue
+                }
                 parseAmountCandidatesInLine(remainder, allowNegativeExpense, allowPositiveIncome).singleOrNull()?.let { minor ->
                     if (minor > 0L) return minor to AmountExtractionStatus.EXACT
                 }
@@ -1282,21 +1312,21 @@ object WeChatPaymentParser {
         val results = ArrayList<Long>()
         currencyAmountRegex.findAll(line).forEach { m ->
             if (signAllowed(m.groupValues[1])) {
-                parseMinor(m.groupValues[2])?.let(results::add)
+                parseMinor(m.groupValues[2].withoutGrouping())?.let(results::add)
             }
         }
         if (results.isNotEmpty()) return results
 
         yuanAmountRegex.findAll(line).forEach { m ->
             if (signAllowed(m.groupValues[1])) {
-                parseMinor(m.groupValues[2])?.let(results::add)
+                parseMinor(m.groupValues[2].withoutGrouping())?.let(results::add)
             }
         }
         if (results.isNotEmpty()) return results
 
         standaloneAmountRegex.matchEntire(line)?.let { m ->
             if (signAllowed(m.groupValues[1])) {
-                parseMinor(m.groupValues[2])?.let(results::add)
+                parseMinor(m.groupValues[2].withoutGrouping())?.let(results::add)
             }
         }
         return results
@@ -1969,49 +1999,36 @@ object WeChatPaymentParser {
         val ordered = candidates.sortedByDescending { it.priority }
         for ((priority, matchedLabel, line) in ordered) {
             if (requireMatchedLabel && priority <= 0) continue
-            fullDateTimeSecRegex.find(line)?.let { m ->
+            val full = fullDateTimeSecRegex.find(line) ?: cnDateTimeRegex.find(line)
+            if (full != null) {
                 parseDateTime(
-                    year = m.groupValues[1].toInt(),
-                    month = m.groupValues[2].toInt(),
-                    day = m.groupValues[3].toInt(),
-                    hour = m.groupValues[4].toInt(),
-                    minute = m.groupValues[5].toInt(),
-                    second = m.groupValues[6].toIntOrNull() ?: 0,
+                    year = full.groupValues[1].toInt(),
+                    month = full.groupValues[2].toInt(),
+                    day = full.groupValues[3].toInt(),
+                    hour = full.groupValues[4].toInt(),
+                    minute = full.groupValues[5].toInt(),
+                    second = full.groupValues[6].toIntOrNull() ?: 0,
                     zone = zone,
                 )?.let { epochMs ->
                     return ExtractedOccurredAt(
                         epochMs = epochMs,
                         evidenced = true,
-                        hasSeconds = m.groupValues[6].isNotEmpty(),
+                        hasSeconds = full.groupValues[6].isNotEmpty(),
                         matchedLabel = matchedLabel,
                     )
                 }
-            }
-            cnDateTimeRegex.find(line)?.let { m ->
-                parseDateTime(
-                    year = m.groupValues[1].toInt(),
-                    month = m.groupValues[2].toInt(),
-                    day = m.groupValues[3].toInt(),
-                    hour = m.groupValues[4].toInt(),
-                    minute = m.groupValues[5].toInt(),
-                    second = m.groupValues[6].toIntOrNull() ?: 0,
-                    zone = zone,
-                )?.let { epochMs ->
-                    return ExtractedOccurredAt(
-                        epochMs = epochMs,
-                        evidenced = true,
-                        hasSeconds = m.groupValues[6].isNotEmpty(),
-                        matchedLabel = matchedLabel,
-                    )
-                }
+                continue
             }
             if (priority > 0) {
                 shortDateTimeRegex.find(line)?.let { m ->
-                    val captureYear = Instant.ofEpochMilli(capturedAtEpochMs).atZone(zone).year
+                    val capture = Instant.ofEpochMilli(capturedAtEpochMs).atZone(zone)
+                    val month = m.groupValues[1].toInt()
+                    val day = m.groupValues[2].toInt()
+                    val previousYear = month > capture.monthValue || month == capture.monthValue && day > capture.dayOfMonth
                     parseDateTime(
-                        year = captureYear,
-                        month = m.groupValues[1].toInt(),
-                        day = m.groupValues[2].toInt(),
+                        year = if (previousYear) capture.year - 1 else capture.year,
+                        month = month,
+                        day = day,
                         hour = m.groupValues[3].toInt(),
                         minute = m.groupValues[4].toInt(),
                         second = m.groupValues[5].toIntOrNull() ?: 0,

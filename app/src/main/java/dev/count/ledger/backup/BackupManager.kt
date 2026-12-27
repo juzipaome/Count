@@ -14,6 +14,7 @@ import dev.count.ledger.automation.parseStrictJsonObject
 import dev.count.ledger.data.BackupMetadata
 import dev.count.ledger.data.FoundationRepository
 import dev.count.ledger.data.LedgerDatabase
+import dev.count.ledger.data.RECURRING_KEY_PREFIX
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -1370,6 +1371,30 @@ class BackupManager(
         )
     }
 
+    internal suspend fun validateRecurringLinks(db: LedgerDatabase) {
+        val rules = db.foundation().allRuleVersions().associateBy { it.id to it.revision }
+        for (rule in rules.values) {
+            val next = rule.nextDay?.let(java.time.LocalDate::ofEpochDay) ?: continue
+            check(rule.nextDate(next) == next) { "周期规则的下次执行日期无效" }
+        }
+        db.openHelper.readableDatabase.query(
+            """SELECT o.rule_id, o.revision, o.planned_day, o.period, t.id IS expected.id AS matches_bill
+               FROM recurring_occurrence o LEFT JOIN business_transaction t ON t.id=o.transaction_id
+               LEFT JOIN business_transaction expected ON expected.operation_key='$RECURRING_KEY_PREFIX' || o.rule_id || ':' || o.period""",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val rule = requireNotNull(rules[cursor.getString(0) to cursor.getLong(1)]) { "周期记录缺少规则" }
+                val day = java.time.LocalDate.ofEpochDay(cursor.getLong(2))
+                val period = cursor.getString(3)
+                check(rule.nextDate(day) == day && rule.period(day) == period) { "周期记录与规则日期不符" }
+                // Permanently deleted bills intentionally leave their posted occurrence behind.
+                check(cursor.getInt(4) == 1) {
+                    "周期记录关联了错误的账单"
+                }
+            }
+        }
+    }
+
     private suspend fun validateAndNormalizeIsolatedDb(db: LedgerDatabase) {
         val writable = db.openHelper.writableDatabase
         writable.query("PRAGMA integrity_check").use { cursor ->
@@ -1484,6 +1509,7 @@ class BackupManager(
             check(cursor.moveToFirst() && cursor.getLong(0) == 0L) { "备份表 business_transaction 包含无效经纬度或超出有效范围" }
         }
 
+        validateRecurringLinks(db)
         val accountRows = db.foundation().accountRows().first()
         val accountIds = HashSet<Long>(accountRows.size)
         for (row in accountRows) {

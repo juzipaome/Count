@@ -234,13 +234,9 @@ internal class AiService(
                 val prepared = repo.recognition.prepareAiDraft(taskId, config, transfer) ?: return@launch
                 val payload = prepared.second.body.toString()
                 val answer = request(config, ledger, prepared.second.body) {
-                    val stillValid = current() && if (transfer != null) {
-                        repo.recognition.pendingVersion(taskId) == prepared.first
-                    } else {
-                        val fresh = repo.recognition.prepareAiDraft(taskId, config, null)
-                        fresh != null && fresh.first >= prepared.first && prepared.second.sameCandidates(fresh.second)
-                    }
-                    stillValid && reserveDraft(ledger, taskId, payload)
+                    val fresh = if (current()) repo.recognition.prepareAiDraft(taskId, config, transfer) else null
+                    fresh != null && fresh.first >= prepared.first && prepared.second.sameCandidates(fresh.second) &&
+                        current() && reserveDraft(ledger, taskId, payload)
                 }
                 if (!current()) return@launch
                 app.writeGate.withWriteAccess {
@@ -287,7 +283,8 @@ internal class AiService(
         val epoch = revision
         return withContext(Dispatchers.IO) {
             requests.withLock {
-                fun allowed() = epoch == revision && enabled(ledger) && bound(config, ledger)
+                fun allowed() = epoch == revision && enabled(ledger) && bound(config, ledger) &&
+                    (monthly == null || prefs.getBoolean("monthly", false))
                 if (!allowed() || config != repository().aiConfig()) throw AiFailure("服务已关闭或设置已变化")
                 val manager = if (config.wifiOnly) app.getSystemService(ConnectivityManager::class.java) else null
                 val wifi = if (config.wifiOnly) manager?.activeNetwork ?: throw AiFailure("已设置仅在 WLAN 下使用") else null
@@ -372,7 +369,8 @@ internal class AiService(
                 val choice = json.optJSONArray("choices")?.optJSONObject(0)
                     ?: throw AiFailure("服务响应缺少模型回答，请检查接口兼容性")
                 val answer = choice.optJSONObject("message")?.opt("content") as? String
-                if (answer.isNullOrBlank() || choice.optString("finish_reason") == "length") throw AiFailure("服务未返回完整内容")
+                val reason = normalizeFinishReason(choice.opt("finish_reason") as? String)
+                if (answer.isNullOrBlank() || reason == "length" || reason == "content_filter") throw AiFailure("服务未返回完整内容")
                 if (review && !choice.isNull("finish_reason") && choice.optString("finish_reason") != "stop")
                     throw AiFailure("模型未正常完成回答，本批未检查。重试可能重复计费")
                 val usage = json.optJSONObject("usage")
@@ -431,7 +429,11 @@ internal class AiService(
         http.setFixedLengthStreamingMode(bytes.size)
         if (!isActive()) throw CancellationException()
         if (!allowed()) throw AiFailure("请求已取消")
-        http.outputStream.use { it.write(bytes) }
+        http.outputStream.use {
+            if (!isActive()) throw CancellationException()
+            if (!allowed()) throw AiFailure("请求已取消")
+            it.write(bytes)
+        }
         checkProviderStatus(http.responseCode)
         return http.inputStream.bufferedReader().use { reader ->
             if (stream != null && http.contentType.orEmpty().startsWith("text/event-stream", ignoreCase = true))
@@ -451,6 +453,13 @@ internal class AiService(
     }
 }
 
+internal fun parseSseDataLine(line: String): String? =
+    line.trim().takeIf { it.startsWith("data:") }?.substring(5)?.trim()?.takeIf { it.isNotEmpty() }
+
+internal fun normalizeFinishReason(reason: String?): String? = reason?.trim()?.takeIf { it.isNotEmpty() }
+
+internal fun isIncompleteFinishReason(reason: String?) = reason != null && reason != "stop"
+
 internal fun readAiStream(
     reader: java.io.Reader,
     allowed: () -> Boolean,
@@ -462,20 +471,30 @@ internal fun readAiStream(
     var usage: JSONObject? = null
     var finished = false
     var size = 0
+    // Check network policy before each buffered read and before publishing each event.
+    val buffer = CharArray(4096)
+    var count = 0
+    var index = 0
     while (true) {
         if (!isActive()) throw CancellationException()
-        if (!allowed()) throw AiFailure("请求已取消")
-        val ch = reader.read()
+        if (index >= count) {
+            if (!allowed()) throw AiFailure("请求已取消")
+            count = reader.read(buffer)
+            index = 0
+            if (count == 0) continue
+        }
+        val ch = if (count < 0) -1 else buffer[index++].code
         if (++size > 524288 || line.length > 65536) throw AiFailure("响应过长")
         if (ch == -1 && line.isEmpty()) break
         if (ch != -1 && ch != 10) {
             line.append(ch.toChar())
             continue
         }
-        val event = line.toString().trim()
+        val data = parseSseDataLine(line.toString())
         line.clear()
-        if (!event.startsWith("data:")) continue
-        val data = event.substring(5).trim()
+        if (data == null) continue
+        if (!isActive()) throw CancellationException()
+        if (!allowed()) throw AiFailure("请求已取消")
         if (data == "[DONE]") { finished = true; break }
         val part = JSONObject(data)
         if (!part.isNull("error")) throw AiFailure("分析服务中断")
@@ -487,8 +506,8 @@ internal fun readAiStream(
             if (text.length > 32768) throw AiFailure("回答过长")
             update(text.toString())
         }
-        val reason = choice.opt("finish_reason") as? String
-        if (reason != null && reason != "stop") throw AiFailure("回答未完成")
+        val reason = normalizeFinishReason(choice.opt("finish_reason") as? String)
+        if (isIncompleteFinishReason(reason)) throw AiFailure("回答未完成")
         if (reason == "stop") finished = true
     }
     if (!finished || text.isBlank()) throw AiFailure("分析响应不完整")

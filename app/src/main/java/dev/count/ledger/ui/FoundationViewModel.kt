@@ -1069,7 +1069,7 @@ class FoundationViewModel(
         action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
             repository.ledger.editManual(id, version, draft, opening, settlements, targetType)
         }
-    suspend fun adjustmentBeforeBalance(accountId: Long, at: Long, transactionId: Long, excludedEntryId: Long,
+    suspend fun adjustmentBeforeBalance(accountId: Long, at: Long, transactionId: Long?, excludedEntryId: Long?,
                                         opening: OpeningConfirmation? = null) =
         repository.ledger.adjustmentBeforeBalance(accountId, at, transactionId, excludedEntryId, opening)
     fun editTransfer(id: Long, version: Long, draft: TransferDraft, openings: Map<Long, OpeningConfirmation>, done: () -> Unit) =

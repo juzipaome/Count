@@ -86,6 +86,7 @@ data class AdjustmentDraft(
     val utcOffsetMin: Int,
     val note: String? = null,
     val timePrecision: String = "MINUTE",
+    val targetBalance: Long? = null,
 )
 data class AdjustmentEditDraft(
     val accountId: Long,
@@ -193,6 +194,7 @@ data class AccountHistoryResult(
 private val deletableManualTypes = setOf("EXPENSE", "INCOME", "TRANSFER", "ADJUSTMENT",
     "REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")
 internal val editableSources = setOf("MANUAL", "AUTOMATION", "IMPORT")
+private val candidateStates = setOf("SUSPENDED", "CONFLICT")
 internal val receiptTypes = setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -323,8 +325,9 @@ class LedgerRepository(private val database: LedgerDatabase) {
         requireNotNull(dao.balanceSource(accountId)) { "账户不存在" }.balance(asOf)
     }
 
-    suspend fun adjustmentBeforeBalance(accountId: Long, occurredAt: Long, transactionId: Long, excludedEntryId: Long,
+    suspend fun adjustmentBeforeBalance(accountId: Long, occurredAt: Long, transactionId: Long? = null, excludedEntryId: Long? = null,
                                         opening: OpeningConfirmation? = null): Long? = database.withTransaction {
+        require((transactionId == null) == (excludedEntryId == null)) { "调整账单和流水须同时指定" }
         val source = requireNotNull(dao.balanceSource(accountId)) { "账户不存在" }
         val account = source.row.checked()
         if (opening != null) {
@@ -332,7 +335,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
                 opening.openingAt < account.openingAt && opening.openingAt <= occurredAt) { "新期初无效" }
         }
         source.balance(occurredAt, excludedEntryId, opening?.openingAt, opening?.openingMinor,
-            transactionId to excludedEntryId)
+            transactionId?.let { it to requireNotNull(excludedEntryId) })
     }
 
     suspend fun detail(id: Long): TransactionDetail? = database.withTransaction {
@@ -522,7 +525,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val from = fromExpenseId?.takeIf { it != expenseId }?.let { requireNotNull(dao.liveTransaction(it)?.checked()) { "原分配消费已删除" } }
         check(receipt.version == receiptVersion && expense.version == expenseVersion) { "账单已变化，请重新打开" }
         check(from == null || from.version == fromExpenseVersion && from.type == "EXPENSE") { "原分配消费已变化" }
-        require(receipt.source in editableSources && receipt.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT") &&
+        require(receipt.source in editableSources && receipt.type in receiptTypes &&
             expense.source in editableSources && expense.type == "EXPENSE" &&
             amountMinor > 0) { "分配端点或金额无效" }
         val entry = dao.entries(receiptId).single()
@@ -552,7 +555,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val receipt = requireNotNull(dao.liveTransaction(receiptId)?.checked()) { "到账不存在或已删除" }
         val expense = requireNotNull(dao.liveTransaction(expenseId)?.checked()) { "消费不存在或已删除" }
         check(receipt.version == receiptVersion && expense.version == expenseVersion) { "账单已变化，请重新打开" }
-        require(receipt.source in editableSources && receipt.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT") &&
+        require(receipt.source in editableSources && receipt.type in receiptTypes &&
             expense.source in editableSources && expense.type == "EXPENSE") { "分配端点无效" }
         check(dao.removeAllocation(receiptId, expenseId) == 1) { "有效分配不存在" }
         val now = System.currentTimeMillis()
@@ -598,12 +601,12 @@ class LedgerRepository(private val database: LedgerDatabase) {
     suspend fun retryCandidates(receiptId: Long, receiptVersion: Long) = database.withTransaction {
         val receipt = requireNotNull(dao.liveTransaction(receiptId)?.checked()) { "到账不存在或已删除" }
         check(receipt.version == receiptVersion) { "到账已变化，请重新打开" }
-        require(receipt.source in editableSources && receipt.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")) { "到账类型无效" }
+        require(receipt.source in editableSources && receipt.type in receiptTypes) { "到账类型无效" }
         check(dao.entries(receiptId).single().let { it.role == "SINGLE" && it.deltaMinor == receipt.settlementMinor && it.deltaMinor > 0 }) { "到账流水异常" }
-        check(dao.allocationsForReceipt(receiptId).map { it.checked() }.any { it.linkState in setOf("SUSPENDED", "CONFLICT") }) { "没有待处理候选" }
-        reconcileCandidates(receiptId)
+        check(dao.allocationsForReceipt(receiptId).map { it.checked() }.any { it.linkState in candidateStates }) { "没有待处理候选" }
+        val affectedExpenses = reconcileCandidates(receiptId)
         check(dao.bumpVersion(receiptId, receiptVersion, Math.addExact(receiptVersion, 1), System.currentTimeMillis()) == 1) { "到账已变化" }
-        validateExpenseComponents(dao.affectedExpenseIds(receiptId))
+        validateExpenseComponents(affectedExpenses)
     }
 
     suspend fun abandonCandidate(receiptId: Long, receiptVersion: Long, expenseId: Long,
@@ -611,7 +614,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val receipt = requireNotNull(dao.liveTransaction(receiptId)?.checked()) { "到账不存在或已删除" }
         val expense = requireNotNull(dao.originalTransaction(expenseId)?.checked()) { "消费不存在" }
         check(receipt.version == receiptVersion && expense.version == expenseVersion) { "账单已变化，请重新打开" }
-        require(receipt.source in editableSources && receipt.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT") &&
+        require(receipt.source in editableSources && receipt.type in receiptTypes &&
             expense.source in editableSources && expense.type == "EXPENSE") { "分配端点无效" }
         check(dao.abandonCandidate(receiptId, expenseId) == 1) { "候选已变化" }
         val now = System.currentTimeMillis()
@@ -626,7 +629,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         val from = requireNotNull(dao.originalTransaction(fromId)?.checked()) { "候选消费不存在" }
         val target = requireNotNull(dao.liveTransaction(targetId)?.checked()) { "目标消费不存在或已删除" }
         check(receipt.version == receiptVersion && from.version == fromVersion && target.version == targetVersion) { "账单已变化，请重新打开" }
-        require(receipt.source in editableSources && receipt.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT") &&
+        require(receipt.source in editableSources && receipt.type in receiptTypes &&
             from.source in editableSources && from.type == "EXPENSE" && target.source in editableSources && target.type == "EXPENSE" &&
             amount > 0) { "目标消费或金额无效" }
         check(dao.entries(receiptId).single().let { it.role == "SINGLE" && it.deltaMinor == receipt.settlementMinor && it.deltaMinor > 0 }) { "到账流水异常" }
@@ -640,12 +643,12 @@ class LedgerRepository(private val database: LedgerDatabase) {
             check(dao.abandonCandidate(receiptId, fromId) == 1) { "候选已变化" }
             dao.insertAllocation(ConsumptionAllocation(receiptId, targetId, amount, "CONFLICT"))
         }
-        reconcileCandidates(receiptId)
+        val affectedExpenses = reconcileCandidates(receiptId)
         val now = System.currentTimeMillis()
         check(dao.bumpVersion(receiptId, receiptVersion, Math.addExact(receiptVersion, 1), now) == 1 &&
             dao.bumpOriginalVersion(fromId, fromVersion, Math.addExact(fromVersion, 1), now) == 1 &&
             (fromId == targetId || dao.bumpVersion(targetId, targetVersion, Math.addExact(targetVersion, 1), now) == 1)) { "账单已变化" }
-        validateExpenseComponents(dao.affectedExpenseIds(receiptId) + fromId)
+        validateExpenseComponents(affectedExpenses + fromId)
     }
 
     suspend fun receiptImpact(expenseId: Long): List<ReceiptImpact> = database.withTransaction {
@@ -791,10 +794,10 @@ class LedgerRepository(private val database: LedgerDatabase) {
                     rebindIdentitiesOnRestore(recognitionDao, task, id)
                 }
         }
-        val affectedReceipts = dao.affectedReceiptIds(id)
-        affectedReceipts.forEach { reconcileCandidates(it) }
+        // Restoring one expense can also reactivate other allocations on the same receipt.
+        val affectedExpenses = dao.affectedReceiptIds(id).flatMap { reconcileCandidates(it) }
         accounts.forEach { requireNotNull(dao.balanceSource(it)).balance(Long.MAX_VALUE) }
-        validateExpenseComponents(dao.affectedExpenseIds(id) + id)
+        validateExpenseComponents(affectedExpenses + id)
     }
 
     internal fun liftTaskTradeIds(task: RecognitionTask, payload: AutomationDraftPayload): AutomationDraftPayload {
@@ -1053,7 +1056,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         check(!dao.hasFeeDependents(id)) { "仍有其他账单引用此账单，不能永久删除" }
         val affectedExpenses = dao.affectedExpenseIds(id)
         val affectedReceipts = dao.affectedReceiptIds(id)
-        if (transaction.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")) {
+        if (transaction.type in receiptTypes) {
             check(affectedReceipts.isEmpty()) { "到账仍有关联候选，请先明确处理分配" }
         }
         run {
@@ -1156,14 +1159,14 @@ class LedgerRepository(private val database: LedgerDatabase) {
         require(eligibleCount > 0) { "所选账单均不支持修改收支或预算计入设置" }
     }
 
-    private suspend fun reconcileCandidates(receiptId: Long) {
+    private suspend fun reconcileCandidates(receiptId: Long): List<Long> {
         val rows = dao.allocationsForReceipt(receiptId).map { it.checked() }
-        if (rows.isEmpty()) return
+        if (rows.isEmpty()) return emptyList()
         val source = requireNotNull(dao.originalTransaction(receiptId)?.checked()) { "到账不存在" }
-        val validReceiptType = source.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")
+        val validReceiptType = source.type in receiptTypes
         fun legal(row: AllocationRow) = validReceiptType && row.expenseType == "EXPENSE" &&
             row.amountMinor > 0 &&
-            (source.type !in setOf("REIMBURSEMENT", "AA_RECEIPT") || row.hasSettlementCase)
+            (source.type != "REIMBURSEMENT" && source.type != "AA_RECEIPT" || row.hasSettlementCase)
         var remaining = receiptCapacity(source)
         rows.filter { it.linkState == "ACTIVE" && !it.receiptDeleted && !it.expenseDeleted }.forEach {
             check(legal(it)) {
@@ -1172,19 +1175,22 @@ class LedgerRepository(private val database: LedgerDatabase) {
             remaining = Math.subtractExact(remaining, it.amountMinor)
             check(remaining >= 0) { "到账有效分配超出实收" }
         }
-        val candidates = rows.filter { it.linkState in setOf("SUSPENDED", "CONFLICT") }
-        val legal = candidates.filter(::legal)
-        var available = remaining
+        val candidates = rows.filter { it.linkState in candidateStates }
         var sufficient = true
-        legal.forEach {
-            if (it.amountMinor > available) sufficient = false
-            else available = Math.subtractExact(available, it.amountMinor)
+        for (row in candidates) {
+            if (!legal(row)) continue
+            if (row.amountMinor > remaining) {
+                sufficient = false
+                break
+            }
+            remaining = Math.subtractExact(remaining, row.amountMinor)
         }
         candidates.forEach { row ->
             val state = if (source.isDeleted || row.expenseDeleted) "SUSPENDED"
-                else if (row in legal && sufficient) "ACTIVE" else "CONFLICT"
+                else if (sufficient && legal(row)) "ACTIVE" else "CONFLICT"
             check(dao.setCandidateState(receiptId, row.expenseId, state) == 1) { "分配候选已更新" }
         }
+        return rows.map { it.expenseId }
     }
 
     private suspend fun validateExpenseComponents(ids: Collection<Long>) {
@@ -1373,7 +1379,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
     }
 
     private suspend fun validateReceiptDraft(draft: ReceiptDraft, oldAccountId: Long?): Account {
-        require(draft.operationKey.isNotBlank() && draft.type in setOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")) { "到账类型或操作标识无效" }
+        require(draft.operationKey.isNotBlank() && draft.type in receiptTypes) { "到账类型或操作标识无效" }
         require(draft.amount > 0 && draft.utcOffsetMin in -840..840 &&
             draft.timePrecision in listOf("EXACT", "MINUTE", "DAY")) { "到账金额或时间无效" }
         require((draft.expenseId == null && draft.allocatedMinor == null) ||
@@ -1686,6 +1692,10 @@ class LedgerRepository(private val database: LedgerDatabase) {
         }
         require(!account.archived) { "请选择启用的账户" }
         moveOpeningIfRequired(account, draft.occurredAt, opening)
+        draft.targetBalance?.let { target ->
+            val before = requireNotNull(dao.balanceSource(account.id)?.balance(draft.occurredAt)) { "调整前余额未知" }
+            check(Math.subtractExact(target, before) == draft.delta) { "该时点余额已变化，请重新确认调整金额" }
+        }
         val id = dao.insertTransaction(value)
         dao.insertEntry(AccountEntry(transactionId = id, accountId = account.id, role = "SINGLE", deltaMinor = draft.delta))
         requireNotNull(dao.balanceSource(account.id)).balance(Long.MAX_VALUE)

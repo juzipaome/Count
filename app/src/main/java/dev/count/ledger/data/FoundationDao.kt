@@ -58,6 +58,9 @@ interface FoundationDao {
         ORDER BY status, start_day, id""")
     fun recurringRules(): Flow<List<RecurringRule>>
 
+    @Query("SELECT * FROM recurring_rule")
+    suspend fun allRuleVersions(): List<RecurringRule>
+
     @Query("SELECT * FROM recurring_rule WHERE id = :id ORDER BY revision DESC LIMIT 1")
     suspend fun latestRule(id: String): RecurringRule?
 
@@ -102,7 +105,9 @@ interface FoundationDao {
             (o.state IN ('DRAFT','MISSED','REVIEW') AND o.planned_day=:day
                 AND r.direction=:direction AND r.amount_minor=:amount)
             OR (o.state='POSTED' AND t.type=:direction AND t.settlement_minor=:amount
-                AND t.occurred_at>=:start AND t.occurred_at<:end))
+                AND ((t.occurred_at>=:start AND t.occurred_at<:end)
+                    OR (t.occurred_at>=:day*86400000-t.utc_offset_min*60000
+                        AND t.occurred_at<(:day+1)*86400000-t.utc_offset_min*60000))))
         ORDER BY o.rule_id, o.planned_day""")
     suspend fun matchingOccurrences(exclude: String?, direction: String, amount: Long,
                                     day: Long, start: Long, end: Long): List<RecurringOccurrence>

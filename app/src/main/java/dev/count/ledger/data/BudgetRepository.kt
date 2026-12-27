@@ -46,9 +46,15 @@ class BudgetRepository(private val database: LedgerDatabase) {
             if (active.isEmpty()) return@flatMapLatest flowOf(emptyList<BudgetProgress>())
             val from = if (endExclusive == null) active.minOf { it.second.startDate } else start.toString()
             val until = endExclusive?.toString() ?: active.maxOf { it.second.endDate }
-            combine(dao.expenses(from, until), database.foundation().categories()) { expenses, categories ->
+            val tags = if (active.any { it.first.scopeType == "TAG" }) database.ledger().observeLiveTransactionTags()
+                else flowOf(emptyList())
+            combine(dao.expenses(from, until), database.foundation().categories(), tags) { expenses, categories, links ->
                 active.map { (plan, period) ->
-                    calculateProgress(plan, period, expenses, categories, includeEvidence)
+                    val scoped = if (plan.scopeType == "TAG") {
+                        val ids = links.filter { it.tagId == plan.tagId }.mapTo(hashSetOf()) { it.transactionId }
+                        expenses.filter { it.expenseId in ids }
+                    } else expenses
+                    calculateProgress(plan, period, scoped, categories, includeEvidence)
                 }
             }
         }
@@ -87,9 +93,10 @@ class BudgetRepository(private val database: LedgerDatabase) {
     suspend fun save(original: BudgetPlan?, name: String, scope: String,
         categoryId: Long?, cycle: String, start: LocalDate, end: LocalDate, amount: String) = database.withTransaction {
         require(name.isNotBlank()) { "请填写预算名称" }
-        require(scope == "TOTAL" || scope == "CATEGORY") { "预算范围无效" }
+        // Existing tag budgets keep their tag. Creation stays limited to total and category.
+        require(scope == "TOTAL" || scope == "CATEGORY" || (scope == "TAG" && original?.tagId != null)) { "预算范围无效" }
         require(cycle == "MONTH" || cycle == "CUSTOM") { "预算周期无效" }
-        require((scope == "TOTAL" && categoryId == null) || (scope == "CATEGORY" && categoryId != null)) { "请选择支出分类" }
+        require((scope == "CATEGORY") == (categoryId != null)) { "请选择支出分类" }
         if (categoryId != null) require(database.foundation().category(categoryId)?.direction == "EXPENSE") { "请选择支出分类" }
         val limit = Money.parse(amount)
         require(limit >= 0) { "预算额度不能为负" }

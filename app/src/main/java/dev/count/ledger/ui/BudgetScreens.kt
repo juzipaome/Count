@@ -151,7 +151,6 @@ internal fun BudgetManagement(
     onTogglePin: (BudgetPlan) -> Unit,
 ) {
     val formatAmount: (Long) -> String = { minor -> Money.formatDisplay(minor) }
-    val categoriesById = remember(state.categories) { state.categories.associateBy { it.id } }
     val isDark = LocalCountDarkTheme.current
     val primaryColor = MiuixTheme.colorScheme.primary
     val pinnedRowBg = primaryColor.copy(alpha = if (isDark) 0.09f else 0.045f)
@@ -179,18 +178,11 @@ internal fun BudgetManagement(
                         val isActive = !archived && periods.error == null && active != null
                         val isPinned = isActive && effectivePinnedId == plan.id
                         val showPinnedHighlight = isPinned && state.showHomeBudget
-                        val scopeText = if (plan.scopeType == "TOTAL") "总额"
-                        else plan.categoryId?.let { cid ->
-                            categoriesById[cid]?.let { cat ->
-                                val parent = cat.parentId?.let { pid -> categoriesById[pid]?.name }
-                                if (parent != null) "$parent / ${cat.name}" else cat.name
-                            }
-                        } ?: "分类"
                         val summaryLine1 = when {
                             archived -> "已归档"
                             periods.error != null -> "期间读取失败"
                             active != null -> formatBudgetPeriodLabel(
-                                scopeText = scopeText,
+                                scopeText = plan.scopeLabel(state),
                                 cycle = plan.cycle,
                                 startDate = LocalDate.parse(active.startDate),
                                 endDate = LocalDate.parse(active.endDate).minusDays(1),
@@ -402,6 +394,12 @@ internal fun BudgetManagement(
     }
 }
 
+private fun BudgetPlan.scopeLabel(state: FoundationState) = when (scopeType) {
+    "TOTAL" -> "总额"
+    "TAG" -> state.tags.find { it.id == tagId }?.name ?: "标签"
+    else -> formatCategoryDisplay(state.categories, categoryId, "分类")
+}
+
 @Composable
 internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, today: LocalDate, state: FoundationState,
     busy: Boolean, model: FoundationViewModel, onBack: () -> Unit) {
@@ -447,7 +445,7 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
             ChoiceField("预算周期", cycle, listOf("MONTH" to "每月", "CUSTOM" to "自定义"), modifier = Modifier.testTag("预算周期")) { cycle = it }
         } else Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "范围 / 周期",
-                summary = "${if (scope == "TOTAL") "总额" else formatCategoryDisplay(state.categories, category.toLongOrNull(), "")} · ${if (cycle == "MONTH") "每月" else "自定义"}")
+                summary = "${original.scopeLabel(state)} · ${if (cycle == "MONTH") "每月" else "自定义"}")
         }
         if (error != null) OnTextChanged(amountField) { error = null }
         FormText(amountField, "预算额度", KeyboardType.Decimal)
