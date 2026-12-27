@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,8 +37,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.count.ledger.LedgerApplication
 import dev.count.ledger.backup.BackupInspection
@@ -62,7 +60,6 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
@@ -96,20 +93,20 @@ internal fun BackupSettingsScreen(
     val working = busyLabel != null
 
     var showManualDialog by rememberSaveable { mutableStateOf(false) }
-    var manualPassword by remember { mutableStateOf("") }
-    var manualPasswordConfirm by remember { mutableStateOf("") }
+    val manualPassword = remember { TextFieldState() }
+    val manualPasswordConfirm = remember { TextFieldState() }
     var manualDialogError by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingManualPassword by remember { mutableStateOf<String?>(null) }
     var pendingManualExpectsEncryption by rememberSaveable { mutableStateOf(false) }
     var pendingManualUriAwaitingPassword by rememberSaveable { mutableStateOf<String?>(null) }
 
     var showAutoEncryptDialog by rememberSaveable { mutableStateOf(false) }
-    var autoPassword by remember { mutableStateOf("") }
-    var autoPasswordConfirm by remember { mutableStateOf("") }
+    val autoPassword = remember { TextFieldState() }
+    val autoPasswordConfirm = remember { TextFieldState() }
     var autoDialogError by rememberSaveable { mutableStateOf<String?>(null) }
 
     var pendingRestore by remember { mutableStateOf<PendingRestoreState?>(null) }
-    var restorePassword by remember { mutableStateOf("") }
+    val restorePassword = remember { TextFieldState() }
     var restoreDialogError by remember { mutableStateOf<String?>(null) }
     var restoreHandoffActive by remember { mutableStateOf(false) }
     var showPendingCleanupDialog by rememberSaveable { mutableStateOf(false) }
@@ -134,7 +131,7 @@ internal fun BackupSettingsScreen(
     fun dismissPendingRestore() {
         val current = pendingRestore
         pendingRestore = null
-        restorePassword = ""
+        restorePassword.clearAndForget()
         restoreDialogError = null
         if (!restoreHandoffActive) {
             current?.inspection?.cleanup()
@@ -166,7 +163,7 @@ internal fun BackupSettingsScreen(
                 return@runTask
             }
             val previous = pendingRestore
-            restorePassword = ""
+            restorePassword.clearAndForget()
             restoreDialogError = null
             pendingRestore = PendingRestoreState(
                 inspection = inspection,
@@ -189,8 +186,8 @@ internal fun BackupSettingsScreen(
         }
         if (expectsEncryption && pwd.isNullOrEmpty()) {
             pendingManualUriAwaitingPassword = uri.toString()
-            manualPassword = ""
-            manualPasswordConfirm = ""
+            manualPassword.clearAndForget()
+            manualPasswordConfirm.clearAndForget()
             manualDialogError = "页面已重建，请重新输入加密密码以完成加密备份（取消将中止写入）"
             showManualDialog = true
             return@rememberLauncherForActivityResult
@@ -308,8 +305,8 @@ internal fun BackupSettingsScreen(
                     )
                 },
                 onClick = {
-                    manualPassword = ""
-                    manualPasswordConfirm = ""
+                    manualPassword.clearAndForget()
+                    manualPasswordConfirm.clearAndForget()
                     manualDialogError = null
                     pendingManualUriAwaitingPassword = null
                     pendingManualExpectsEncryption = false
@@ -395,8 +392,8 @@ internal fun BackupSettingsScreen(
                         enabled = !working,
                         onCheckedChange = { checked ->
                             if (checked) {
-                                autoPassword = ""
-                                autoPasswordConfirm = ""
+                                autoPassword.clearAndForget()
+                                autoPasswordConfirm.clearAndForget()
                                 autoDialogError = null
                                 showAutoEncryptDialog = true
                             } else {
@@ -409,8 +406,8 @@ internal fun BackupSettingsScreen(
                     )
                 },
                 onClick = {
-                    autoPassword = ""
-                    autoPasswordConfirm = ""
+                    autoPassword.clearAndForget()
+                    autoPasswordConfirm.clearAndForget()
                     autoDialogError = null
                     showAutoEncryptDialog = true
                 },
@@ -527,8 +524,8 @@ internal fun BackupSettingsScreen(
         onDismissRequest = {
             if (!working) {
                 showManualDialog = false
-                manualPassword = ""
-                manualPasswordConfirm = ""
+                manualPassword.clearAndForget()
+                manualPasswordConfirm.clearAndForget()
                 manualDialogError = null
                 if (completingPendingEncryptedUri != null) {
                     pendingManualUriAwaitingPassword = null
@@ -538,29 +535,17 @@ internal fun BackupSettingsScreen(
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-            TextField(
-                value = manualPassword,
-                onValueChange = {
-                    manualPassword = it
-                    manualDialogError = null
-                },
+            if (manualDialogError != null) OnTextChanged(manualPassword) { manualDialogError = null }
+            CountPasswordField(
+                state = manualPassword,
                 label = if (completingPendingEncryptedUri != null) "加密密码（必填）" else "备份密码（可留空，不加密）",
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth().testTag("输入-手动备份密码"),
             )
-            if (manualPassword.isNotEmpty() || completingPendingEncryptedUri != null) {
-                TextField(
-                    value = manualPasswordConfirm,
-                    onValueChange = {
-                        manualPasswordConfirm = it
-                        manualDialogError = null
-                    },
+            if (manualPassword.text.isNotEmpty() || completingPendingEncryptedUri != null) {
+                if (manualDialogError != null) OnTextChanged(manualPasswordConfirm) { manualDialogError = null }
+                CountPasswordField(
+                    state = manualPasswordConfirm,
                     label = "确认备份密码",
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth().testTag("输入-手动备份确认密码"),
                 )
             }
@@ -573,8 +558,8 @@ internal fun BackupSettingsScreen(
                     enabled = !working,
                     onClick = {
                         showManualDialog = false
-                        manualPassword = ""
-                        manualPasswordConfirm = ""
+                        manualPassword.clearAndForget()
+                        manualPasswordConfirm.clearAndForget()
                         manualDialogError = null
                         pendingManualUriAwaitingPassword = null
                         pendingManualExpectsEncryption = false
@@ -585,7 +570,7 @@ internal fun BackupSettingsScreen(
                 CountDialogButton(
                     text = when {
                         completingPendingEncryptedUri != null -> "开始加密导出"
-                        manualPassword.isEmpty() -> "导出未加密"
+                        manualPassword.text.isEmpty() -> "导出未加密"
                         else -> "加密并选择位置"
                     },
                     enabled = !working,
@@ -593,19 +578,19 @@ internal fun BackupSettingsScreen(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         if (busyLabel != null) return@CountDialogButton
-                        if (completingPendingEncryptedUri != null && manualPassword.isEmpty()) {
+                        if (completingPendingEncryptedUri != null && manualPassword.text.isEmpty()) {
                             manualDialogError = "请输入加密密码，或点取消中止导出"
                             return@CountDialogButton
                         }
-                        if (manualPassword.isNotEmpty() && manualPassword != manualPasswordConfirm) {
+                        if (manualPassword.text.isNotEmpty() && !manualPassword.text.contentEquals(manualPasswordConfirm.text)) {
                             manualDialogError = "两次输入的密码不一致"
                             return@CountDialogButton
                         }
-                        val pwd = manualPassword.takeIf { it.isNotEmpty() }
+                        val pwd = manualPassword.text.toString().takeIf { it.isNotEmpty() }
                         val savedUri = completingPendingEncryptedUri
                         showManualDialog = false
-                        manualPassword = ""
-                        manualPasswordConfirm = ""
+                        manualPassword.clearAndForget()
+                        manualPasswordConfirm.clearAndForget()
                         manualDialogError = null
                         if (savedUri != null) {
                             pendingManualUriAwaitingPassword = null
@@ -635,35 +620,23 @@ internal fun BackupSettingsScreen(
         onDismissRequest = {
             if (!working) {
                 showAutoEncryptDialog = false
-                autoPassword = ""
-                autoPasswordConfirm = ""
+                autoPassword.clearAndForget()
+                autoPasswordConfirm.clearAndForget()
                 autoDialogError = null
             }
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-            TextField(
-                value = autoPassword,
-                onValueChange = {
-                    autoPassword = it
-                    autoDialogError = null
-                },
+            if (autoDialogError != null) OnTextChanged(autoPassword) { autoDialogError = null }
+            CountPasswordField(
+                state = autoPassword,
                 label = "自动备份密码",
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth().testTag("输入-自动备份密码"),
             )
-            TextField(
-                value = autoPasswordConfirm,
-                onValueChange = {
-                    autoPasswordConfirm = it
-                    autoDialogError = null
-                },
+            if (autoDialogError != null) OnTextChanged(autoPasswordConfirm) { autoDialogError = null }
+            CountPasswordField(
+                state = autoPasswordConfirm,
                 label = "确认自动备份密码",
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth().testTag("输入-自动备份确认密码"),
             )
             autoDialogError?.let {
@@ -675,8 +648,8 @@ internal fun BackupSettingsScreen(
                     enabled = !working,
                     onClick = {
                         showAutoEncryptDialog = false
-                        autoPassword = ""
-                        autoPasswordConfirm = ""
+                        autoPassword.clearAndForget()
+                        autoPasswordConfirm.clearAndForget()
                         autoDialogError = null
                     },
                     modifier = Modifier.weight(1f),
@@ -690,10 +663,10 @@ internal fun BackupSettingsScreen(
                     onClick = {
                         if (busyLabel != null) return@CountDialogButton
                         when {
-                            autoPassword.isBlank() -> autoDialogError = "密码不能为空"
-                            autoPassword != autoPasswordConfirm -> autoDialogError = "两次输入的密码不一致"
+                            autoPassword.text.isBlank() -> autoDialogError = "密码不能为空"
+                            !autoPassword.text.contentEquals(autoPasswordConfirm.text) -> autoDialogError = "两次输入的密码不一致"
                             else -> {
-                                val pwdSnapshot = autoPassword
+                                val pwdSnapshot = autoPassword.text.toString()
                                 busyLabel = "正在保存自动备份密码…"
                                 scope.launch {
                                     val saved = try {
@@ -711,8 +684,8 @@ internal fun BackupSettingsScreen(
                                     }
                                     if (saved.isSuccess) {
                                         showAutoEncryptDialog = false
-                                        autoPassword = ""
-                                        autoPasswordConfirm = ""
+                                        autoPassword.clearAndForget()
+                                        autoPasswordConfirm.clearAndForget()
                                         autoDialogError = null
                                         if (saved.getOrDefault(false)) {
                                             app.triggerAutoBackupOnAppOpenIfNeeded()
@@ -746,16 +719,10 @@ internal fun BackupSettingsScreen(
         if (confirmTarget != null) {
             Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                 if (confirmTarget.inspection.manifest.encrypted) {
-                    TextField(
-                        value = restorePassword,
-                        onValueChange = {
-                            restorePassword = it
-                            restoreDialogError = null
-                        },
+                    if (restoreDialogError != null) OnTextChanged(restorePassword) { restoreDialogError = null }
+                    CountPasswordField(
+                        state = restorePassword,
                         label = "输入备份解密密码",
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth().testTag("输入-恢复密码"),
                     )
                 }
@@ -776,19 +743,19 @@ internal fun BackupSettingsScreen(
                         role = GlassDialogButtonRole.Destructive,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            if (confirmTarget.inspection.manifest.encrypted && restorePassword.isEmpty()) {
+                            if (confirmTarget.inspection.manifest.encrypted && restorePassword.text.isEmpty()) {
                                 restoreDialogError = "该备份已加密，请输入备份密码"
                                 return@CountDialogButton
                             }
                             if (busyLabel != null) return@CountDialogButton
-                            val pwdSnapshot = restorePassword.takeIf { it.isNotEmpty() }
+                            val pwdSnapshot = restorePassword.text.toString().takeIf { it.isNotEmpty() }
                             busyLabel = "正在校验并恢复账本（先生成恢复前备份）…"
                             restoreHandoffActive = true
                             scope.launch {
                                 try {
                                     app.restoreFromInspection(confirmTarget.inspection, pwdSnapshot, uiAttached)
                                     pendingRestore = null
-                                    restorePassword = ""
+                                    restorePassword.clearAndForget()
                                     restoreDialogError = null
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
@@ -796,7 +763,7 @@ internal fun BackupSettingsScreen(
                                     restoreDialogError = badPwd.message ?: "备份密码错误，请重试"
                                 } catch (error: Exception) {
                                     pendingRestore = null
-                                    restorePassword = ""
+                                    restorePassword.clearAndForget()
                                     restoreDialogError = null
                                     onShowMessage(error.message ?: "恢复失败，当前账本未受影响")
                                 } finally {
@@ -907,7 +874,7 @@ internal fun StartupEmergencyRecoveryScreen(
     var recoveryBusy by remember { mutableStateOf(false) }
     var recoveryStatus by remember { mutableStateOf<String?>(null) }
     var pendingInspection by remember { mutableStateOf<BackupInspection?>(null) }
-    var restorePassword by remember { mutableStateOf("") }
+    val restorePassword = remember { TextFieldState() }
     var restoreDialogError by remember { mutableStateOf<String?>(null) }
     var restoreHandoffActive by remember { mutableStateOf(false) }
     val uiAttached = remember { AtomicBoolean(true) }
@@ -932,7 +899,7 @@ internal fun StartupEmergencyRecoveryScreen(
     fun dismissPendingInspection() {
         val current = pendingInspection
         pendingInspection = null
-        restorePassword = ""
+        restorePassword.clearAndForget()
         restoreDialogError = null
         if (!restoreHandoffActive) {
             current?.cleanup()
@@ -951,7 +918,7 @@ internal fun StartupEmergencyRecoveryScreen(
                     return@launch
                 }
                 val previous = pendingInspection
-                restorePassword = ""
+                restorePassword.clearAndForget()
                 restoreDialogError = null
                 pendingInspection = inspection
                 previous?.cleanup()
@@ -1009,16 +976,10 @@ internal fun StartupEmergencyRecoveryScreen(
                 if (confirmTarget != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                         if (confirmTarget.manifest.encrypted) {
-                            TextField(
-                                value = restorePassword,
-                                onValueChange = {
-                                    restorePassword = it
-                                    restoreDialogError = null
-                                },
+                            if (restoreDialogError != null) OnTextChanged(restorePassword) { restoreDialogError = null }
+                            CountPasswordField(
+                                state = restorePassword,
                                 label = "输入备份解密密码",
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -1044,11 +1005,11 @@ internal fun StartupEmergencyRecoveryScreen(
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     if (effectiveBusy) return@CountDialogButton
-                                    if (confirmTarget.manifest.encrypted && restorePassword.isEmpty()) {
+                                    if (confirmTarget.manifest.encrypted && restorePassword.text.isEmpty()) {
                                         restoreDialogError = "该备份已加密，请输入备份密码"
                                         return@CountDialogButton
                                     }
-                                    val pwdSnapshot = restorePassword.takeIf { it.isNotEmpty() }
+                                    val pwdSnapshot = restorePassword.text.toString().takeIf { it.isNotEmpty() }
                                     recoveryBusy = true
                                     recoveryStatus = null
                                     restoreHandoffActive = true
@@ -1061,7 +1022,7 @@ internal fun StartupEmergencyRecoveryScreen(
                                                 emergencyRecovery = true,
                                             )
                                             pendingInspection = null
-                                            restorePassword = ""
+                                            restorePassword.clearAndForget()
                                             restoreDialogError = null
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
@@ -1069,7 +1030,7 @@ internal fun StartupEmergencyRecoveryScreen(
                                             restoreDialogError = badPwd.message ?: "备份密码错误，请重试"
                                         } catch (error: Exception) {
                                             pendingInspection = null
-                                            restorePassword = ""
+                                            restorePassword.clearAndForget()
                                             restoreDialogError = null
                                             recoveryStatus = error.message ?: "恢复失败，已保留原始异常文件"
                                         } finally {

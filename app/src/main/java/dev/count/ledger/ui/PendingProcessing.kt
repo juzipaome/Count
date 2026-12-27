@@ -414,9 +414,8 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
     val available = detail.incomeAvailableMinor ?: 0L
     val initialAmount = income?.amountMinor ?: available
     var category by rememberSaveable(tx.id, tx.version) { mutableStateOf(income?.categoryId?.toString() ?: "none") }
-    var amount by rememberSaveable(tx.id, tx.version) {
-        mutableStateOf(Money.format(initialAmount))
-    }
+    val amountField = rememberDraftText(tx.id, tx.version) { Money.format(initialAmount) }
+    val amount by amountField
     var error by remember(tx.id) { mutableStateOf<String?>(null) }
     var confirmRemove by remember(tx.id) { mutableStateOf(false) }
     val categories = remember(state.categories) { filterSelectableCategories(state.categories, "INCOME") }
@@ -434,7 +433,7 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
             allowUncategorized = false,
             compact = true,
         ) { category = it?.toString() ?: "none" }
-        FormText(amount, { amount = it }, "归类金额", KeyboardType.Decimal)
+        FormText(amountField, "归类金额", KeyboardType.Decimal)
         error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
         Button(onClick = {
             try {

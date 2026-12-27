@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import dev.count.ledger.data.billLocation
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.rotate
@@ -1184,7 +1185,8 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
     }
     var selectedKind by remember(expense.id, panel) { mutableStateOf(availableKinds.firstOrNull()?.first.orEmpty()) }
     var editKind by remember(expense.id) { mutableStateOf<String?>(null) }
-    var expected by remember(expense.id) { mutableStateOf("") }
+    val expectedField = remember(expense.id) { TextFieldState() }
+    var expected by expectedField
     var error by remember(expense.id, panel) { mutableStateOf<String?>(null) }
     var confirmKind by remember(expense.id) { mutableStateOf<String?>(null) }
     val editing = detail.settlementCases.firstOrNull { it.value.kind == editKind }
@@ -1264,7 +1266,7 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
                     colors = GlassTabRowDefaults.primaryColors().copy(selectedContentColor = MiuixTheme.colorScheme.onPrimary),
                 )
             }
-            FormText(expected, { expected = it }, "预计总回款（留空为未知）", KeyboardType.Decimal)
+            FormText(expectedField, "预计总回款（留空为未知）", KeyboardType.Decimal)
             error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
             Button(
                 colors = ButtonDefaults.buttonColorsPrimary(),

@@ -407,13 +407,15 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
     busy: Boolean, model: FoundationViewModel, onBack: () -> Unit) {
     val current = periods.values.firstOrNull { it.planId == original?.id && it.startDate <= today.toString() && today.toString() < it.endDate }
         ?: periods.values.firstOrNull { it.planId == original?.id }
-    var name by rememberSaveable(original?.id) { mutableStateOf(original?.name ?: "") }
+    val nameField = rememberDraftText(original?.id) { original?.name ?: "" }
+    val name by nameField
     var scope by rememberSaveable(original?.id) { mutableStateOf(original?.scopeType ?: "TOTAL") }
     var category by rememberSaveable(original?.id) { mutableStateOf(original?.categoryId?.toString() ?: "") }
     var cycle by rememberSaveable(original?.id) { mutableStateOf(original?.cycle ?: "MONTH") }
     var start by rememberSaveable(original?.id) { mutableStateOf(current?.startDate ?: today.withDayOfMonth(1).toString()) }
     var end by rememberSaveable(original?.id) { mutableStateOf(current?.let { LocalDate.parse(it.endDate).minusDays(1).toString() } ?: today.withDayOfMonth(today.lengthOfMonth()).toString()) }
-    var amount by rememberSaveable(original?.id, current?.id) { mutableStateOf(current?.let { Money.format(it.limitMinor) } ?: "") }
+    val amountField = rememberDraftText(original?.id, current?.id) { current?.let { Money.format(it.limitMinor) } ?: "" }
+    val amount by amountField
     var error by remember { mutableStateOf<String?>(null) }
     val selectableCategories = remember(state.categories) { filterSelectableCategories(state.categories, "EXPENSE") }
     RecordingForm(
@@ -430,7 +432,7 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
         },
     ) {
         periods.error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
-        FormText(name, { name = it }, "预算名称")
+        FormText(nameField, "预算名称")
         if (original == null) {
             ChoiceField("预算范围", scope, listOf("TOTAL" to "总额", "CATEGORY" to "分类"), modifier = Modifier.testTag("预算范围")) { scope = it; category = "" }
             if (scope == "CATEGORY") {
@@ -447,7 +449,8 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
             BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "范围 / 周期",
                 summary = "${if (scope == "TOTAL") "总额" else formatCategoryDisplay(state.categories, category.toLongOrNull(), "")} · ${if (cycle == "MONTH") "每月" else "自定义"}")
         }
-        FormText(amount, { amount = it; error = null }, "预算额度", KeyboardType.Decimal)
+        if (error != null) OnTextChanged(amountField) { error = null }
+        FormText(amountField, "预算额度", KeyboardType.Decimal)
         if (cycle == "MONTH") {
             val (from, until) = monthRange(today)
             Text("本期 $from 至 ${until.minusDays(1)}", modifier = Modifier.testTag("预算本期"))

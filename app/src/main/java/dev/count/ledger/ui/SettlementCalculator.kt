@@ -42,7 +42,8 @@ internal fun SettlementCalculator(
     var picking by rememberSaveable { mutableStateOf(false) }
     var byAmount by rememberSaveable { mutableStateOf(false) }
     var pending by rememberSaveable { mutableIntStateOf(0) }
-    var input by rememberSaveable { mutableStateOf("") }
+    val inputField = rememberDraftText()
+    var input by inputField
     val label = if (aa) "预计 AA 金额（可选）" else "预计报销金额（可选）"
     val focus = LocalFocusManager.current
     val select: (Int) -> Unit = { position ->
@@ -114,10 +115,10 @@ internal fun SettlementCalculator(
                 modifier = Modifier.fillMaxWidth(),
                 colors = GlassTabRowDefaults.primaryColors().copy(selectedContentColor = MiuixTheme.colorScheme.onPrimary),
             )
-            val manualMinor = remember(input) { runCatching { Money.parse(input) }.getOrNull() }
-            val invalid = byAmount && input.isNotBlank() && (manualMinor == null || manualMinor < 0)
+            fun manualAmount() = runCatching { Money.parse(input) }.getOrNull()?.takeIf { it >= 0L }
+            val invalid = byAmount && input.isNotBlank() && manualAmount() == null
             if (byAmount) {
-                FormText(input, { input = it }, label, KeyboardType.Decimal)
+                FormText(inputField, label, KeyboardType.Decimal)
                 Text(if (invalid) "请填写非负金额，最多两位小数" else "留空表示暂时不知道金额",
                     style = MiuixTheme.textStyles.footnote1,
                     color = if (invalid) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -136,7 +137,10 @@ internal fun SettlementCalculator(
             Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                 TextButton(text = "取消", onClick = { picking = false }, modifier = Modifier.weight(1f))
                 Button(onClick = {
-                    if (byAmount) onManual(manualMinor?.let(Money::format).orEmpty())
+                    if (byAmount) {
+                        val value = if (input.isBlank()) "" else manualAmount()?.let(Money::format) ?: return@Button
+                        onManual(value)
+                    }
                     onMode(if (byAmount) null else pending)
                     picking = false
                 }, enabled = !busy && !invalid && (byAmount || !aa || total == null || total >= pending),

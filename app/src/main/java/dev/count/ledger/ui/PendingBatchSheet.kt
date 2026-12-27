@@ -2,6 +2,7 @@ package dev.count.ledger.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -71,7 +72,7 @@ internal fun PendingBatchSheet(
     var ids by rememberSaveable(type) { mutableStateOf(emptyList<Long>()) }
     var query by rememberSaveable(type) { mutableStateOf("") }
     var preview by rememberSaveable(type) { mutableStateOf(false) }
-    var counts by rememberSaveable(type) { mutableStateOf(mapOf<Long, String>()) }
+    val counts = rememberSaveable(type, saver = CountFieldsSaver) { mutableMapOf<Long, TextFieldState>() }
     var feedback by remember(type) { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedType) {
         if (requestedType == null) return@LaunchedEffect
@@ -88,7 +89,11 @@ internal fun PendingBatchSheet(
     val selected = ids.mapNotNull(byId::get)
     val ready = selected.isNotEmpty() && selected.size == ids.size
     val aa = type == "AA_RECEIPT"
-    val temporary = counts.mapNotNull { (id, value) -> value.toIntOrNull()?.let { id to it } }.toMap()
+    val temporary = selected.mapNotNull { row ->
+        val id = row.transaction.id
+        val field = counts.getOrPut(id) { TextFieldState() }
+        field.text.toString().toIntOrNull()?.let { id to it }
+    }.toMap()
     CountGlassBottomSheet(show = requestedType != null, onDismissRequest = onDismiss,
         onDismissFinished = { if (requestedType == null) heldType = null },
         title = when {
@@ -111,10 +116,9 @@ internal fun PendingBatchSheet(
                         if (unknown.isNotEmpty()) Text("人数包含自己，仅用于本次算账和回款")
                         unknown.forEach { row ->
                             val tx = row.transaction
-                            FormText(counts[tx.id].orEmpty(), {
-                                counts = counts + (tx.id to it)
-                                feedback = null
-                            }, "${expensePrimaryTitle(tx.merchant, row.categoryName)} · ${Money.formatDisplay(tx.settlementMinor)} 的人数", KeyboardType.Number)
+                            val field = counts.getValue(tx.id)
+                            if (feedback != null) OnTextChanged(field) { feedback = null }
+                            FormText(field, "${expensePrimaryTitle(tx.merchant, row.categoryName)} · ${Money.formatDisplay(tx.settlementMinor)} 的人数", KeyboardType.Number)
                         }
                         if (statement != null) Text(statement, style = MiuixTheme.textStyles.main)
                         else Text(if (result.exceptionOrNull() is ArithmeticException) "合计金额超出范围"
@@ -183,3 +187,8 @@ internal fun PendingBatchSheet(
         }
     }
 }
+
+private val CountFieldsSaver = androidx.compose.runtime.saveable.Saver<MutableMap<Long, TextFieldState>, HashMap<Long, String>>(
+    save = { fields -> fields.mapValuesTo(HashMap()) { it.value.text.toString() } },
+    restore = { saved -> saved.mapValuesTo(mutableMapOf()) { TextFieldState(it.value) } },
+)

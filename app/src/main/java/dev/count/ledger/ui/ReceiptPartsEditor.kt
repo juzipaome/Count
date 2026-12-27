@@ -117,7 +117,8 @@ internal fun ReceiptPartsEditor(
     var editing by rememberSaveable { mutableStateOf<Long?>(null) }
     var editVisible by rememberSaveable { mutableStateOf(false) }
     var people by rememberSaveable { mutableIntStateOf(2) }
-    var input by rememberSaveable { mutableStateOf("") }
+    val inputField = rememberDraftText()
+    var input by inputField
     var endChoice by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val capacity = received?.let { Money.subtract(it, income) }
     val total = runCatching { parts.fold(0L) { sum, row -> Money.add(sum, row.amountMinor) } }.getOrNull()
@@ -296,22 +297,25 @@ internal fun ReceiptPartsEditor(
         val rest = capacity?.let { available ->
             runCatching { others.fold(available) { value, other -> Money.subtract(value, other.amountMinor) } }.getOrNull()
         }
-        val parsed = runCatching { Money.parse(input) }.getOrNull()
-        val end = endChoice ?: aaEndChoices[id] ?: if (type == "AA_RECEIPT" && parsed != part.amountMinor)
+        fun parseInput() = runCatching { Money.parse(input) }.getOrNull()
+        fun shouldEnd(parsed: Long?) = endChoice ?: aaEndChoices[id] ?: if (type == "AA_RECEIPT" && parsed != part.amountMinor)
             option?.suggestEnd(type, parsed ?: 0L, prior) == true else part.endSettlement
         val maxReimbursement = if (type == "REIMBURSEMENT" && option != null) Money.add(option.availableMinor, prior) else null
-        val problem = when {
+        fun validate(parsed: Long?) = when {
             parsed == null || parsed <= 0 -> "请填写正数金额"
             maxReimbursement != null && parsed > maxReimbursement -> "可报销金额不足"
             else -> null
         }
+        val parsed = parseInput()
+        val end = shouldEnd(parsed)
+        val problem = validate(parsed)
         CountGlassBottomSheet(show = editVisible, title = option?.let(::title) ?: "消费不可用",
             onDismissRequest = { editVisible = false }, onDismissFinished = { if (!editVisible) editing = null }) {
             Column(Modifier.padding(horizontal = CountUiDefaults.CardInset),
                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-                    FormText(input, { input = it }, "本次分配", KeyboardType.Decimal)
+                    FormText(inputField, "本次分配", KeyboardType.Decimal)
                     if (problem != null && input.isNotBlank()) Text(problem, color = MiuixTheme.colorScheme.error)
                     if (option != null) {
                         if (type == "AA_RECEIPT" && option.aaParticipants != null) {
@@ -346,8 +350,11 @@ internal fun ReceiptPartsEditor(
                     TextButton(text = "确定", modifier = Modifier.weight(1f),
                         enabled = option != null && problem == null && !busy, colors = ButtonDefaults.textButtonColorsPrimary(),
                         onClick = {
+                            val amount = parseInput() ?: return@TextButton
+                            if (validate(amount) != null) return@TextButton
                             if (type == "AA_RECEIPT") endChoice?.let { onAaEndChoice(setOf(id), it) }
-                            onChange(parts.map { if (it.expenseId == id) it.copy(amountMinor = requireNotNull(parsed), endSettlement = end) else it })
+                            val updated = part.copy(amountMinor = amount, endSettlement = shouldEnd(amount))
+                            onChange(parts.map { if (it.expenseId == id) updated else it })
                             editVisible = false
                         })
                 }

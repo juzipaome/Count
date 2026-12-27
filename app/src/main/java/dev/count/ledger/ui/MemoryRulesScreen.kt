@@ -1,6 +1,7 @@
 package dev.count.ledger.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -122,10 +123,12 @@ internal fun MemoryRulesRoute(
     var editingRule by remember { mutableStateOf<ClassificationRule?>(null) }
     var ruleDirection by remember { mutableStateOf("EXPENSE") }
     var ruleMatchType by remember { mutableStateOf(ClassificationRule.MATCH_CONTAINS) }
-    var rulePattern by remember { mutableStateOf("") }
+    val rulePatternField = remember { TextFieldState() }
+    var rulePattern by rulePatternField
     var rulePlatformKey by remember { mutableStateOf("ALL") }
     var ruleCategoryId by remember { mutableStateOf<Long?>(null) }
-    var ruleRecommendedNote by remember { mutableStateOf("") }
+    val ruleRecommendedNoteField = remember { TextFieldState() }
+    var ruleRecommendedNote by ruleRecommendedNoteField
     var ruleSheetError by remember { mutableStateOf<String?>(null) }
 
     var showPrefSheet by remember { mutableStateOf(false) }
@@ -631,9 +634,9 @@ internal fun MemoryRulesRoute(
                 ruleMatchType = nextMatch
                 ruleSheetError = null
             }
+            if (ruleSheetError != null) OnTextChanged(rulePatternField) { ruleSheetError = null }
             FormText(
-                value = rulePattern,
-                change = { rulePattern = it; ruleSheetError = null },
+                state = rulePatternField,
                 label = if (ruleMatchType == ClassificationRule.MATCH_EXACT) "商户名称" else "关键词",
                 keyboard = KeyboardType.Text,
             )
@@ -656,8 +659,7 @@ internal fun MemoryRulesRoute(
                 ruleSheetError = null
             }
             FormText(
-                value = ruleRecommendedNote,
-                change = { ruleRecommendedNote = it },
+                state = ruleRecommendedNoteField,
                 label = "推荐备注（可选）",
                 keyboard = KeyboardType.Text,
             )

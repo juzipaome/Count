@@ -1,5 +1,6 @@
 package dev.count.ledger.ui
 
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
@@ -21,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -102,8 +105,8 @@ internal fun TrashPage(
 ) {
     var selected by remember { mutableStateOf<LedgerEntrySummary?>(null) }
     var selectedDelete by remember { mutableStateOf<LedgerEntrySummary?>(null) }
-    var dates by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var amounts by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    val dates = remember { mutableMapOf<Long, TextFieldState>() }
+    val amounts = remember { mutableMapOf<Long, TextFieldState>() }
     var formError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var receiptImpact by remember { mutableStateOf<List<dev.count.ledger.data.ReceiptImpact>>(emptyList()) }
@@ -120,8 +123,8 @@ internal fun TrashPage(
             }
         } else {
             selected = entry
-            dates = emptyMap()
-            amounts = emptyMap()
+            dates.clear()
+            amounts.clear()
             formError = null
         }
     }
@@ -211,10 +214,9 @@ internal fun TrashPage(
             Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
                 needingOpening.forEach { account ->
                     Text(account.name)
-                    FormText(dates[account.id].orEmpty(), { dates = dates + (account.id to it) }, "${account.name}新期初日期")
+                    FormText(dates.getOrPut(account.id) { TextFieldState() }, "${account.name}新期初日期")
                     FormText(
-                        amounts[account.id].orEmpty(),
-                        { amounts = amounts + (account.id to it) },
+                        amounts.getOrPut(account.id) { TextFieldState() },
                         "${account.name}新期初余额",
                         KeyboardType.Decimal,
                     )
@@ -235,13 +237,13 @@ internal fun TrashPage(
                                         affected.size == if (entry.transaction.type == "TRANSFER") 2 else 1,
                                 ) { "账单账户不存在" }
                                 val openings = needingOpening.associate { account ->
-                                    val date = LocalDate.parse(requireNotNull(dates[account.id]) { "请填写新期初日期" })
+                                    val date = LocalDate.parse(requireNotNull(dates[account.id]?.text?.toString()?.takeIf { it.isNotEmpty() }) { "请填写新期初日期" })
                                         .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                                     require(date < account.openingAt && date <= entry.transaction.occurredAt) { "新期初须早于原期初且不晚于交易" }
                                     account.id to OpeningConfirmation(
                                         account.version,
                                         date,
-                                        Money.parse(requireNotNull(amounts[account.id]) { "请填写新期初余额" }),
+                                        Money.parse(requireNotNull(amounts[account.id]?.text?.toString()?.takeIf { it.isNotEmpty() }) { "请填写新期初余额" }),
                                     )
                                 }
                                 model.restore(entry.transaction.id, entry.transaction.version, openings) { selected = null }
@@ -298,10 +300,13 @@ internal fun AccountEditor(
     val initialSplit = remember(original?.id) {
         original?.let { BankCardTailNameHelper.split(it.name, it.accountType) }
     }
-    var name by rememberSaveable(original?.id) { mutableStateOf(initialSplit?.first ?: "") }
-    var cardTail4 by rememberSaveable(original?.id) { mutableStateOf(initialSplit?.second ?: "") }
+    val nameField = rememberDraftText(original?.id) { initialSplit?.first ?: "" }
+    var name by nameField
+    val cardTail4Field = rememberDraftText(original?.id) { initialSplit?.second ?: "" }
+    val cardTail4 by cardTail4Field
     var type by rememberSaveable(original?.id) { mutableStateOf(original?.accountType ?: "CASH") }
-    var amount by rememberSaveable(original?.id) { mutableStateOf(original?.let { Money.format(it.openingMinor) } ?: "0.00") }
+    val amountField = rememberDraftText(original?.id) { original?.let { Money.format(it.openingMinor) } ?: "0.00" }
+    val amount by amountField
     var date by rememberSaveable(original?.id) {
         mutableStateOf(
             original?.let { Instant.ofEpochMilli(it.openingAt).atZone(ZoneId.systemDefault()).toLocalDate().toString() }
@@ -309,7 +314,8 @@ internal fun AccountEditor(
         )
     }
     var icon by rememberSaveable(original?.id) { mutableStateOf(original?.iconKey ?: "cash") }
-    var sort by rememberSaveable(original?.id) { mutableStateOf((original?.sortOrder ?: 0).toString()) }
+    val sortField = rememberDraftText(original?.id) { (original?.sortOrder ?: 0).toString() }
+    val sort by sortField
     var localError by remember { mutableStateOf<String?>(null) }
     var lastPresetName by rememberSaveable(original?.id) { mutableStateOf<String?>(null) }
     val openingLocked = original != null && original.id in state.accountsWithEntries
@@ -344,7 +350,7 @@ internal fun AccountEditor(
             }
         },
     ) {
-        FormText(name, { name = it }, "账户名称")
+        FormText(nameField, "账户名称")
         AccountTypeField(type) { selectedType, preset ->
             type = selectedType
             if (selectedType != "BANK") localError = null
@@ -360,13 +366,12 @@ internal fun AccountEditor(
             exit = CountMotion.GroupExit,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+                if (localError != null) OnTextChanged(cardTail4Field) {
+                    if (cardTail4.isEmpty() || cardTail4.length == 4) localError = null
+                }
                 FormText(
-                    value = cardTail4,
-                    change = { value ->
-                        val cleaned = BankCardTailNameHelper.sanitizeTail4Input(value)
-                        cardTail4 = cleaned
-                        if (cleaned.isEmpty() || cleaned.length == 4) localError = null
-                    },
+                    state = cardTail4Field,
+                    inputTransformation = CardTailInput,
                     label = "卡尾号（选填）",
                     keyboard = KeyboardType.Number,
                 )
@@ -415,15 +420,15 @@ internal fun AccountEditor(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         } else {
-            FormText(amount, { amount = it }, "期初金额", KeyboardType.Decimal)
+            FormText(amountField, "期初金额", KeyboardType.Decimal)
             DateTimePickerField(date, "期初日期", includeTime = false, onValueChange = { date = it })
             Text("不含该日及之后交易", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
         IconPickerField("图标", icon, defaultGroup = "银行与支付") { icon = it }
-        FormText(sort, { value ->
-            sort = value
-            localError = if (value.toIntOrNull() == null) localError else null
-        }, "排序", KeyboardType.Number)
+        if (localError != null) OnTextChanged(sortField) {
+            if (sort.toIntOrNull() != null) localError = null
+        }
+        FormText(sortField, "排序", KeyboardType.Number)
         if (original != null) Button(
             onClick = {
                 if (original.archived) {
@@ -460,11 +465,13 @@ internal fun CategoryEditor(
     onShowUndo: (String, () -> Unit) -> Unit,
     onBack: () -> Unit,
 ) {
-    var name by rememberSaveable(original?.id) { mutableStateOf(original?.name ?: "") }
+    val nameField = rememberDraftText(original?.id) { original?.name ?: "" }
+    val name by nameField
     var direction by rememberSaveable(original?.id) { mutableStateOf(original?.direction ?: initialDirection) }
     var parent by rememberSaveable(original?.id) { mutableStateOf(original?.parentId?.toString() ?: "none") }
     var icon by rememberSaveable(original?.id) { mutableStateOf(original?.iconKey ?: "other") }
-    var sort by rememberSaveable(original?.id) { mutableStateOf((original?.sortOrder ?: 0).toString()) }
+    val sortField = rememberDraftText(original?.id) { (original?.sortOrder ?: 0).toString() }
+    val sort by sortField
     var localError by remember { mutableStateOf<String?>(null) }
     val hasChildren = original != null && state.categories.any { it.parentId == original.id }
     // The outgoing editor remains composed during the back transition.
@@ -490,7 +497,7 @@ internal fun CategoryEditor(
             }
         },
     ) {
-        FormText(name, { name = it }, "分类名称")
+        FormText(nameField, "分类名称")
         val lockReason = directionLockReason
         if (lockReason != null) {
             Card(Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -527,7 +534,10 @@ internal fun CategoryEditor(
             ChoiceField("上级分类", parent, parents) { parent = it }
         }
         IconPickerField("图标", icon, defaultGroup = "推荐") { icon = it }
-        FormText(sort, { sort = it; if (it.toIntOrNull() != null) localError = null }, "排序", KeyboardType.Number)
+        if (localError != null) OnTextChanged(sortField) {
+            if (sort.toIntOrNull() != null) localError = null
+        }
+        FormText(sortField, "排序", KeyboardType.Number)
         if (original != null) Button(
             onClick = {
                 if (original.archived) {
@@ -629,16 +639,16 @@ internal fun CategoryRow(
 
 @Composable
 internal fun FormText(
-    value: String,
-    change: (String) -> Unit,
+    state: TextFieldState,
     label: String,
     keyboard: KeyboardType = KeyboardType.Text,
+    inputTransformation: InputTransformation? = null,
 ) {
     TextField(
-        value,
-        change,
+        state = state,
+        inputTransformation = inputTransformation,
         label = label,
-        singleLine = true,
+        lineLimits = TextFieldLineLimits.SingleLine,
         modifier = Modifier.fillMaxWidth().testTag(label),
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         textStyle = MiuixTheme.textStyles.main,

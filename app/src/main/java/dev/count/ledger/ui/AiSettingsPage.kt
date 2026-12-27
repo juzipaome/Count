@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import dev.count.ledger.ai.AiConfig
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -245,8 +246,11 @@ private fun AiSettingsForm(
 ) {
     var draft by remember(initial) { mutableStateOf(initial) }
     var service by remember(initial) { mutableStateOf(AiService.forAddress(initial.baseUrl)) }
-    var apiKey by remember { mutableStateOf("") }
-    var limit by remember(initial) { mutableStateOf(initial.dailyLimit.toString()) }
+    val baseUrl = remember(initial) { TextFieldState(initial.baseUrl) }
+    val model = remember(initial) { TextFieldState(initial.model) }
+    val analysisModel = remember(initial) { TextFieldState(initial.analysisModel) }
+    val apiKey = remember { TextFieldState() }
+    val limit = remember(initial) { TextFieldState(initial.dailyLimit.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     val rowPadding = CountUiDefaults.RowPadding
@@ -267,58 +271,45 @@ private fun AiSettingsForm(
                     val selected = AiService.entries[index]
                     if (service != selected) {
                         service = selected
-                        draft = draft.copy(baseUrl = selected.baseUrl, model = selected.model, analysisModel = "")
-                        apiKey = ""
+                        baseUrl.resetText(selected.baseUrl)
+                        model.resetText(selected.model)
+                        analysisModel.clearAndForget()
+                        apiKey.clearAndForget()
                         error = null
                     }
                 },
             )
+            if (error != null) OnTextChanged(baseUrl) { error = null }
             TextField(
-                value = draft.baseUrl,
-                onValueChange = {
-                    draft = draft.copy(baseUrl = it)
-                    error = null
-                },
+                state = baseUrl,
                 label = "HTTPS 服务地址",
                 enabled = !busy,
                 readOnly = service != AiService.Custom,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
-            TextField(
-                value = apiKey,
-                onValueChange = {
-                    apiKey = it
-                    error = null
-                },
-                label = if (hasKey && draft.baseUrl == initial.baseUrl) "API 密钥（留空保留）" else "API 密钥",
+            if (error != null) OnTextChanged(apiKey) { error = null }
+            CountPasswordField(
+                state = apiKey,
+                label = if (hasKey && baseUrl.text.contentEquals(initial.baseUrl)) "API 密钥（留空保留）" else "API 密钥",
                 enabled = !busy,
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (error != null) OnTextChanged(model) { error = null }
             TextField(
-                value = draft.model,
-                onValueChange = {
-                    draft = draft.copy(model = it)
-                    error = null
-                },
+                state = model,
                 label = "默认模型",
                 enabled = !busy,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (error != null) OnTextChanged(analysisModel) { error = null }
             TextField(
-                value = draft.analysisModel,
-                onValueChange = {
-                    draft = draft.copy(analysisModel = it)
-                    error = null
-                },
+                state = analysisModel,
                 label = "账单分析模型（选填）",
                 enabled = !busy,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
@@ -346,15 +337,12 @@ private fun AiSettingsForm(
                     onCheckedChange = { draft = draft.copy(economy = it) },
                 )
             }
+            if (error != null) OnTextChanged(limit) { error = null }
             TextField(
-                value = limit,
-                onValueChange = {
-                    limit = it
-                    error = null
-                },
+                state = limit,
                 label = "每日自动请求上限（1–1000）",
                 enabled = !busy,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -366,12 +354,13 @@ private fun AiSettingsForm(
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 focusManager.clearFocus()
-                val key = apiKey.trim()
+                val key = apiKey.text.toString().trim()
                 try {
                     val config = draft.copy(
-                        model = draft.model.trim(),
-                        analysisModel = draft.analysisModel.trim(),
-                        dailyLimit = limit.toIntOrNull() ?: 0,
+                        baseUrl = baseUrl.text.toString(),
+                        model = model.text.toString().trim(),
+                        analysisModel = analysisModel.text.toString().trim(),
+                        dailyLimit = limit.text.toString().toIntOrNull() ?: 0,
                     ).checked()
                     require(!enabled || key.isNotEmpty() || (hasKey && config.baseUrl == initial.baseUrl)) {
                         "继续启用 AI 需要为此服务填写 API 密钥"

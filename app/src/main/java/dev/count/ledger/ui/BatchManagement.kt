@@ -1,5 +1,6 @@
 package dev.count.ledger.ui
 
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -620,8 +621,8 @@ internal fun TrashBatchHost(
     val scope = rememberCoroutineScope()
 
     var showRestoreDialog by remember { mutableStateOf(false) }
-    var dates by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var amounts by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    val dates = remember { mutableMapOf<Long, TextFieldState>() }
+    val amounts = remember { mutableMapOf<Long, TextFieldState>() }
     var restoreError by remember { mutableStateOf<String?>(null) }
 
     var showPermanentDeleteDialog by remember { mutableStateOf(false) }
@@ -666,8 +667,8 @@ internal fun TrashBatchHost(
             testTag = "批量恢复",
             mirrorInRtl = true,
             onClick = {
-                dates = emptyMap()
-                amounts = emptyMap()
+                dates.clear()
+                amounts.clear()
                 restoreError = null
                 showRestoreDialog = true
             },
@@ -720,13 +721,11 @@ internal fun TrashBatchHost(
                     needingOpening.forEach { (account, _) ->
                         Text(account.name)
                         FormText(
-                            dates[account.id].orEmpty(),
-                            { dates = dates + (account.id to it) },
+                            dates.getOrPut(account.id) { TextFieldState() },
                             "${account.name}新期初日期",
                         )
                         FormText(
-                            amounts[account.id].orEmpty(),
-                            { amounts = amounts + (account.id to it) },
+                            amounts.getOrPut(account.id) { TextFieldState() },
                             "${account.name}新期初余额",
                             KeyboardType.Decimal,
                         )
@@ -758,7 +757,7 @@ internal fun TrashBatchHost(
                                 ) { "账单账户不存在" }
                             }
                             val openings = needingOpening.associate { (account, minOccurred) ->
-                                val date = LocalDate.parse(requireNotNull(dates[account.id]) { "请填写新期初日期" })
+                                val date = LocalDate.parse(requireNotNull(dates[account.id]?.text?.toString()?.takeIf { it.isNotEmpty() }) { "请填写新期初日期" })
                                     .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                                 require(date < account.openingAt && date <= minOccurred) {
                                     "新期初须早于原期初且不晚于最早交易"
@@ -766,7 +765,7 @@ internal fun TrashBatchHost(
                                 account.id to OpeningConfirmation(
                                     account.version,
                                     date,
-                                    Money.parse(requireNotNull(amounts[account.id]) { "请填写新期初余额" }),
+                                    Money.parse(requireNotNull(amounts[account.id]?.text?.toString()?.takeIf { it.isNotEmpty() }) { "请填写新期初余额" }),
                                 )
                             }
                             val items = selectedEntries.map { it.transaction.id to it.transaction.version }

@@ -1,5 +1,6 @@
 package dev.count.ledger.ui
 
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.*
@@ -68,7 +69,8 @@ internal fun AllocationManagerPage(
     var fromId by remember(transaction.id) { mutableStateOf<Long?>(null) }
     var selectedId by remember(transaction.id) { mutableStateOf<Long?>(null) }
     var searchQuery by rememberSaveable(transaction.id) { mutableStateOf("") }
-    var input by remember(transaction.id) { mutableStateOf("") }
+    val inputField = remember(transaction.id) { TextFieldState() }
+    var input by inputField
     var error by remember(transaction.id) { mutableStateOf<String?>(null) }
     var removeId by remember(transaction.id) { mutableStateOf<Long?>(null) }
     var move by remember(transaction.id) { mutableStateOf<Triple<BusinessTransaction, BusinessTransaction, Long>?>(null) }
@@ -258,7 +260,7 @@ internal fun AllocationManagerPage(
                 listMaxHeight = 280.dp,
             )
             Box(Modifier.padding(horizontal = CountUiDefaults.CardInset)) {
-                FormText(input, { input = it }, "分配金额", KeyboardType.Decimal)
+                FormText(inputField, "分配金额", KeyboardType.Decimal)
             }
             error?.let {
                 Text(

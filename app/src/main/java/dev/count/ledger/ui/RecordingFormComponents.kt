@@ -340,8 +340,7 @@ internal fun LightweightTagSelector(
 
 @Composable
 internal fun MoreRecordingInfo(
-    note: String,
-    onNoteChange: (String) -> Unit,
+    note: TextFieldState,
     expanded: Boolean,
     onChange: (Boolean) -> Unit,
     summary: String? = null,
@@ -354,7 +353,7 @@ internal fun MoreRecordingInfo(
         horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f)) { FormText(note, onNoteChange, "备注（可选）") }
+        Box(Modifier.weight(1f)) { FormText(note, "备注（可选）") }
         Button(
             onClick = {
                 focus.clearFocus()

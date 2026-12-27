@@ -1,6 +1,9 @@
 package dev.count.ledger.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -139,15 +142,16 @@ private val aiStatsScopeSaver = listSaver<AiStatsScope, Any>(
 @Composable
 internal fun AiChatPage(ai: AiService, repo: FoundationRepository, original: AiStatsScope,
     open: (Long) -> Unit, review: (Long) -> Unit) {
-    var period by rememberSaveable(original) { mutableStateOf("") }
+    val period = rememberDraftText(original)
     var active by rememberSaveable(original, stateSaver = aiStatsScopeSaver) { mutableStateOf(original) }
     var invalid by remember { mutableStateOf(false) }
     key(active) {
         ChatForPeriod(ai, repo, active, open, review) { busy ->
-            TextField(value = period, onValueChange = { period = it.take(7); invalid = false },
-                label = "临时范围，如 2026-12 或 2026", enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth())
-            TextButton(if (period.isBlank()) "恢复入口范围" else "切换范围", {
-                val next = if (period.isBlank()) original else runCatching { analysisScope(original, period) }.getOrNull()
+            if (invalid) OnTextChanged(period) { invalid = false }
+            TextField(state = period, inputTransformation = keepTextPrefix(7),
+                label = "临时范围，如 2026-12 或 2026", enabled = !busy, lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
+            TextButton(if (period.text.isBlank()) "恢复入口范围" else "切换范围", {
+                val next = if (period.text.isBlank()) original else runCatching { analysisScope(original, period.text.toString()) }.getOrNull()
                 if (next == null) invalid = true else { active = next; invalid = false }
             }, Modifier.fillMaxWidth(), enabled = !busy)
             if (invalid) Text("请输入有效年份或年月")
@@ -164,8 +168,8 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
     val scope = rememberCoroutineScope()
     var data by remember { mutableStateOf<AiStatsData?>(null) }
     var chats by remember { mutableStateOf(emptyList<Conversation>()) }
-    var question by rememberSaveable(key) { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
+    val question = rememberDraftText(key)
+    val name = remember { TextFieldState() }
     var details by rememberSaveable(key) { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     val partialFlow = remember { MutableStateFlow("") }
@@ -216,7 +220,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
         chats = next
     }
     fun ask() {
-        val prompt = question.trim()
+        val prompt = question.text.toString().trim()
         if (prompt.isBlank()) return
         run {
             val last = current.turns.lastOrNull()
@@ -241,7 +245,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                 if (cached != null) {
                     if (cached !== current) save(listOf(cached) + chats.filterNot { it === cached })
                     data = snapshot
-                    question = ""
+                    question.clearAndForget()
                     error = "已复用本机报告，未发送请求"
                     scrollToAnswer = true
                     return@run
@@ -258,7 +262,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
             val updated = Conversation(if (current.turns.isEmpty() && current.name == "新对话") prompt.take(22) else current.name,
                 current.turns + turn)
             save(listOf(updated) + chats.drop(1))
-            question = ""
+            question.clearAndForget()
             data = snapshot
             scrollToAnswer = true
         }
@@ -276,7 +280,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
     val answer = local
     if (answer != null) {
         LocalLedgerResults(answer, busy, error, open,
-            close = { local = null; error = ""; question = "" },
+            close = { local = null; error = ""; question.clearAndForget() },
             confirm = { batch = it })
     } else LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().imePadding(), state = list, contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
@@ -289,7 +293,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                         enabled = !busy, insideMargin = rowPadding,
                         onClick = { run { local = localLedgerAnswer(repo, range, label) } })
                 }
-                BasicComponent(title = "范围与对话管理", summary = current.name, insideMargin = rowPadding, onClick = { manage = !manage; name = current.name })
+                BasicComponent(title = "范围与对话管理", summary = current.name, insideMargin = rowPadding, onClick = { manage = !manage; name.resetText(current.name) })
             }
         }
         monthly?.let { reportData ->
@@ -307,15 +311,15 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                 if (chats.isNotEmpty()) {
                     Card {
                         GlassDropdownPreference(title = "本范围对话", items = chats.map { it.name }, selectedIndex = 0,
-                            onSelectedIndexChange = { i -> run { save(listOf(chats[i]) + chats.filterIndexed { j, _ -> j != i }); name = chats.first().name } },
+                            onSelectedIndexChange = { i -> run { save(listOf(chats[i]) + chats.filterIndexed { j, _ -> j != i }); name.resetText(chats.first().name) } },
                             enabled = !busy, insideMargin = rowPadding, backdrop = LocalCountBackdrop.current)
                     }
-                    TextField(value = name, onValueChange = { name = it.take(40) }, label = "对话名称",
-                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    TextField(state = name, inputTransformation = keepTextPrefix(40), label = "对话名称",
+                        lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-                        TextButton("重命名", { run { save(listOf(current.copy(name = name.trim())) + chats.drop(1)) } },
-                            Modifier.weight(1f), enabled = !busy && name.isNotBlank())
-                        TextButton("新对话", { run { save(listOf(Conversation("新对话")) + chats); name = "新对话" } },
+                        TextButton("重命名", { run { save(listOf(current.copy(name = name.text.toString().trim())) + chats.drop(1)) } },
+                            Modifier.weight(1f), enabled = !busy && name.text.isNotBlank())
+                        TextButton("新对话", { run { save(listOf(Conversation("新对话")) + chats); name.resetText("新对话") } },
                             Modifier.weight(1f), enabled = !busy && current.turns.isNotEmpty())
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
@@ -346,16 +350,16 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                 if (error.isNotBlank()) Text(error)
                 Card {
                     BasicComponent(title = "生成" + report, summary = "填入问题，点击发送后才调用",
-                        enabled = !busy, insideMargin = rowPadding, onClick = { question = "请生成本范围的" + report + "，分析收支结构、待结算、预算和可执行的建议。" })
+                        enabled = !busy, insideMargin = rowPadding, onClick = { question.setTextAndPlaceCursorAtEnd("请生成本范围的" + report + "，分析收支结构、待结算、预算和可执行的建议。") })
                     SwitchPreference(title = "附带相关明细", summary = "最多 20 笔最近交易的日期、金额、分类、商户和商品",
                         checked = details, enabled = !busy, insideMargin = rowPadding, onCheckedChange = { details = it })
                 }
-                TextField(value = question, onValueChange = { question = it.take(1200) }, label = "想了解这段时间的哪笔开销？",
+                TextField(state = question, inputTransformation = keepTextPrefix(1200), label = "想了解这段时间的哪笔开销？",
                     enabled = !busy, modifier = Modifier.fillMaxWidth())
                 Text("本机查账示例「今年美团外卖花了多少钱」「上月商品豆浆」「本月预算」。输入「把今年商户星巴克的备注改为咖啡」可先预览。")
                 Text("其他分析会发送问题、范围汇总和最近三轮对话至 " + host + "，服务商可能收费。回答仅供参考。")
                 if (busy) TextButton("停止", { job?.cancel() }, Modifier.fillMaxWidth())
-                else TextButton("发送", { ask() }, Modifier.fillMaxWidth(), enabled = data != null && question.isNotBlank(),
+                else TextButton("发送", { ask() }, Modifier.fillMaxWidth(), enabled = data != null && question.text.isNotBlank(),
                     colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
@@ -394,7 +398,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                     }
                     reverse = if (undo) emptyList() else previous
                     local = null
-                    if (!undo) question = ""
+                    if (!undo) question.clearAndForget()
                     data = loadAiStats(repo, range, false)
                     error = if (undo) "已撤销" else "已修改 ${changes.size} 笔，当前页面可撤销"
                     scrollToAnswer = true
@@ -414,7 +418,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                     if (deleteReport) {
                         ai.localWrite(ledger, "month." + YearMonth.from(date), null)
                         monthly = null
-                    } else { save(next); name = next.firstOrNull()?.name ?: "新对话" }
+                    } else { save(next); name.resetText(next.firstOrNull()?.name ?: "新对话") }
                 }
             }, Modifier.weight(1f), role = GlassDialogButtonRole.Destructive)
         }

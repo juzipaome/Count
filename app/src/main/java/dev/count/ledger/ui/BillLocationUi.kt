@@ -72,8 +72,10 @@ internal fun BillLocationField(
     val scope = rememberCoroutineScope()
     var panel by rememberSaveable { mutableStateOf("") }
     var editingPlace by rememberSaveable(stateSaver = billLocationSaver) { mutableStateOf<BillLocation?>(null) }
-    var name by rememberSaveable { mutableStateOf("") }
-    var address by rememberSaveable { mutableStateOf("") }
+    val nameField = rememberDraftText()
+    var name by nameField
+    val addressField = rememberDraftText()
+    var address by addressField
     var message by remember { mutableStateOf<String?>(null) }
     var finding by remember { mutableStateOf(false) }
     var request by remember { mutableStateOf<Job?>(null) }
@@ -137,8 +139,8 @@ internal fun BillLocationField(
                     }
                 }
                 "edit" -> {
-                    FormText(name, { name = it }, "地点名称（可选）")
-                    FormText(address, { address = it }, "地址（可选）")
+                    FormText(nameField, "地点名称（可选）")
+                    FormText(addressField, "地址（可选）")
                     Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
                         val trimmedAddress = address.trim().ifEmpty { null }
                         val keepCoordinates = trimmedAddress == editingPlace?.address?.trim()?.ifEmpty { null }

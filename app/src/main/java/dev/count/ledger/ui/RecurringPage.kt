@@ -210,7 +210,8 @@ internal fun RecurringEditor(
         var account by rememberSaveable { mutableStateOf(original?.accountId) }
         var toAccount by rememberSaveable { mutableStateOf(original?.toAccountId) }
         var category by rememberSaveable { mutableStateOf(original?.categoryId) }
-        var note by rememberSaveable { mutableStateOf(original?.note.orEmpty()) }
+        val noteField = rememberDraftText() { original?.note.orEmpty() }
+        val note by noteField
         var start by rememberSaveable {
             mutableStateOf((original?.let { LocalDate.ofEpochDay(it.startDay) } ?: LocalDate.now()).toString())
         }
@@ -263,7 +264,7 @@ internal fun RecurringEditor(
                 it.toString() to dayLabel(weekly, it)
             }) { selectedDay = it.toInt() }
             if (!weekly && day > 28) Text("当月没有这一天时取月末，下个月仍按 $day 日计算。")
-            FormText(note, { note = it }, "备注（可选）")
+            FormText(noteField, "备注（可选）")
             Card(Modifier.fillMaxWidth()) {
                 SwitchPreference(
                     title = "自动入账", checked = autoPost, enabled = !busy,
@@ -315,10 +316,13 @@ internal fun RecurringReviewPage(
         var accountId by rememberSaveable { mutableLongStateOf(row.accountId) }
         val transfer = row.direction == "TRANSFER"
         var toAccountId by rememberSaveable { mutableStateOf(row.toAccountId) }
-        var toOpeningAmount by rememberSaveable(toAccountId) { mutableStateOf("") }
+        val toOpeningAmountField = rememberDraftText(toAccountId)
+        var toOpeningAmount by toOpeningAmountField
         var categoryId by rememberSaveable { mutableStateOf<Long?>(row.categoryId) }
-        var note by rememberSaveable { mutableStateOf(row.note) }
-        var openingAmount by rememberSaveable(accountId) { mutableStateOf("") }
+        val noteField = rememberDraftText() { row.note }
+        val note by noteField
+        val openingAmountField = rememberDraftText(accountId)
+        var openingAmount by openingAmountField
         var prompt by remember { mutableStateOf<RecurringPrompt?>(null) }
         var error by rememberSaveable { mutableStateOf<String?>(null) }
         val account = state.accounts.find { it.id == accountId && !it.archived && it.nature == "ASSET" }
@@ -365,11 +369,11 @@ internal fun RecurringReviewPage(
             }, { toAccountId = it })
             if (!transfer) CategoryPickerField("分类", categoryId, filterSelectableCategories(state.categories, row.direction),
                 allCategories = state.categories) { categoryId = it }
-            FormText(note, { note = it }, "备注（可选）")
+            FormText(noteField, "备注（可选）")
             if (beforeOpening && state.hidden) Text("请先显示账户金额，再确认前移期初")
             else {
-                if (beforeFrom) FormText(openingAmount, { openingAmount = it }, "${account.name} $date 开始前的余额", KeyboardType.Decimal)
-                if (beforeTo) FormText(toOpeningAmount, { toOpeningAmount = it }, "${to.name} $date 开始前的余额", KeyboardType.Decimal)
+                if (beforeFrom) FormText(openingAmountField, "${account.name} $date 开始前的余额", KeyboardType.Decimal)
+                if (beforeTo) FormText(toOpeningAmountField, "${to.name} $date 开始前的余额", KeyboardType.Decimal)
             }
             TextButton(text = "跳过本期", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                 prompt = RecurringPrompt("跳过后本期不会再生成，其他期次不受影响。", {

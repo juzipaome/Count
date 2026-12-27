@@ -26,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -559,11 +561,11 @@ internal fun TransactionFilterSheet(
     var accountIds by remember(show) { mutableStateOf(initialFilter.accountIds) }
     var categoryIds by remember(show) { mutableStateOf(initialFilter.categoryIds) }
     var tagIds by remember(show) { mutableStateOf(initialFilter.tagIds) }
-    var minAmountInput by remember(show) {
-        mutableStateOf(initialFilter.minAmountMinor?.let(Money::format).orEmpty())
+    val minAmountInput = remember(show) {
+        TextFieldState(initialFilter.minAmountMinor?.let(Money::format).orEmpty())
     }
-    var maxAmountInput by remember(show) {
-        mutableStateOf(initialFilter.maxAmountMinor?.let(Money::format).orEmpty())
+    val maxAmountInput = remember(show) {
+        TextFieldState(initialFilter.maxAmountMinor?.let(Money::format).orEmpty())
     }
     var error by remember(show) { mutableStateOf<String?>(null) }
 
@@ -770,22 +772,22 @@ internal fun TransactionFilterSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    if (error != null) OnTextChanged(minAmountInput) { error = null }
                                     TextField(
-                                        value = minAmountInput,
-                                        onValueChange = { minAmountInput = it; error = null },
+                                        state = minAmountInput,
                                         label = "最小金额",
                                         useLabelAsPlaceholder = true,
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         modifier = Modifier.weight(1f).testTag("筛选最小金额"),
                                     )
                                     Text("—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    if (error != null) OnTextChanged(maxAmountInput) { error = null }
                                     TextField(
-                                        value = maxAmountInput,
-                                        onValueChange = { maxAmountInput = it; error = null },
+                                        state = maxAmountInput,
                                         label = "最大金额",
                                         useLabelAsPlaceholder = true,
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         modifier = Modifier.weight(1f).testTag("筛选最大金额"),
                                     )
@@ -835,8 +837,8 @@ internal fun TransactionFilterSheet(
                                     accountIds = emptySet()
                                     categoryIds = emptySet()
                                     tagIds = emptySet()
-                                    minAmountInput = ""
-                                    maxAmountInput = ""
+                                    minAmountInput.clearAndForget()
+                                    maxAmountInput.clearAndForget()
                                     error = null
                                 },
                                 modifier = Modifier.weight(1f).testTag("面板重置筛选"),
@@ -853,11 +855,11 @@ internal fun TransactionFilterSheet(
                                             error = "开始日期不能晚于结束日期"
                                             return@TextButton
                                         }
-                                        val parsedMin = if (minAmountInput.isBlank()) null else {
-                                            Money.parse(minAmountInput).also { require(it >= 0L) { "最小金额不能为负" } }
+                                        val parsedMin = if (minAmountInput.text.isBlank()) null else {
+                                            Money.parse(minAmountInput.text.toString()).also { require(it >= 0L) { "最小金额不能为负" } }
                                         }
-                                        val parsedMax = if (maxAmountInput.isBlank()) null else {
-                                            Money.parse(maxAmountInput).also { require(it >= 0L) { "最大金额不能为负" } }
+                                        val parsedMax = if (maxAmountInput.text.isBlank()) null else {
+                                            Money.parse(maxAmountInput.text.toString()).also { require(it >= 0L) { "最大金额不能为负" } }
                                         }
                                         if (parsedMin != null && parsedMax != null && parsedMin > parsedMax) {
                                             error = "最小金额不能大于最大金额"

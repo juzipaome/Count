@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -660,7 +661,7 @@ private fun ImportPrecheckContent(
     var showOpeningDialog by remember { mutableStateOf(false) }
     var openingRequirements by remember { mutableStateOf<List<ImportOpeningRequirement>>(emptyList()) }
     var openingDates by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var openingBalances by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    val openingBalances = remember { mutableMapOf<Long, TextFieldState>() }
     var openingError by remember { mutableStateOf<String?>(null) }
 
     val summary = remember(plan) { TableImportPlanner.computeSummary(plan) }
@@ -1006,7 +1007,7 @@ private fun ImportPrecheckContent(
                         } else {
                             openingRequirements = reqs
                             openingDates = reqs.associate { it.account.id to it.maxAllowedDate.toString() }
-                            openingBalances = emptyMap()
+                            openingBalances.clear()
                             openingError = null
                             showOpeningDialog = true
                         }
@@ -1131,8 +1132,7 @@ private fun ImportPrecheckContent(
                         onValueChange = { openingDates = openingDates + (acc.id to it) },
                     )
                     FormText(
-                        value = openingBalances[acc.id].orEmpty(),
-                        change = { openingBalances = openingBalances + (acc.id to it) },
+                        state = openingBalances.getOrPut(acc.id) { TextFieldState() },
                         label = "${acc.name}新期初余额",
                         keyboard = KeyboardType.Decimal,
                     )
@@ -1164,7 +1164,7 @@ private fun ImportPrecheckContent(
                                 require(openingAt < acc.openingAt && openingAt <= req.earliestOccurredAt) {
                                     "「${acc.name}」新期初日期须早于原期初且不晚于最早导入交易"
                                 }
-                                val balText = openingBalances[acc.id]?.trim().orEmpty()
+                                val balText = openingBalances[acc.id]?.text?.toString()?.trim().orEmpty()
                                 require(balText.isNotEmpty()) { "请填写「${acc.name}」新期初余额" }
                                 val balMinor = Money.parse(balText)
                                 acc.id to OpeningConfirmation(acc.version, openingAt, balMinor)
@@ -1336,16 +1336,16 @@ private fun AccountMappingSheet(
     var mode by remember(entry?.rawName, show) {
         mutableStateOf(if (existingCfg != null) "CREATE" else "MAP")
     }
-    var newName by remember(entry?.rawName, show) { mutableStateOf(existingCfg?.name ?: entry?.rawName.orEmpty()) }
+    val newNameField = remember(entry?.rawName, show) { TextFieldState(existingCfg?.name ?: entry?.rawName.orEmpty()) }
+    val newName by newNameField
     var newType by remember(entry?.rawName, show) { mutableStateOf(existingCfg?.accountType ?: entry?.inferredType ?: "OTHER") }
     var newOpeningDate by remember(entry?.rawName, show) {
         mutableStateOf((existingCfg?.openingDate ?: entry?.earliestDate ?: LocalDate.now()).toString())
     }
-    var newOpeningBalance by remember(entry?.rawName, show, openingMaskedLocked) {
-        mutableStateOf(
-            if (openingMaskedLocked) "" else existingCfg?.let { Money.format(it.openingMinor) } ?: "0.00",
-        )
+    val newOpeningBalanceField = remember(entry?.rawName, show, openingMaskedLocked) {
+        TextFieldState(if (openingMaskedLocked) "" else existingCfg?.let { Money.format(it.openingMinor) } ?: "0.00")
     }
+    val newOpeningBalance by newOpeningBalanceField
     var localError by remember(entry?.rawName, show) { mutableStateOf<String?>(null) }
 
     CountGlassBottomSheet(
@@ -1390,7 +1390,8 @@ private fun AccountMappingSheet(
                         }
                     }
                 } else {
-                    FormText(newName, { newName = it; localError = null }, "新账户名称")
+                    if (localError != null) OnTextChanged(newNameField) { localError = null }
+                    FormText(newNameField, "新账户名称")
                     ChoiceField("资产类型", newType, importAssetTypeOptions) { newType = it; localError = null }
                     DateTimePickerField(newOpeningDate, "期初日期", includeTime = false) { newOpeningDate = it; localError = null }
                     if (openingMaskedLocked) {
@@ -1407,7 +1408,8 @@ private fun AccountMappingSheet(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     } else {
-                        FormText(newOpeningBalance, { newOpeningBalance = it; localError = null }, "期初余额", KeyboardType.Decimal)
+                        if (localError != null) OnTextChanged(newOpeningBalanceField) { localError = null }
+                        FormText(newOpeningBalanceField, "期初余额", KeyboardType.Decimal)
                     }
                     localError?.let {
                         Text(it, color = MiuixTheme.colorScheme.error, style = MiuixTheme.textStyles.footnote1)
@@ -1566,8 +1568,10 @@ private fun RowEditSheet(
     var targetAccountRes by remember(rowKey, show) { mutableStateOf(row?.targetAccountResolution ?: AccountResolution.Unresolved) }
     var categoryRes by remember(rowKey, show) { mutableStateOf(row?.categoryResolution ?: CategoryResolution.Uncategorized) }
     var refundTarget by remember(rowKey, show) { mutableStateOf(row?.refundTarget) }
-    var merchant by remember(rowKey, show) { mutableStateOf(row?.merchant.orEmpty()) }
-    var note by remember(rowKey, show) { mutableStateOf(row?.note.orEmpty()) }
+    val merchantField = remember(rowKey, show) { TextFieldState(row?.merchant.orEmpty()) }
+    val merchant by merchantField
+    val noteField = remember(rowKey, show) { TextFieldState(row?.note.orEmpty()) }
+    val note by noteField
     var selectionChanged by remember(rowKey, show) { mutableStateOf(false) }
     var targetChanged by remember(rowKey, show) { mutableStateOf(false) }
 
@@ -1812,8 +1816,8 @@ private fun RowEditSheet(
                     }
                 }
 
-                FormText(merchant, { merchant = it }, "商户 / 交易对象")
-                FormText(note, { note = it }, "备注")
+                FormText(merchantField, "商户 / 交易对象")
+                FormText(noteField, "备注")
 
                 Button(
                     colors = ButtonDefaults.buttonColorsPrimary(),
