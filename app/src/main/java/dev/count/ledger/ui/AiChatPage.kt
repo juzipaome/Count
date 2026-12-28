@@ -1,42 +1,51 @@
 package dev.count.ledger.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
-import top.yukonga.miuix.kmp.preference.CheckboxLocation
-import top.yukonga.miuix.kmp.preference.CheckboxPreference
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.count.ledger.ai.AiService
-import dev.count.ledger.ai.AiFailure
-import dev.count.ledger.data.FoundationRepository
-import dev.count.ledger.data.ReviewChange
-import dev.count.ledger.data.MemoryRuleMatcher
-import dev.count.ledger.data.localDateOf
-import dev.count.ledger.core.Money
-import dev.count.ledger.LedgerApplication
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.count.ledger.LedgerApplication
+import dev.count.ledger.ai.AiFailure
+import dev.count.ledger.ai.AiService
+import dev.count.ledger.core.Money
+import dev.count.ledger.data.FoundationRepository
+import dev.count.ledger.data.MemoryRuleMatcher
+import dev.count.ledger.data.ReviewChange
+import dev.count.ledger.data.StatisticsPeriod
+import dev.count.ledger.data.localDateOf
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.preference.CheckboxLocation
+import top.yukonga.miuix.kmp.preference.CheckboxPreference
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
@@ -97,7 +106,7 @@ internal suspend fun previewChatEdit(repo: FoundationRepository, prompt: String,
 }
 
 internal fun analysisScope(base: AiStatsScope, value: String): AiStatsScope {
-    val period = dev.count.ledger.data.StatisticsPeriod.parse(value.trim()).toAiStatsScope()
+    val period = StatisticsPeriod.parse(value.trim()).toAiStatsScope()
     return base.copy(start = period.start, end = period.end)
 }
 
@@ -106,7 +115,7 @@ internal suspend fun generateMonthlyReport(ai: dev.count.ledger.ai.AiService, re
     val ledger = ai.ledgerId()
     if (!ai.owns(ledger, repo) || !ai.needsReport(ledger, month.toString())) return
     val config = repo.aiConfig()
-    val range = dev.count.ledger.data.StatisticsPeriod.Month(month).toAiStatsScope()
+    val range = StatisticsPeriod.Month(month).toAiStatsScope()
     val data = loadAiStats(repo, range, false)
     val payload = JSONObject().put("question", "生成月报，概括收支结构、预算和待结算，给出具体建议。")
         .put("statistics", data.payload)
@@ -141,27 +150,17 @@ private val aiStatsScopeSaver = listSaver<AiStatsScope, Any>(
 
 @Composable
 internal fun AiChatPage(ai: AiService, repo: FoundationRepository, original: AiStatsScope,
-    open: (Long) -> Unit, review: (Long) -> Unit) {
-    val period = rememberDraftText(original)
+    onBack: () -> Unit, open: (Long) -> Unit, review: (Long) -> Unit) {
     var active by rememberSaveable(original, stateSaver = aiStatsScopeSaver) { mutableStateOf(original) }
-    var invalid by remember { mutableStateOf(false) }
     key(active) {
-        ChatForPeriod(ai, repo, active, open, review) { busy ->
-            if (invalid) OnTextChanged(period) { invalid = false }
-            TextField(state = period, inputTransformation = keepTextPrefix(7),
-                label = "临时范围，如 2026-12 或 2026", enabled = !busy, lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
-            TextButton(if (period.text.isBlank()) "恢复入口范围" else "切换范围", {
-                val next = if (period.text.isBlank()) original else runCatching { analysisScope(original, period.text.toString()) }.getOrNull()
-                if (next == null) invalid = true else { active = next; invalid = false }
-            }, Modifier.fillMaxWidth(), enabled = !busy)
-            if (invalid) Text("请输入有效年份或年月")
-        }
+        ChatForPeriod(ai, repo, active, original, onBack, open, review) { active = it }
     }
 }
 
 @Composable
 private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiStatsScope,
-    open: (Long) -> Unit, review: (Long) -> Unit, periodPicker: @Composable (Boolean) -> Unit) {
+    original: AiStatsScope, onBack: () -> Unit, open: (Long) -> Unit, review: (Long) -> Unit,
+    onRange: (AiStatsScope) -> Unit) {
     val app = LocalContext.current.applicationContext as LedgerApplication
     val ledger = remember(ai) { ai.ledgerId() }
     val key = "chat." + listOf(range.start, range.end, range.direction, range.categoryId, range.categoryExact).joinToString(".")
@@ -173,11 +172,14 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
     var details by rememberSaveable(key) { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     val partialFlow = remember { MutableStateFlow("") }
-    val partial by partialFlow.collectAsStateWithLifecycle()
+    var pendingPrompt by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf("") }
     var monthly by remember { mutableStateOf<JSONObject?>(null) }
     var host by remember { mutableStateOf("") }
-    var manage by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf(false) }
+    var examples by remember { mutableStateOf(false) }
+    var showRange by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<ChatEdit?>(null) }
     var local by remember { mutableStateOf<LocalAnswer?>(null) }
     var batch by remember { mutableStateOf(emptyList<LocalMatch>()) }
@@ -189,16 +191,24 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
     val busy = job != null
     val current = chats.firstOrNull() ?: Conversation("新对话")
     val serviceReady = ai.owns(ledger, repo) && ai.enabled(ledger)
-    if (!serviceReady) { Text("请在设置中启用 AI 助手", Modifier.padding(secondaryContentPadding())); return }
+    if (!serviceReady) {
+        SecondaryPage("账单分析", onBack) {
+            Text("请在设置中启用 AI 助手", Modifier.padding(secondaryContentPadding()))
+        }
+        return
+    }
     var refresh by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
     LaunchedEffect(refresh) {
         try {
             host = repo.aiConfig().baseUrl
-            if (data == null) chats = ai.localRead(ledger, key)?.let(::decodeChats).orEmpty()
+            if (data == null) {
+                chats = ai.localRead(ledger, key)?.let(::decodeChats).orEmpty()
+                scrollToAnswer = chats.firstOrNull()?.turns?.isNotEmpty() == true
+            }
             data = loadAiStats(repo, range, false)
             val month = YearMonth.from(LocalDate.parse(range.start))
-            if (range == dev.count.ledger.data.StatisticsPeriod.Month(month).toAiStatsScope())
+            if (range == StatisticsPeriod.Month(month).toAiStatsScope())
                 monthly = ai.localRead(ledger, "month.$month")?.let(::JSONObject)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = "无法加载该范围的账单或本地对话" }
@@ -210,7 +220,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
             try { work() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = (e as? AiFailure)?.message ?: "操作失败，请检查服务或账单状态" }
-            finally { partialFlow.value = ""; job = null }
+            finally { pendingPrompt = null; partialFlow.value = ""; job = null }
         }
         job?.start()
     }
@@ -256,113 +266,187 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                 previous.put(JSONArray().put(it.question).put(it.answer.take(1000)))
             }
             val payload = JSONObject().put("question", prompt).put("statistics", snapshot.payload).put("previous", previous)
-            partialFlow.value = "正在分析…"
+            data = snapshot
+            pendingPrompt = prompt
             val answer = ai.request(config, ledger, payload, stream = { partialFlow.value = it }) { ai.owns(ledger, repo) }
             val turn = ChatTurn(prompt, answer, snapshot.summary, snapshot.ids, snapshot.versions, snapshot.fingerprint, reportKey)
             val updated = Conversation(if (current.turns.isEmpty() && current.name == "新对话") prompt.take(22) else current.name,
                 current.turns + turn)
             save(listOf(updated) + chats.drop(1))
             question.clearAndForget()
-            data = snapshot
-            scrollToAnswer = true
-        }
-    }
-    LaunchedEffect(scrollToAnswer) {
-        if (scrollToAnswer) {
-            list.scrollToItem(current.turns.size + (if (manage) 1 else 0) + (if (monthly != null) 1 else 0))
-            scrollToAnswer = false
         }
     }
     val date = LocalDate.parse(range.start)
-    val report = if (date.dayOfYear == 1 && range.end == date.withMonth(12).withDayOfMonth(31).toString()) "年报"
-        else if (date.dayOfMonth == 1 && range.end == YearMonth.from(date).atEndOfMonth().toString()) "月报" else "趋势报告"
-    val rowPadding = CountUiDefaults.RowPadding
+    val report = when (range.fullPeriod()) {
+        is StatisticsPeriod.Year -> "年报"
+        is StatisticsPeriod.Month -> "月报"
+        null -> "趋势报告"
+    }
+    val focus = LocalFocusManager.current
+    fun fillReport() {
+        question.setTextAndPlaceCursorAtEnd("请生成本范围的$report，分析收支结构、待结算、预算和可执行的建议。")
+    }
+    fun switchChat(next: List<Conversation>) {
+        run {
+            save(next)
+            question.clearAndForget()
+            details = false
+            scrollToAnswer = true
+        }
+    }
     val answer = local
-    if (answer != null) {
-        LocalLedgerResults(answer, busy, error, open,
-            close = { local = null; error = ""; question.clearAndForget() },
-            confirm = { batch = it })
-    } else LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().imePadding(), state = list, contentPadding = secondaryContentPadding(),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-        item {
-            Card {
-                BasicComponent(title = "本地统计", summary = data?.summary ?: "读取中", insideMargin = rowPadding)
-                data?.signals?.forEach { label ->
-                    BasicComponent(title = "核对" + label + "候选", summary = if (label == "固定开销")
-                        "同商户同额连续至少 3 个月" else "达到范围支出中位数的 3 倍或以上",
-                        enabled = !busy, insideMargin = rowPadding,
-                        onClick = { run { local = localLedgerAnswer(repo, range, label) } })
-                }
-                BasicComponent(title = "范围与对话管理", summary = current.name, insideMargin = rowPadding, onClick = { manage = !manage; name.resetText(current.name) })
+    fun closeLocal() { local = null; error = ""; question.clearAndForget() }
+    val answering = pendingPrompt != null
+    val ready = data != null && !busy
+    // Keep the last line above the keyboard, without moving a reader browsing earlier turns.
+    LaunchedEffect(list) {
+        var previousHeight = 0
+        var atEnd = false
+        snapshotFlow { list.layoutInfo.viewportSize.height to list.canScrollForward }.collect { (height, canScroll) ->
+            if (height in 1 until previousHeight && atEnd && !list.isScrollInProgress && canScroll) {
+                list.scrollBy((previousHeight - height).toFloat())
             }
+            previousHeight = height
+            atEnd = !list.canScrollForward
         }
-        monthly?.let { reportData ->
-            item {
-                Card {
-                    BasicComponent(title = "自动月报" + if (data == null || reportData.optString("fingerprint") == data?.fingerprint) "" else " · 数据已变化，请重新分析",
-                        summary = reportData.getString("text"), insideMargin = rowPadding)
-                    BasicComponent(title = "删除月报", enabled = !busy, insideMargin = rowPadding, onClick = { clear = "删除月报" })
-                }
-            }
+    }
+    LaunchedEffect(scrollToAnswer, answering) {
+        if (scrollToAnswer || answering) {
+            // The optional monthly report and starters share the single leading item.
+            list.scrollToItem(current.turns.size + if (answering) 1 else 0)
+            scrollToAnswer = false
         }
-        if (manage) item {
-            Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-                periodPicker(busy)
-                if (chats.isNotEmpty()) {
-                    Card {
-                        GlassDropdownPreference(title = "本范围对话", items = chats.map { it.name }, selectedIndex = 0,
-                            onSelectedIndexChange = { i -> run { save(listOf(chats[i]) + chats.filterIndexed { j, _ -> j != i }); name.resetText(chats.first().name) } },
-                            enabled = !busy, insideMargin = rowPadding, backdrop = LocalCountBackdrop.current)
-                    }
-                    TextField(state = name, inputTransformation = keepTextPrefix(40), label = "对话名称",
-                        lineLimits = TextFieldLineLimits.SingleLine, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-                        TextButton("重命名", { run { save(listOf(current.copy(name = name.text.toString().trim())) + chats.drop(1)) } },
-                            Modifier.weight(1f), enabled = !busy && name.text.isNotBlank())
-                        TextButton("新对话", { run { save(listOf(Conversation("新对话")) + chats); name.resetText("新对话") } },
-                            Modifier.weight(1f), enabled = !busy && current.turns.isNotEmpty())
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
-                        TextButton("删除当前", { clear = "删除当前" }, Modifier.weight(1f), enabled = !busy)
-                        TextButton("清空本范围", { clear = "清空本范围" }, Modifier.weight(1f), enabled = !busy)
+    }
+    SecondaryPage(
+        title = when {
+            answer?.editing == true -> "本机修改预览"
+            answer != null -> "本机查询结果"
+            else -> "账单分析"
+        },
+        onBack = { if (answer == null) onBack() else if (!busy) closeLocal() },
+        actions = {
+            if (answer == null) {
+                if (current.turns.isNotEmpty()) {
+                    CountGlassIconButton(enabled = ready, onClick = { switchChat(listOf(Conversation("新对话")) + chats) }) {
+                        Icon(MiuixIcons.Symbol.Add.toImageVector(), "新对话", Modifier.size(CountUiDefaults.GlassActionGlyphSize))
                     }
                 }
+                CountGlassMenu(enabled = !busy, entry = DropdownEntry(items = buildList {
+                    if (chats.isNotEmpty()) {
+                        add(DropdownItem(text = "历史对话", onClick = { focus.clearFocus(); history = true }))
+                        add(DropdownItem(text = "重命名", onClick = { focus.clearFocus(); name.resetText(current.name); rename = true }))
+                    }
+                    add(DropdownItem(text = "生成$report", onClick = ::fillReport))
+                    data?.signals?.forEach { label ->
+                        add(DropdownItem(text = "核对${label}候选", onClick = {
+                            focus.clearFocus()
+                            run { local = localLedgerAnswer(repo, range, label) }
+                        }))
+                    }
+                    add(DropdownItem(text = "查账示例", onClick = { focus.clearFocus(); examples = true }))
+                    if (chats.isNotEmpty()) {
+                        add(DropdownItem(text = "删除当前对话", onClick = { clear = "删除当前" }))
+                        add(DropdownItem(text = "清空本范围对话", onClick = { clear = "清空本范围" }))
+                    }
+                })) {
+                    Icon(MiuixIcons.Symbol.More.toImageVector(), "对话选项", Modifier.size(CountUiDefaults.GlassActionGlyphSize))
+                }
             }
-        }
-        current.turns.forEach { turn ->
-            item {
-                Card {
-                    BasicComponent(title = turn.question, summary = turn.answer, insideMargin = rowPadding)
-                    if (data != null && turn.fingerprint != data?.fingerprint) BasicComponent(title = "数据已有变化，建议重新分析", insideMargin = rowPadding)
-                    turn.ids.forEachIndexed { i, id ->
-                        BasicComponent(title = "明细 " + (i + 1), insideMargin = rowPadding, onClick = { open(id) },
-                            endActions = { TextButton("核对分类和备注", { review(id) }) })
+        },
+        topBarBottomContent = {
+            if (answer == null) ChatRangeButton(range, range != original, data, !busy) {
+                focus.clearFocus()
+                showRange = true
+            }
+        },
+    ) {
+        if (answer != null) {
+            LocalLedgerResults(answer, busy, error, open, close = ::closeLocal, confirm = { batch = it })
+        } else Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().scrollEndHaptic().overScrollVertical(),
+                state = list,
+                contentPadding = PaddingValues(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding,
+                    top = countTopPadding() + CountUiDefaults.SectionSpacing, bottom = CountUiDefaults.SectionSpacing),
+                verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
+            ) {
+                item(key = "intro") {
+                    Column {
+                        monthly?.let { reportData ->
+                            var expanded by rememberSaveable { mutableStateOf(false) }
+                            val stale = data != null && reportData.optString("fingerprint") != data?.fingerprint
+                            Card {
+                                BasicComponent(title = "自动月报", summary = if (stale) "数据已变化，建议重新分析" else null,
+                                    insideMargin = CountUiDefaults.RowPadding, onClick = { expanded = !expanded },
+                                    endActions = { Text(if (expanded) "收起" else "查看", color = MiuixTheme.colorScheme.primary) })
+                                if (expanded) {
+                                    Box(Modifier.padding(CountUiDefaults.CardPadding)) {
+                                        AiAnswerContent(reportData.getString("text"), data.takeUnless { stale })
+                                    }
+                                    TextButton("删除月报", { clear = "删除月报" }, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                        if (current.turns.isEmpty() && !answering) {
+                            ChatStarters(range.direction == "INCOME", data?.signals.orEmpty(), report, ready,
+                                fill = { question.setTextAndPlaceCursorAtEnd(it) }, fillReport = ::fillReport)
+                        }
+                    }
+                }
+                itemsIndexed(current.turns, key = { index, _ -> index }) { index, turn ->
+                    val stale = data != null && turn.fingerprint != data?.fingerprint
+                    ChatExchange(turn.question, turn.answer, data.takeUnless { stale }, stale,
+                        turn.ids, open, review)
+                    if (index == current.turns.lastIndex && turn.ids.isNotEmpty() && !answering) {
+                        Text("可输入「第1笔分类改为餐饮」或「第1笔备注改为午餐」，本机预览后再确认。",
+                            modifier = Modifier.padding(CountUiDefaults.RowPadding), style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+                pendingPrompt?.let { prompt ->
+                    item(key = current.turns.size) {
+                        val partial by partialFlow.collectAsStateWithLifecycle()
+                        ChatExchange(prompt, partial.ifBlank { "正在分析…" }, data)
                     }
                 }
             }
+            if (error.isNotBlank()) Text(error, modifier = Modifier.padding(horizontal = 28.dp, vertical = 6.dp),
+                style = MiuixTheme.textStyles.body2)
+            if (reverse.isNotEmpty()) TextButton("撤销刚才的修改", { undoing = true }, Modifier.fillMaxWidth(), enabled = !busy)
+            ChatComposer(question, host, details, busy, answering, ready, onDetails = { details = it },
+                send = { focus.clearFocus(); ask() }, stop = { job?.cancel() })
         }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
-                if (reverse.isNotEmpty()) TextButton("撤销刚才的修改", { undoing = true }, Modifier.fillMaxWidth(), enabled = !busy)
-                if (current.turns.lastOrNull()?.ids?.isNotEmpty() == true)
-                    Text("可输入「第1笔分类改为餐饮」或「第1笔备注改为午餐」，本机预览后再确认。")
-                if (partial.isNotBlank()) Text(partial)
-                if (error.isNotBlank()) Text(error)
-                Card {
-                    BasicComponent(title = "生成" + report, summary = "填入问题，点击发送后才调用",
-                        enabled = !busy, insideMargin = rowPadding, onClick = { question.setTextAndPlaceCursorAtEnd("请生成本范围的" + report + "，分析收支结构、待结算、预算和可执行的建议。") })
-                    SwitchPreference(title = "附带相关明细", summary = "最多 20 笔最近交易的日期、金额、分类、商户和商品",
-                        checked = details, enabled = !busy, insideMargin = rowPadding, onCheckedChange = { details = it })
-                }
-                TextField(state = question, inputTransformation = keepTextPrefix(1200), label = "想了解这段时间的哪笔开销？",
-                    enabled = !busy, modifier = Modifier.fillMaxWidth())
-                Text("本机查账示例「今年美团外卖花了多少钱」「上月商品豆浆」「本月预算」。输入「把今年商户星巴克的备注改为咖啡」可先预览。")
-                Text("其他分析会发送问题、范围汇总和最近三轮对话至 " + host + "，服务商可能收费。回答仅供参考。")
-                if (busy) TextButton("停止", { job?.cancel() }, Modifier.fillMaxWidth())
-                else TextButton("发送", { ask() }, Modifier.fillMaxWidth(), enabled = data != null && question.text.isNotBlank(),
-                    colors = ButtonDefaults.textButtonColorsPrimary())
+    }
+    ChatRangeSheet(showRange, range, original, data?.summary, onDismiss = { showRange = false }) {
+        showRange = false
+        onRange(it)
+    }
+    CountGlassBottomSheet(history, "本范围的对话", onDismissRequest = { history = false }) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+            itemsIndexed(chats) { i, chat ->
+                BasicComponent(title = chat.name, summary = if (i == 0) "当前对话 · ${chat.turns.size} 轮" else "${chat.turns.size} 轮",
+                    insideMargin = CountUiDefaults.RowPadding, onClick = {
+                        history = false
+                        if (i != 0) switchChat(listOf(chat) + chats.filterIndexed { j, _ -> j != i })
+                    })
             }
         }
+    }
+    CountGlassDialog(show = rename, title = "重命名对话", onDismissRequest = { rename = false }) {
+        TextField(state = name, inputTransformation = keepTextPrefix(40), label = "对话名称",
+            lineLimits = TextFieldLineLimits.SingleLine,
+            modifier = Modifier.fillMaxWidth().padding(bottom = CountUiDefaults.FormSpacing))
+        Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+            CountDialogButton("取消", { rename = false }, Modifier.weight(1f))
+            CountDialogButton("保存", {
+                rename = false
+                run { save(listOf(current.copy(name = name.text.toString().trim())) + chats.drop(1)) }
+            }, Modifier.weight(1f), enabled = !busy && name.text.isNotBlank(), role = GlassDialogButtonRole.Primary)
+        }
+    }
+    CountGlassDialog(show = examples, title = "本机查账示例", onDismissRequest = { examples = false },
+        summary = "「今年美团外卖花了多少钱」\n「上月商品豆浆」\n「本月预算」\n「把今年商户星巴克的备注改为咖啡」\n\n修改分类和备注会先预览，确认后才保存。") {
+        CountDialogButton("知道了", { examples = false }, Modifier.fillMaxWidth(), role = GlassDialogButtonRole.Primary)
     }
     fun dismissEdit() { preview = null; batch = emptyList(); undoing = false }
     CountGlassDialog(show = preview != null || undoing || batch.isNotEmpty(),
@@ -418,7 +502,12 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                     if (deleteReport) {
                         ai.localWrite(ledger, "month." + YearMonth.from(date), null)
                         monthly = null
-                    } else { save(next); name.resetText(next.firstOrNull()?.name ?: "新对话") }
+                    } else {
+                        save(next)
+                        question.clearAndForget()
+                        details = false
+                        scrollToAnswer = true
+                    }
                 }
             }, Modifier.weight(1f), role = GlassDialogButtonRole.Destructive)
         }
@@ -438,8 +527,8 @@ private fun LocalLedgerResults(
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
         item {
             Card {
-                BasicComponent(title = if (result.editing) "本机修改预览" else "本机查询结果",
-                    summary = result.summary, insideMargin = padding)
+                SelectionContainer { Text(result.summary, modifier = Modifier.padding(CountUiDefaults.CardPadding),
+                    style = MiuixTheme.textStyles.body1) }
                 if (eligible.isNotEmpty()) {
                     CheckboxPreference(title = "全选可修改项", summary = "已选 ${selected.size} / ${eligible.size} 笔",
                         checked = selected.size == eligible.size, enabled = !busy, insideMargin = padding,

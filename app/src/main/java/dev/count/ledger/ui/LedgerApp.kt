@@ -1516,11 +1516,10 @@ private fun LedgerContent(
                     }
                 }
                 entry<CountRoute.AiChat>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
-                    SecondaryPage(title = "账单分析", onBack = { popBack() }) {
-                        AiChatPage((appContext as LedgerApplication).ai, model.repository, route.scope,
-                            { navigateTo(CountRoute.TransactionDetail(it)) },
-                            { navigateTo(CountRoute.AiReview(transactionId = it)) })
-                    }
+                    AiChatPage((appContext as LedgerApplication).ai, model.repository, route.scope,
+                        onBack = { popBack() },
+                        open = { navigateTo(CountRoute.TransactionDetail(it)) },
+                        review = { navigateTo(CountRoute.AiReview(transactionId = it)) })
                 }
                 entry<CountRoute.CategoryAudit>(swipeDismiss = swipeBackDirection) {
                     SecondaryPage(title = "分类体系优化", onBack = { popBack() }) {

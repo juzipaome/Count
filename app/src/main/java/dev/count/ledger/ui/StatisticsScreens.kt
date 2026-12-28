@@ -280,6 +280,38 @@ internal fun MonthSwitcherBar(
 }
 
 @Composable
+internal fun StatisticsPeriodWheels(
+    pickerYear: Int,
+    pickerMonth: Int,
+    onYearChange: (Int) -> Unit,
+    onMonthChange: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CountNumberPicker(
+            value = pickerYear,
+            onValueChange = onYearChange,
+            accessibilityLabel = "年份",
+            modifier = Modifier.weight(1.3f).testTag("统计月份-年份"),
+            range = StatisticsPeriod.MIN_STATISTICS_YEAR..StatisticsPeriod.MAX_STATISTICS_YEAR,
+            label = { "${it}年" },
+        )
+        CountNumberPicker(
+            value = pickerMonth,
+            onValueChange = onMonthChange,
+            accessibilityLabel = "月份",
+            modifier = Modifier.weight(1f).testTag("统计月份-月份"),
+            range = 0..12,
+            wrapAround = true,
+            label = { if (it == 0) "全年" else "${it}月" },
+        )
+    }
+}
+
+@Composable
 internal fun PeriodSwitcherBar(
     period: StatisticsPeriod,
     onPeriod: (StatisticsPeriod) -> Unit,
@@ -383,29 +415,7 @@ internal fun PeriodSwitcherBar(
             modifier = Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.CardInset),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CountNumberPicker(
-                    value = pickerYear,
-                    onValueChange = { pickerYear = it },
-                    accessibilityLabel = "年份",
-                    modifier = Modifier.weight(1.3f).testTag("统计月份-年份"),
-                    range = StatisticsPeriod.MIN_STATISTICS_YEAR..StatisticsPeriod.MAX_STATISTICS_YEAR,
-                    label = { "${it}年" },
-                )
-                CountNumberPicker(
-                    value = pickerMonth,
-                    onValueChange = { pickerMonth = it },
-                    accessibilityLabel = "月份",
-                    modifier = Modifier.weight(1f).testTag("统计月份-月份"),
-                    range = 0..12,
-                    wrapAround = true,
-                    label = { if (it == 0) "全年" else "${it}月" },
-                )
-            }
+            StatisticsPeriodWheels(pickerYear, pickerMonth, { pickerYear = it }, { pickerMonth = it })
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
