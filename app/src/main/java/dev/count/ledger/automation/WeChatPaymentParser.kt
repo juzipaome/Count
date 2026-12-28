@@ -1119,7 +1119,9 @@ object WeChatPaymentParser {
                     val amount = currencyAmountRegex.matchAt(remainder, 0) ?: yuanAmountRegex.matchAt(remainder, 0)
                     if (amount != null) {
                         parseAmountCandidatesInLine(amount.value, allowNegativeExpense, allowPositiveIncome)
-                            .singleOrNull()?.let { return it to AmountExtractionStatus.EXACT }
+                            .singleOrNull()?.let { minor ->
+                                if (minor > 0L) return minor to AmountExtractionStatus.EXACT
+                            }
                     }
                     continue
                 }
@@ -1221,11 +1223,20 @@ object WeChatPaymentParser {
             .filter { k -> discountFeeExclusionMarkers.none { k == it } }
         val summaryCandidates = ArrayList<Pair<String, Long>>()
         val detailCandidates = ArrayList<Pair<String, Long>>()
+        fun isProtectedActualPaidLine(candidate: String): Boolean {
+            val matchedLabel = actualPaidLabels.firstOrNull { candidate.startsWith(it) } ?: return false
+            val isDiscountCandidate = isDiscountLine(candidate) ||
+                discountSummaryLabels.any { candidate.contains(it) } ||
+                allDetailKeywords.any { candidate.contains(it) }
+            if (!isDiscountCandidate) return true
+            val remainder = candidate.removePrefix(matchedLabel).trimStart(':', '：', ' ')
+            return currencyAmountRegex.matchAt(remainder, 0) != null || yuanAmountRegex.matchAt(remainder, 0) != null
+        }
         var index = 0
         while (index < lines.size) {
             val line = lines[index]
             if (isNonAmountMetadataLine(line) ||
-                actualPaidLabels.any { line.startsWith(it) } ||
+                isProtectedActualPaidLine(line) ||
                 promoNoiseMarkers.any { line.contains(it) } ||
                 discountPromoExclusionMarkers.any { line.contains(it) }
             ) {
@@ -1263,7 +1274,7 @@ object WeChatPaymentParser {
             if (line.length <= 16) {
                 val next = lines.getOrNull(index + 1)
                 if (next != null &&
-                    actualPaidLabels.none { next.startsWith(it) } &&
+                    !isProtectedActualPaidLine(next) &&
                     !isNonAmountMetadataLine(next) &&
                     !expenseSummaryHeaderRegex.matches(next) &&
                     !incomeSummaryHeaderRegex.matches(next)

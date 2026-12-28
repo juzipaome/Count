@@ -371,7 +371,7 @@ internal class AiService(
                 val answer = choice.optJSONObject("message")?.opt("content") as? String
                 val reason = normalizeFinishReason(choice.opt("finish_reason") as? String)
                 if (answer.isNullOrBlank() || reason == "length" || reason == "content_filter") throw AiFailure("服务未返回完整内容")
-                if (review && !choice.isNull("finish_reason") && choice.optString("finish_reason") != "stop")
+                if (review && isIncompleteFinishReason(reason))
                     throw AiFailure("模型未正常完成回答，本批未检查。重试可能重复计费")
                 val usage = json.optJSONObject("usage")
                 val total = usage?.optLong("total_tokens", -1) ?: -1
