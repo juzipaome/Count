@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android network_security_config does not support CIDR ranges (e.g. 192.168.0.0/16 or
+  Tailscale 100.64.0.0/10). Cleartext traffic is permitted at the platform layer ONLY so
+  WebDAV can reach verified private LAN / Tailscale hosts; application-level guards
+  strictly enforce HTTPS for all public hosts and for the entire AI module.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

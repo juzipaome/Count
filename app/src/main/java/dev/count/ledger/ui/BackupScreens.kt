@@ -43,7 +43,9 @@ import dev.count.ledger.backup.BackupInspection
 import dev.count.ledger.backup.BackupInvalidPasswordException
 import dev.count.ledger.backup.BackupManager
 import dev.count.ledger.backup.BackupManifest
+import dev.count.ledger.backup.LocalPreRestoreSnapshot
 import dev.count.ledger.data.BackupMetadata
+import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -58,11 +60,13 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -74,18 +78,23 @@ private data class PendingRestoreState(
 )
 
 private val backupUiDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
+private val backupMinuteDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.CHINA)
+private val backupShortDateFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
 private val backupFileDateFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
 
 @Composable
 internal fun BackupSettingsScreen(
     recentBackups: List<BackupMetadata>,
+    onOpenWebDav: () -> Unit = {},
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as LedgerApplication }
     val backupManager = remember(app) { app.backupManager }
     val localPrefs = remember(app) { app.localBackupPrefs }
+    val webDavPrefs = remember(app) { app.webDavLocalPrefs }
     val config by localPrefs.config.collectAsState()
+    val webDavConfig by webDavPrefs.config.collectAsState()
     val localSnapshots by backupManager.localPreRestoreSnapshots.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -110,6 +119,9 @@ internal fun BackupSettingsScreen(
     var restoreDialogError by remember { mutableStateOf<String?>(null) }
     var restoreHandoffActive by remember { mutableStateOf(false) }
     var showPendingCleanupDialog by rememberSaveable { mutableStateOf(false) }
+    var showSnapshotsSheet by rememberSaveable { mutableStateOf(false) }
+    var showRecordsSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingDeleteSnapshot by remember { mutableStateOf<LocalPreRestoreSnapshot?>(null) }
     val uiAttached = remember { AtomicBoolean(true) }
 
     LaunchedEffect(Unit) {
@@ -293,8 +305,8 @@ internal fun BackupSettingsScreen(
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
-                title = "立即备份（ZIP）",
-                summary = "保存完整账本，含标签、预算和回收站。可设密码加密",
+                title = "导出备份",
+                summary = "完整账本 ZIP，可设密码",
                 enabled = !working,
                 modifier = Modifier.testTag("操作-立即备份"),
                 endActions = {
@@ -313,11 +325,11 @@ internal fun BackupSettingsScreen(
                     showManualDialog = true
                 },
             )
-            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "从备份恢复",
-                summary = "仅支持当前账本版本的备份。恢复前会校验文件并保存当前账本快照",
+                summary = "导入备份文件，恢复前自动留存快照",
                 enabled = !working,
                 modifier = Modifier.testTag("操作-从备份恢复"),
                 endActions = {
@@ -338,12 +350,12 @@ internal fun BackupSettingsScreen(
         }
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SectionTitle("自动备份")
+        SectionTitle("本地自动备份")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "备份目录",
-                summary = config.treeLabel?.let { "已选目录：$it" } ?: "请选择文件夹并允许读写",
+                summary = config.treeLabel?.takeIf { it.isNotBlank() } ?: "选择保存文件夹",
                 enabled = !working,
                 modifier = Modifier.testTag("设置-自动备份目录"),
                 endActions = {
@@ -361,7 +373,7 @@ internal fun BackupSettingsScreen(
                     }
                 },
             )
-            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "打开应用时自动备份",
@@ -386,14 +398,14 @@ internal fun BackupSettingsScreen(
                 },
                 onClick = toggleAutoBackup,
             )
-            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
             BasicComponent(
                 insideMargin = CountUiDefaults.RowPadding,
                 title = "自动备份加密",
                 summary = if (config.autoEncryptEnabled && config.hasStoredPassphrase) {
-                    "已开启（AES-256-GCM 加密，密码由系统密钥库托管；点按可修改密码）"
+                    "AES-256-GCM · 点按改密码"
                 } else {
-                    "未开启（自动备份将以标准未加密 ZIP 保存）"
+                    "未加密 ZIP"
                 },
                 enabled = !working,
                 endActions = {
@@ -423,11 +435,11 @@ internal fun BackupSettingsScreen(
                 },
             )
             if (config.treeUri != null) {
-                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = "立即执行一次自动备份",
-                    summary = "保存到所选文件夹，保留最近 7 份",
+                    title = "立即备份到目录",
+                    summary = "保存到上方目录，保留最近 ${BackupManager.MAX_AUTO_BACKUP_KEEP} 份",
                     enabled = !working,
                     modifier = Modifier.testTag("操作-立即自动备份"),
                     endActions = {
@@ -446,11 +458,11 @@ internal fun BackupSettingsScreen(
                 )
             }
             if (config.pendingCleanupEntries.isNotEmpty()) {
-                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "待处理异常备份文件（${config.pendingCleanupEntries.size}）",
-                    summary = "部分残缺文件、归属变化或目录拒删文件需要你确认删除或忽略",
+                    summary = "需确认删除或忽略的残留文件",
                     enabled = !working,
                     modifier = Modifier.testTag("操作-待清理备份文件"),
                     endActions = {
@@ -466,66 +478,196 @@ internal fun BackupSettingsScreen(
         }
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SectionTitle("本机恢复前快照")
+        SectionTitle("云端备份")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-            if (localSnapshots.isEmpty()) {
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = "暂无恢复前快照",
-                    summary = "恢复前会在本机保存一份快照，方便回退",
-                )
-            } else {
-                localSnapshots.forEachIndexed { index, snapshot ->
-                    if (index > 0) {
-                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                    }
-                    BasicComponent(
-                        insideMargin = CountUiDefaults.RowPadding,
-                        title = "恢复前快照 · ${formatBackupTime(snapshot.manifest.createdAt)}",
-                        summary = "Schema ${snapshot.manifest.schemaVersion} · ${formatBackupBytes(snapshot.sizeBytes)} · 账单 ${snapshot.manifest.counts.liveTransactions} 笔\n点按可回退至此恢复前状态",
-                        enabled = !working,
-                        endActions = {
-                            Icon(
-                                MiuixIcons.Symbol.ChevronForward.toImageVector(),
-                                contentDescription = null,
-                                modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
-                            )
-                        },
-                        onClick = { inspectAndPromptRestore(snapshot.uri, isPreRestoreSnapshot = true) },
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "WebDAV 云备份",
+                summary = buildWebDavEntrySummary(webDavConfig),
+                enabled = !working,
+                modifier = Modifier.testTag("入口-WebDAV云备份"),
+                endActions = {
+                    Icon(
+                        MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                        contentDescription = null,
+                        modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
                     )
-                }
-            }
+                },
+                onClick = onOpenWebDav,
+            )
         }
 
         Spacer(Modifier.height(CountUiDefaults.SectionSpacing))
-        SectionTitle("近期备份记录")
+        SectionTitle("快照与记录")
         Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
-            if (recentBackups.isEmpty()) {
-                BasicComponent(
-                    insideMargin = CountUiDefaults.RowPadding,
-                    title = "暂无备份记录",
-                    summary = "备份完成后可在这里查看结果和文件大小",
-                )
-            } else {
-                recentBackups.forEachIndexed { index, record ->
-                    if (index > 0) {
-                        HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
-                    }
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "恢复前快照",
+                summary = buildSnapshotsEntrySummary(localSnapshots),
+                enabled = !working,
+                modifier = Modifier.testTag("入口-恢复前快照"),
+                endActions = {
+                    Icon(
+                        MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                        contentDescription = null,
+                        modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
+                    )
+                },
+                onClick = { showSnapshotsSheet = true },
+            )
+            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
+            BasicComponent(
+                insideMargin = CountUiDefaults.RowPadding,
+                title = "近期备份记录",
+                summary = buildRecordsEntrySummary(recentBackups),
+                enabled = !working,
+                modifier = Modifier.testTag("入口-近期备份记录"),
+                endActions = {
+                    Icon(
+                        MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                        contentDescription = null,
+                        modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
+                    )
+                },
+                onClick = { showRecordsSheet = true },
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    CountGlassBottomSheet(
+        show = showSnapshotsSheet,
+        title = "恢复前快照",
+        onDismissRequest = { if (!working) showSnapshotsSheet = false },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+        ) {
+            if (localSnapshots.isEmpty()) {
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                     BasicComponent(
                         insideMargin = CountUiDefaults.RowPadding,
-                        title = "${backupKindLabel(record.kind)} · ${backupStatusLabel(record.status)}",
-                        summary = buildBackupRecordSummary(record),
+                        title = "暂无恢复前快照",
+                        summary = "恢复前会自动留存一份快照，方便回退",
                     )
+                }
+            } else {
+                Text(
+                    text = "点按快照可回退至恢复前状态",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = CountUiDefaults.CardInset),
+                )
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                    localSnapshots.forEachIndexed { index, snapshot ->
+                        if (index > 0) {
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
+                        }
+                        BasicComponent(
+                            insideMargin = CountUiDefaults.RowPadding,
+                            title = formatBackupMinuteTime(snapshot.manifest.createdAt),
+                            summary = "${formatBackupCount(snapshot.manifest.counts.liveTransactions)} 笔账单 · ${formatBackupBytes(snapshot.sizeBytes)}",
+                            enabled = !working,
+                            endActions = {
+                                IconButton(
+                                    enabled = !working,
+                                    onClick = { pendingDeleteSnapshot = snapshot },
+                                ) {
+                                    Icon(
+                                        MiuixIcons.Symbol.Delete.toImageVector(),
+                                        contentDescription = "删除恢复前快照 ${formatBackupMinuteTime(snapshot.manifest.createdAt)}",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                showSnapshotsSheet = false
+                                inspectAndPromptRestore(snapshot.uri, isPreRestoreSnapshot = true)
+                            },
+                        )
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+    }
+
+    CountGlassBottomSheet(
+        show = showRecordsSheet,
+        title = "近期备份记录",
+        onDismissRequest = { showRecordsSheet = false },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
+                if (recentBackups.isEmpty()) {
+                    BasicComponent(
+                        insideMargin = CountUiDefaults.RowPadding,
+                        title = "暂无备份记录",
+                        summary = "备份完成后可在这里查看结果和文件大小",
+                    )
+                } else {
+                    recentBackups.forEachIndexed { index, record ->
+                        if (index > 0) {
+                            HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
+                        }
+                        BasicComponent(
+                            insideMargin = CountUiDefaults.RowPadding,
+                            title = "${backupRecordKindLabel(record)} · ${backupStatusLabel(record.status)}",
+                            summary = buildBackupRecordSummary(record),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val deleteSnapshotTarget = pendingDeleteSnapshot
+    CountGlassDialog(
+        show = deleteSnapshotTarget != null,
+        title = "删除恢复前快照",
+        summary = deleteSnapshotTarget?.let {
+            "确定要删除这条本机恢复前快照吗？删除后无法再回退至该状态。\n\n${formatBackupMinuteTime(it.manifest.createdAt)} · ${formatBackupCount(it.manifest.counts.liveTransactions)} 笔账单 · ${formatBackupBytes(it.sizeBytes)}"
+        },
+        onDismissRequest = { if (!working) pendingDeleteSnapshot = null },
+    ) {
+        Row(Modifier.fillMaxWidth()) {
+            CountDialogButton(
+                text = "取消",
+                enabled = !working,
+                onClick = { pendingDeleteSnapshot = null },
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(20.dp))
+            CountDialogButton(
+                text = "确认删除",
+                enabled = !working,
+                role = GlassDialogButtonRole.Destructive,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val target = pendingDeleteSnapshot ?: return@CountDialogButton
+                    pendingDeleteSnapshot = null
+                    runTask("正在删除恢复前快照…") {
+                        backupManager.deletePreRestoreSnapshot(target.file)
+                        onShowMessage("已删除恢复前快照")
+                    }
+                },
+            )
+        }
     }
 
     val completingPendingEncryptedUri = pendingManualUriAwaitingPassword
     CountGlassDialog(
         show = showManualDialog,
-        title = if (completingPendingEncryptedUri != null) "输入加密密码" else "立即备份（ZIP）",
+        title = if (completingPendingEncryptedUri != null) "输入加密密码" else "导出备份",
         summary = if (completingPendingEncryptedUri != null) {
             "你此前选择了密码加密备份；请输入密码以写入所选文件，或取消本次导出。"
         } else {
@@ -1083,25 +1225,34 @@ private fun buildAutoBackupSummary(
     lastErrorCode: String?,
     pendingCleanupCount: Int = 0,
 ): String {
-    if (!hasTree) return "需先选择备份目录；打开应用时自动检查，每日首次打开备份 1 份，保留最近 7 份"
-    val base = if (enabled) {
-        "已开启（每日首次打开应用自动备份，保留最近 ${BackupManager.MAX_AUTO_BACKUP_KEEP} 份）"
+    if (!hasTree || !enabled) {
+        return "每日首次自动备份，保留 ${BackupManager.MAX_AUTO_BACKUP_KEEP} 份"
+    }
+    val parts = mutableListOf<String>()
+    if (lastSuccessAt > 0L) {
+        parts.add("每日首次 · 上次 ${formatBackupShortTime(lastSuccessAt)}")
     } else {
-        "已关闭"
+        parts.add("每日首次打开自动备份")
     }
-    return buildString {
-        append(base)
-        if (lastSuccessAt > 0L) {
-            append("\n上次成功：").append(formatBackupTime(lastSuccessAt))
-        }
-        if (!lastErrorCode.isNullOrBlank() && lastRunAt > 0L) {
-            append("\n上次异常（").append(formatBackupTime(lastRunAt)).append("）：")
-                .append(BackupManager.formatErrorCode(lastErrorCode))
-        }
-        if (pendingCleanupCount > 0) {
-            append("\n待处理异常文件：").append(pendingCleanupCount).append(" 份（可自动核验重试或点击下方确认处理）")
-        }
+    if (!lastErrorCode.isNullOrBlank() && lastRunAt > 0L && lastRunAt >= lastSuccessAt) {
+        parts.add("上次失败")
     }
+    if (pendingCleanupCount > 0) {
+        parts.add("$pendingCleanupCount 份待处理")
+    }
+    return parts.joinToString(" · ")
+}
+
+private fun buildSnapshotsEntrySummary(snapshots: List<LocalPreRestoreSnapshot>): String {
+    if (snapshots.isEmpty()) return "恢复前会自动留存，方便回退"
+    val latest = snapshots.first().manifest.createdAt
+    return "${snapshots.size} 份 · 最新 ${formatBackupShortTime(latest)}"
+}
+
+private fun buildRecordsEntrySummary(records: List<BackupMetadata>): String {
+    val latest = records.firstOrNull() ?: return "暂无备份记录"
+    val time = formatBackupShortTime(latest.finishedAt ?: latest.startedAt)
+    return "最近 $time · ${backupStatusLabel(latest.status)}"
 }
 
 private fun pendingCleanupReasonLabel(reason: String): String = when (reason) {
@@ -1140,11 +1291,34 @@ internal fun buildRestoreConfirmSummary(
 }
 
 private fun buildBackupRecordSummary(record: BackupMetadata): String {
-    val timeStr = formatBackupTime(record.finishedAt ?: record.startedAt)
+    val timeStr = formatBackupMinuteTime(record.finishedAt ?: record.startedAt)
     return if (record.status == BackupManager.STATUS_SUCCEEDED) {
-        "$timeStr · Schema ${record.schemaVersion} · ${formatBackupBytes(record.sizeBytes)}"
+        "$timeStr · ${formatBackupBytes(record.sizeBytes)}"
     } else {
         "$timeStr · ${BackupManager.formatErrorCode(record.errorCode)}"
+    }
+}
+
+private fun backupRecordKindLabel(record: BackupMetadata): String {
+    val isWebDav = record.documentUri?.startsWith("webdav://", ignoreCase = true) == true
+    return if (isWebDav) {
+        when (record.kind) {
+            BackupManager.KIND_MANUAL -> "WebDAV 手动备份"
+            BackupManager.KIND_AUTO -> "WebDAV 自动备份"
+            else -> "WebDAV ${backupKindLabel(record.kind)}"
+        }
+    } else {
+        backupKindLabel(record.kind)
+    }
+}
+
+private fun buildWebDavEntrySummary(config: dev.count.ledger.backup.WebDavConfig): String {
+    if (!config.isConfigured) return "未配置"
+    val preset = dev.count.ledger.backup.WebDavPreset.detect(config.serverUrl).label
+    return when {
+        !config.autoEnabled -> "$preset · 未开启自动上传"
+        config.lastAutoSuccessAt > 0L -> "$preset · 上次 ${formatBackupShortTime(config.lastAutoSuccessAt)}"
+        else -> "$preset · 自动上传已开启"
     }
 }
 
@@ -1165,6 +1339,17 @@ private fun backupStatusLabel(status: String): String = when (status) {
 internal fun formatBackupTime(epochMs: Long): String = runCatching {
     backupUiDateFormatter.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
 }.getOrDefault(epochMs.toString())
+
+internal fun formatBackupMinuteTime(epochMs: Long): String = runCatching {
+    backupMinuteDateFormatter.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
+}.getOrDefault(epochMs.toString())
+
+internal fun formatBackupShortTime(epochMs: Long): String = runCatching {
+    backupShortDateFormatter.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
+}.getOrDefault(epochMs.toString())
+
+internal fun formatBackupCount(count: Long): String =
+    NumberFormat.getIntegerInstance(Locale.CHINA).format(count)
 
 internal fun formatBackupBytes(bytes: Long?): String {
     val value = bytes ?: return "-"

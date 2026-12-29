@@ -2649,9 +2649,16 @@ private fun LedgerContent(
                     SecondaryPage(title = "备份与恢复", onBack = { popBack() }) {
                         BackupSettingsScreen(
                             recentBackups = recentBackups,
+                            onOpenWebDav = { navigateTo(CountRoute.WebDavBackup) },
                             onShowMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                         )
                     }
+                }
+                entry<CountRoute.WebDavBackup>(swipeDismiss = swipeBackDirection) {
+                    WebDavBackupScreen(
+                        onBack = { popBack() },
+                        onShowMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                    )
                 }
                 entry<CountRoute.ImportExport>(swipeDismiss = swipeBackDirection) {
                     val activeImportPlan by model.activeImportPlan.collectAsStateWithLifecycle()

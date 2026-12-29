@@ -107,25 +107,19 @@ class BackupManager(
         _localPreRestoreSnapshots.value = readPreRestoreSnapshots()
     }
 
-    private fun readPreRestoreSnapshots() =
-        preRestoreDir
-            .listFiles { f -> f.isFile && f.name.startsWith("count-pre-restore-") && f.name.endsWith(".zip") }
-            ?.mapNotNull { file ->
-                val manifest = try {
-                    BackupArchive.readManifestOnly(file)
-                } catch (_: Exception) {
-                    null
-                } ?: return@mapNotNull null
-                if (manifest.kind != KIND_PRE_RESTORE) return@mapNotNull null
-                LocalPreRestoreSnapshot(
-                    file = file,
-                    uri = Uri.fromFile(file),
-                    manifest = manifest,
-                    sizeBytes = file.length(),
-                )
-            }
-            ?.sortedWith(compareByDescending<LocalPreRestoreSnapshot> { it.manifest.createdAt }.thenByDescending { it.file.name })
-            .orEmpty()
+    suspend fun deletePreRestoreSnapshot(file: File): Boolean = withContext(Dispatchers.IO) {
+        exportMutex.lock()
+        try {
+            val deleted = deletePreRestoreSnapshotInDir(preRestoreDir, file)
+            _localPreRestoreSnapshots.value = readPreRestoreSnapshots()
+            deleted
+        } finally {
+            exportMutex.unlock()
+        }
+    }
+
+    private fun readPreRestoreSnapshots(): List<LocalPreRestoreSnapshot> =
+        readPreRestoreSnapshotsInDir(preRestoreDir)
 
     suspend fun createManualBackupToUri(
         targetUri: Uri,
@@ -185,51 +179,27 @@ class BackupManager(
                     )
                 } catch (cancelled: CancellationException) {
                     if (dbInserted && !auditSucceeded) {
-                        try {
-                            (db ?: databaseProvider()).backup().updateFinishedSync(
-                                id = backupId,
-                                status = STATUS_FAILED,
-                                documentUri = null,
-                                sha256 = null,
-                                sizeBytes = null,
-                                finishedAt = System.currentTimeMillis(),
-                                errorCode = "CANCELLED",
-                            )
-                        } catch (_: Exception) {
-                        }
+                        recordBackupFailureAudit(
+                            db = db ?: databaseProvider(),
+                            backupId = backupId,
+                            kind = KIND_MANUAL,
+                            startedAt = startedAt,
+                            dbInserted = true,
+                            documentUri = null,
+                            errorCode = "CANCELLED",
+                        )
                     }
                     throw cancelled
                 } catch (error: Exception) {
-                    val code = shortErrorCode(error)
-                    try {
-                        val activeDb = db ?: databaseProvider()
-                        if (dbInserted) {
-                            activeDb.backup().updateFinishedSync(
-                                id = backupId,
-                                status = STATUS_FAILED,
-                                documentUri = null,
-                                sha256 = null,
-                                sizeBytes = null,
-                                finishedAt = System.currentTimeMillis(),
-                                errorCode = code,
-                            )
-                        } else {
-                            activeDb.backup().insertSync(
-                                BackupMetadata(
-                                    id = backupId,
-                                    kind = KIND_MANUAL,
-                                    status = STATUS_FAILED,
-                                    formatVersion = BackupManifest.CURRENT_FORMAT_VERSION,
-                                    schemaVersion = LedgerDatabase.CURRENT_SCHEMA_VERSION,
-                                    documentUri = null,
-                                    startedAt = startedAt,
-                                    finishedAt = System.currentTimeMillis(),
-                                    errorCode = code,
-                                ),
-                            )
-                        }
-                    } catch (_: Exception) {
-                    }
+                    recordBackupFailureAudit(
+                        db = db ?: databaseProvider(),
+                        backupId = backupId,
+                        kind = KIND_MANUAL,
+                        startedAt = startedAt,
+                        dbInserted = dbInserted,
+                        documentUri = null,
+                        errorCode = shortErrorCode(error),
+                    )
                     throw error
                 } finally {
                     tempZip.delete()
@@ -950,6 +920,283 @@ class BackupManager(
         }
     }
 
+    internal data class LedgerContentState(
+        val totalTransactions: Long,
+        val digestHex: String,
+    )
+
+    internal suspend fun readLedgerContentState(): LedgerContentState = withContext(Dispatchers.IO) {
+        val db = databaseProvider()
+        val sqlite = db.openHelper.readableDatabase
+        val excludedTables = setOf(
+            "backup_metadata",
+            "android_metadata",
+            "room_master_table",
+            "sqlite_sequence",
+            "sqlite_stat1",
+            "sqlite_stat4",
+        )
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        var totalTransactions = 0L
+        val tableNames = buildList {
+            sqlite.query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0) ?: continue
+                    if (name !in excludedTables && !name.startsWith("sqlite_")) {
+                        add(name)
+                    }
+                }
+            }
+        }
+        for (table in tableNames) {
+            val quoted = "\"${table.replace("\"", "\"\"")}\""
+            digest.update("T:$table\n".toByteArray(Charsets.UTF_8))
+            val querySql = runCatching {
+                sqlite.query("SELECT rowid FROM $quoted LIMIT 1").close()
+                "SELECT * FROM $quoted ORDER BY rowid"
+            }.getOrDefault("SELECT * FROM $quoted")
+            sqlite.query(querySql).use { cursor ->
+                val colCount = cursor.columnCount
+                val isSettings = table == "app_settings"
+                val settingsColIdx = if (isSettings) cursor.getColumnIndex("settings_json") else -1
+                while (cursor.moveToNext()) {
+                    if (table == "business_transaction") {
+                        totalTransactions++
+                    }
+                    for (col in 0 until colCount) {
+                        val type = cursor.getType(col)
+                        digest.update(type.toByte())
+                        when (type) {
+                            android.database.Cursor.FIELD_TYPE_NULL -> Unit
+                            android.database.Cursor.FIELD_TYPE_INTEGER -> {
+                                val v = cursor.getLong(col)
+                                for (shift in 56 downTo 0 step 8) {
+                                    digest.update(((v ushr shift) and 0xFFL).toByte())
+                                }
+                            }
+                            android.database.Cursor.FIELD_TYPE_FLOAT -> {
+                                val bits = java.lang.Double.doubleToRawLongBits(cursor.getDouble(col))
+                                for (shift in 56 downTo 0 step 8) {
+                                    digest.update(((bits ushr shift) and 0xFFL).toByte())
+                                }
+                            }
+                            android.database.Cursor.FIELD_TYPE_STRING -> {
+                                val raw = cursor.getString(col).orEmpty()
+                                val normalized = if (isSettings && col == settingsColIdx) {
+                                    runCatching {
+                                        validateAndSanitizeSettingsJson(raw, "计算账本指纹")
+                                    }.getOrNull() ?: raw
+                                } else {
+                                    raw
+                                }
+                                digest.update(normalized.toByteArray(Charsets.UTF_8))
+                            }
+                            android.database.Cursor.FIELD_TYPE_BLOB -> {
+                                digest.update(cursor.getBlob(col))
+                            }
+                        }
+                        digest.update(0x1F)
+                    }
+                    digest.update(0x1E)
+                }
+            }
+        }
+        val hex = digest.digest().joinToString("") { "%02x".format(it) }
+        LedgerContentState(totalTransactions = totalTransactions, digestHex = hex)
+    }
+
+    private fun recordBackupFailureAudit(
+        db: LedgerDatabase,
+        backupId: String,
+        kind: String,
+        startedAt: Long,
+        dbInserted: Boolean,
+        documentUri: String?,
+        errorCode: String,
+    ) {
+        try {
+            if (dbInserted) {
+                db.backup().updateFinishedSync(
+                    id = backupId,
+                    status = STATUS_FAILED,
+                    documentUri = documentUri,
+                    sha256 = null,
+                    sizeBytes = null,
+                    finishedAt = System.currentTimeMillis(),
+                    errorCode = errorCode,
+                )
+            } else {
+                db.backup().insertSync(
+                    BackupMetadata(
+                        id = backupId,
+                        kind = kind,
+                        status = STATUS_FAILED,
+                        formatVersion = BackupManifest.CURRENT_FORMAT_VERSION,
+                        schemaVersion = LedgerDatabase.CURRENT_SCHEMA_VERSION,
+                        documentUri = documentUri,
+                        startedAt = startedAt,
+                        finishedAt = System.currentTimeMillis(),
+                        errorCode = errorCode,
+                    ),
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    internal suspend fun exportToExternalTarget(
+        kind: String,
+        password: String? = null,
+        targetDocumentUri: (backupId: String) -> String,
+        onPublish: suspend (tempZip: File, backupId: String, exported: BackupMetadata) -> String,
+    ): BackupMetadata = withContext(Dispatchers.IO) {
+        val backupId = UUID.randomUUID().toString()
+        val startedAt = System.currentTimeMillis()
+        val plannedUri = targetDocumentUri(backupId)
+        val tempZip = File(appContext.cacheDir, "count-webdav-$backupId.zip")
+        var activeDb: LedgerDatabase? = null
+        var dbInserted = false
+        var exported: BackupMetadata? = null
+
+        try {
+            // Phase 1: hold writeGate + exportMutex ONLY for local snapshot export.
+            check(writeGate.tryEnterWrite()) { "正在恢复账本，请稍后再试" }
+            try {
+                exportMutex.lock()
+                try {
+                    val db = databaseProvider().also { activeDb = it }
+                    db.backup().insertSync(
+                        BackupMetadata(
+                            id = backupId,
+                            kind = kind,
+                            status = STATUS_STARTED,
+                            formatVersion = BackupManifest.CURRENT_FORMAT_VERSION,
+                            schemaVersion = LedgerDatabase.CURRENT_SCHEMA_VERSION,
+                            documentUri = plannedUri,
+                            startedAt = startedAt,
+                        ),
+                    )
+                    dbInserted = true
+                    exported = exportToFileInternal(
+                        targetFile = tempZip,
+                        backupId = backupId,
+                        kind = kind,
+                        password = password?.takeIf { it.isNotEmpty() },
+                        startedAt = startedAt,
+                    )
+                    onAfterExportBeforeAudit?.invoke()
+                    currentCoroutineContext().ensureActive()
+                } finally {
+                    exportMutex.unlock()
+                }
+            } finally {
+                writeGate.exitWrite()
+            }
+
+            // Phase 2: perform network upload without holding writeGate or exportMutex.
+            val localExported = checkNotNull(exported)
+            val publishedUri = onPublish(tempZip, backupId, localExported)
+            val finishedAt = System.currentTimeMillis()
+
+            // Phase 3: briefly re-enter writeGate to record success if DB has not been swapped.
+            if (writeGate.tryEnterWrite()) {
+                try {
+                    val currentDb = databaseProvider()
+                    if (currentDb === activeDb) {
+                        currentDb.backup().updateFinishedSync(
+                            id = backupId,
+                            status = STATUS_SUCCEEDED,
+                            documentUri = publishedUri,
+                            sha256 = localExported.sha256,
+                            sizeBytes = localExported.sizeBytes,
+                            finishedAt = finishedAt,
+                            errorCode = null,
+                        )
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    writeGate.exitWrite()
+                }
+            }
+            localExported.copy(
+                documentUri = publishedUri,
+                finishedAt = finishedAt,
+            )
+        } catch (cancelled: CancellationException) {
+            if (dbInserted && writeGate.tryEnterWrite()) {
+                try {
+                    val currentDb = databaseProvider()
+                    if (currentDb === activeDb) {
+                        recordBackupFailureAudit(
+                            db = currentDb,
+                            backupId = backupId,
+                            kind = kind,
+                            startedAt = startedAt,
+                            dbInserted = true,
+                            documentUri = plannedUri,
+                            errorCode = "CANCELLED",
+                        )
+                    }
+                } finally {
+                    writeGate.exitWrite()
+                }
+            }
+            throw cancelled
+        } catch (error: Exception) {
+            val code = shortErrorCode(error)
+            if (writeGate.tryEnterWrite()) {
+                try {
+                    val currentDb = databaseProvider()
+                    if (activeDb == null || currentDb === activeDb) {
+                        recordBackupFailureAudit(
+                            db = currentDb,
+                            backupId = backupId,
+                            kind = kind,
+                            startedAt = startedAt,
+                            dbInserted = dbInserted,
+                            documentUri = plannedUri,
+                            errorCode = code,
+                        )
+                    }
+                } finally {
+                    writeGate.exitWrite()
+                }
+            }
+            throw error
+        } finally {
+            tempZip.delete()
+        }
+    }
+
+    internal suspend fun inspectFromExternalDownload(
+        downloadTo: suspend (targetFile: File) -> Unit,
+    ): BackupInspection {
+        // Always join startup cleanup BEFORE creating the scratch file so cleanup never races it.
+        (appContext as? LedgerApplication)?.restoreCleanup?.join()
+        val tempZip = File(appContext.noBackupFilesDir, "inspect-${UUID.randomUUID()}.zip")
+        var handedOff = false
+        try {
+            val inspection = withContext(Dispatchers.IO) {
+                val callerContext = currentCoroutineContext()
+                callerContext.ensureActive()
+                downloadTo(tempZip)
+                callerContext.ensureActive()
+                val manifest = BackupArchive.readManifestOnly(tempZip)
+                callerContext.ensureActive()
+                onBeforeInspectReturn?.invoke()
+                BackupInspection(manifest = manifest, tempZipFile = tempZip)
+            }
+            handedOff = true
+            return inspection
+        } finally {
+            if (!handedOff) {
+                tempZip.delete()
+            }
+        }
+    }
+
     suspend fun inspectBackupUri(uri: Uri): BackupInspection {
         (appContext as? LedgerApplication)?.restoreCleanup?.join()
         val tempZip = File(appContext.noBackupFilesDir, "inspect-${UUID.randomUUID()}.zip")
@@ -1119,14 +1366,12 @@ class BackupManager(
                         null
                     }
                     onReplaceDatabase(cleanValidatedFile, preRecord, preRecord == null)
-                    val snapshots = readPreRestoreSnapshots()
-                    // Keep the fresh recovery point even if the device clock moved backwards.
-                    if (snapshots.size > MAX_PRE_RESTORE_KEEP && snapshots.any { it.file == preRestoreFile }) {
-                        snapshots.filterNot { it.file == preRestoreFile }
-                            .drop(MAX_PRE_RESTORE_KEEP - 1)
-                            .forEach { it.file.delete() }
-                    }
-                    _localPreRestoreSnapshots.value = snapshots.filter { it.file.exists() }
+                    val protectedSnapshot = if (preRecord != null && preRestoreFile.exists()) preRestoreFile else null
+                    _localPreRestoreSnapshots.value = prunePreRestoreSnapshotsInDir(
+                        dir = preRestoreDir,
+                        protectedFile = protectedSnapshot,
+                        maxKeep = MAX_PRE_RESTORE_KEEP,
+                    )
                     manifest
                 } finally {
                     exportMutex.unlock()
@@ -1990,6 +2235,16 @@ class BackupManager(
 
     private fun shortErrorCode(error: Throwable): String = when (error) {
         is BackupInvalidPasswordException -> "PASS_INVALID"
+        is WebDavException -> when (error.httpCode) {
+            401 -> "WEBDAV_AUTH"
+            403 -> "WEBDAV_FORBIDDEN"
+            404, 405, 409 -> "WEBDAV_PATH"
+            429, 503 -> "WEBDAV_RATE_LIMIT"
+            413, 507 -> "WEBDAV_QUOTA"
+            in 500..599 -> "WEBDAV_SERVER"
+            null -> "WEBDAV_NETWORK"
+            else -> "WEBDAV_ERROR"
+        }
         is SecurityException -> "STORAGE_PERMISSION_DENIED"
         is IOException -> "IO_ERROR"
         is IllegalArgumentException -> {
@@ -2042,6 +2297,99 @@ class BackupManager(
         const val STATUS_SUCCEEDED = "SUCCEEDED"
         const val STATUS_FAILED = "FAILED"
         const val MAX_AUTO_BACKUP_KEEP = 7
+        internal fun isPreRestoreSnapshotFileName(name: String): Boolean =
+            name.startsWith("count-pre-restore-") &&
+                name.endsWith(".zip") &&
+                !name.contains('/') &&
+                !name.contains('\\') &&
+                !name.contains("..")
+
+        internal fun readPreRestoreSnapshotsInDir(dir: File): List<LocalPreRestoreSnapshot> =
+            dir.listFiles { f -> f.isFile && isPreRestoreSnapshotFileName(f.name) }
+                ?.mapNotNull { file ->
+                    val manifest = try {
+                        BackupArchive.readManifestOnly(file)
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@mapNotNull null
+                    if (manifest.kind != KIND_PRE_RESTORE) return@mapNotNull null
+                    LocalPreRestoreSnapshot(
+                        file = file,
+                        uri = Uri.fromFile(file),
+                        manifest = manifest,
+                        sizeBytes = file.length(),
+                    )
+                }
+                ?.sortedWith(
+                    compareByDescending<LocalPreRestoreSnapshot> { it.manifest.createdAt }
+                        .thenByDescending { it.file.name },
+                )
+                .orEmpty()
+
+        internal fun deletePreRestoreSnapshotInDir(dir: File, file: File): Boolean {
+            val dirCanonical = dir.canonicalFile
+            val targetCanonical = file.canonicalFile
+            require(targetCanonical.parentFile == dirCanonical) { "快照文件路径无效" }
+            require(isPreRestoreSnapshotFileName(targetCanonical.name)) { "无效的恢复前快照文件名" }
+            if (!targetCanonical.exists()) return false
+            require(targetCanonical.isFile) { "快照目标不是普通文件" }
+            return targetCanonical.delete()
+        }
+
+        internal fun prunePreRestoreFilesInDir(
+            dir: File,
+            protectedFile: File? = null,
+            maxKeep: Int = MAX_PRE_RESTORE_KEEP,
+        ): List<Pair<File, BackupManifest>> {
+            val protectedCanonical = protectedFile?.runCatching { canonicalFile }?.getOrNull()
+            val candidates = dir.listFiles { f -> f.isFile && isPreRestoreSnapshotFileName(f.name) }.orEmpty()
+            val valid = mutableListOf<Pair<File, BackupManifest>>()
+
+            for (file in candidates) {
+                val canonical = file.runCatching { canonicalFile }.getOrNull()
+                val isProtected = protectedCanonical != null && canonical == protectedCanonical
+                val manifest = try {
+                    BackupArchive.readManifestOnly(file)
+                } catch (_: Exception) {
+                    null
+                }
+                if (manifest != null && manifest.kind == KIND_PRE_RESTORE) {
+                    valid.add(file to manifest)
+                } else if (!isProtected) {
+                    file.delete()
+                }
+            }
+
+            val sorted = valid.sortedWith(
+                compareByDescending<Pair<File, BackupManifest>> { it.second.createdAt }
+                    .thenByDescending { it.first.name },
+            )
+            if (maxKeep >= 0 && sorted.size > maxKeep) {
+                val hasProtected = protectedCanonical != null &&
+                    sorted.any { it.first.runCatching { canonicalFile }.getOrNull() == protectedCanonical }
+                val keepWithoutProtected = if (hasProtected) (maxKeep - 1).coerceAtLeast(0) else maxKeep
+                sorted
+                    .filterNot { protectedCanonical != null && it.first.runCatching { canonicalFile }.getOrNull() == protectedCanonical }
+                    .drop(keepWithoutProtected)
+                    .forEach { it.first.delete() }
+            }
+            return sorted.filter { it.first.exists() }
+        }
+
+        internal fun prunePreRestoreSnapshotsInDir(
+            dir: File,
+            protectedFile: File? = null,
+            maxKeep: Int = MAX_PRE_RESTORE_KEEP,
+        ): List<LocalPreRestoreSnapshot> =
+            prunePreRestoreFilesInDir(dir, protectedFile, maxKeep).map { (file, manifest) ->
+                LocalPreRestoreSnapshot(
+                    file = file,
+                    uri = Uri.fromFile(file),
+                    manifest = manifest,
+                    sizeBytes = file.length(),
+                )
+            }
+
         const val MAX_PRE_RESTORE_KEEP = 5
 
         private val ALL_TX_TYPES = setOf(
@@ -2084,6 +2432,14 @@ class BackupManager(
             "CLEANUP_PENDING" -> "异常备份文件暂未清理，下次自动备份将重试清理"
             "CONFIG_CHANGED_CLEANUP_PENDING" -> "配置已变更且旧备份文件暂未清理，下次将重试清理"
             "VALIDATION_FAILED" -> "数据完整性校验未通过"
+            "WEBDAV_AUTH" -> "WebDAV 鉴权失败"
+            "WEBDAV_FORBIDDEN" -> "WebDAV 访问被拒绝或限流"
+            "WEBDAV_PATH" -> "WebDAV 路径或目录异常"
+            "WEBDAV_RATE_LIMIT" -> "WebDAV 服务限流或繁忙"
+            "WEBDAV_QUOTA" -> "WebDAV 空间不足或文件超限"
+            "WEBDAV_SERVER" -> "WebDAV 服务器错误"
+            "WEBDAV_NETWORK" -> "WebDAV 网络连接失败"
+            "WEBDAV_ERROR" -> "WebDAV 传输失败"
             "IO_ERROR" -> "文件读写失败"
             "BACKUP_ERROR" -> "备份任务执行失败"
             else -> code

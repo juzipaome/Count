@@ -9,6 +9,9 @@ import dev.count.ledger.backup.BackupLocalPrefs
 import dev.count.ledger.backup.BackupManager
 import dev.count.ledger.backup.BackupManifest
 import dev.count.ledger.backup.LedgerWriteGate
+import dev.count.ledger.backup.WebDavAutoBackupPolicy
+import dev.count.ledger.backup.WebDavBackupManager
+import dev.count.ledger.backup.WebDavLocalPrefs
 import dev.count.ledger.data.BackupMetadata
 import dev.count.ledger.data.FoundationRepository
 import dev.count.ledger.data.LedgerDatabase
@@ -66,6 +69,7 @@ class LedgerApplication : Application() {
     internal val ai by lazy { dev.count.ledger.ai.AiService(this) }
     val overlayController by lazy { AutomationOverlayController(this) }
     val localBackupPrefs by lazy { BackupLocalPrefs(this) }
+    val webDavLocalPrefs by lazy { WebDavLocalPrefs(this) }
     val backupManager by lazy {
         BackupManager(
             context = this,
@@ -76,6 +80,14 @@ class LedgerApplication : Application() {
             },
         )
     }
+    val webDavBackupManager by lazy {
+        WebDavBackupManager(
+            appContext = this,
+            prefs = webDavLocalPrefs,
+            backupManager = backupManager,
+            writeGate = writeGate,
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -84,11 +96,16 @@ class LedgerApplication : Application() {
 
     fun triggerAutoBackupOnAppOpenIfNeeded() {
         if (writeGate.isRestoreBlocking) return
-        if (!AutoBackupPolicy.shouldRunOnAppOpen(localBackupPrefs.currentConfig(), System.currentTimeMillis())) {
-            return
+        val now = System.currentTimeMillis()
+        if (AutoBackupPolicy.shouldRunOnAppOpen(localBackupPrefs.currentConfig(), now)) {
+            appScope.launch {
+                backupManager.maybeRunAutoBackupOnAppOpen()
+            }
         }
-        appScope.launch {
-            backupManager.maybeRunAutoBackupOnAppOpen()
+        if (WebDavAutoBackupPolicy.shouldRunOnAppOpen(webDavLocalPrefs.currentConfig(), now)) {
+            appScope.launch {
+                webDavBackupManager.maybeRunAutoBackupOnAppOpen()
+            }
         }
     }
 

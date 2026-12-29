@@ -51,6 +51,7 @@ sealed interface CountRoute : NavKey {
     @Serializable data class TransactionEdit(val id: Long) : CountRoute
 
     @Serializable data object Backup : CountRoute
+    @Serializable data object WebDavBackup : CountRoute
     @Serializable data object ImportExport : CountRoute
     @Serializable data object Categories : CountRoute
     @Serializable data class CategoryEdit(val id: Long? = null, val direction: String = "EXPENSE") : CountRoute
