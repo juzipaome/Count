@@ -1,14 +1,16 @@
 package dev.count.ledger.data
 
+import androidx.room.withTransaction
 import java.math.BigInteger
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneOffset
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 
 internal const val OTHER_SHARE_CATEGORY_ID = -1L
 
@@ -268,63 +270,88 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
     fun categorySixMonthTrend(endMonth: YearMonth, rootCategoryId: Long?): Flow<CategorySixMonthTrend> =
         categoryPeriodTrend(StatisticsPeriod.Month(endMonth), rootCategoryId)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun categoryPeriodTrend(period: StatisticsPeriod, rootCategoryId: Long?): Flow<CategorySixMonthTrend> {
         val months = periodTrendMonths(period)
         val start = months.first().atDay(1).toString()
         val end = months.last().plusMonths(1).atDay(1).toString()
-        return combine(
-            dao.expenses(start, end),
-            database.foundation().categories(),
-        ) { expenses, categories ->
-            computeCategorySixMonthTrend(months, rootCategoryId, expenses, categories, period = period) { it.project() }
+        return database.invalidationTracker.createFlow(
+            "business_transaction", "consumption_allocation", "settlement_case", "category",
+        ).mapLatest {
+            database.withTransaction {
+                val expenses = dao.expensesNow(start, end)
+                val categories = database.foundation().allCategoriesList()
+                computeCategorySixMonthTrend(months, rootCategoryId, expenses, categories, period = period) { it.project() }
+            }
         }
     }
 
     fun expenseCategoryDetail(endMonth: YearMonth, rootCategoryId: Long?): Flow<ExpenseCategoryDetailSnapshot> =
         expenseCategoryDetail(StatisticsPeriod.Month(endMonth), rootCategoryId)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun expenseCategoryDetail(period: StatisticsPeriod, rootCategoryId: Long?): Flow<ExpenseCategoryDetailSnapshot> {
         val months = periodTrendMonths(period)
         val start = months.first().atDay(1).toString()
         val end = months.last().plusMonths(1).atDay(1).toString()
-        return combine(
-            dao.periodDetailRows(start, end),
-            database.foundation().categories(),
-        ) { rows, categories ->
-            computeExpenseCategoryDetailSnapshot(period, rootCategoryId, rows, categories) { it.project() }
+        return database.invalidationTracker.createFlow(
+            "business_transaction", "account_entry", "account", "category",
+            "consumption_allocation", "settlement_case", "receipt_income",
+        ).mapLatest {
+            database.withTransaction {
+                val rows = dao.periodDetailRowsNow(start, end)
+                val categories = database.foundation().allCategoriesList()
+                computeExpenseCategoryDetailSnapshot(period, rootCategoryId, rows, categories) { it.project() }
+            }
         }
     }
 
     fun summary(month: YearMonth) = summary(StatisticsPeriod.Month(month))
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun summary(period: StatisticsPeriod): Flow<StatisticsSummary> = statisticsPeriodRange(period).let { (start, end) ->
-        val usages = when (period) {
-            is StatisticsPeriod.Month -> budget.progressForMonth(period.yearMonth)
-            is StatisticsPeriod.Year -> flowOf(emptyList())
+        val snapshotFlow = database.invalidationTracker.createFlow(
+            "business_transaction", "account_entry", "consumption_allocation",
+            "settlement_case", "receipt_income", "category",
+        ).mapLatest {
+            database.withTransaction {
+                computeStatisticsSummary(
+                    period = period,
+                    expenses = dao.expensesNow(start.toString(), end.toString()),
+                    incomeRows = dao.incomeRowsNow(start.toString(), end.toString()),
+                    entries = dao.externalEntriesNow(start.toString(), end.toString()),
+                    categories = database.foundation().allCategoriesList(),
+                    budgetUsages = emptyList(),
+                    projectExpense = ExpenseComponents::project,
+                )
+            }
         }
-        combine(
-            dao.expenses(start.toString(), end.toString()),
-            dao.incomeRows(start.toString(), end.toString()),
-            dao.externalEntries(start.toString(), end.toString()),
-            database.foundation().categories(),
-            usages,
-        ) { expenses, incomeRows, entries, categories, budgets ->
-            computeStatisticsSummary(period, expenses, incomeRows, entries, categories, budgets, ExpenseComponents::project)
+        when (period) {
+            is StatisticsPeriod.Month -> combine(snapshotFlow, budget.progressForMonth(period.yearMonth)) { base, usages ->
+                base.copy(budgetUsages = usages)
+            }
+            is StatisticsPeriod.Year -> snapshotFlow
         }
     }
 
     fun monthDetails(month: YearMonth): Flow<MonthStatisticDetails> =
         periodDetails(StatisticsPeriod.Month(month))
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun periodDetails(period: StatisticsPeriod): Flow<MonthStatisticDetails> = statisticsPeriodRange(period).let { (start, end) ->
-        combine(
-            dao.periodDetailRows(start.toString(), end.toString()),
-            database.foundation().categories(),
-        ) { rows, categories ->
-            computePeriodStatisticDetails(period, rows, categories) { it.project() }
+        database.invalidationTracker.createFlow(
+            "business_transaction", "account_entry", "account", "category",
+            "consumption_allocation", "settlement_case", "receipt_income",
+        ).mapLatest {
+            database.withTransaction {
+                val rows = dao.periodDetailRowsNow(start.toString(), end.toString())
+                val categories = database.foundation().allCategoriesList()
+                computePeriodStatisticDetails(period, rows, categories) { it.project() }
+            }
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     internal fun rangeDetails(
         start: LocalDate,
         endExclusive: LocalDate,
@@ -333,8 +360,13 @@ class StatisticsRepository(private val database: LedgerDatabase, private val bud
         categoryExact: Boolean,
         includeMonthly: Boolean = false,
     ) =
-        combine(dao.periodDetailRows(start.toString(), endExclusive.toString()), database.foundation().categories()) {
-                rows, categories ->
+        database.invalidationTracker.createFlow(
+            "business_transaction", "account_entry", "account", "category",
+            "consumption_allocation", "settlement_case", "receipt_income",
+        ).mapLatest {
+            val (rows, categories) = database.withTransaction {
+                dao.periodDetailRowsNow(start.toString(), endExclusive.toString()) to database.foundation().allCategoriesList()
+            }
             val selectedIds = categoryId?.takeUnless { it == 0L }
                 ?.let { if (categoryExact) setOf(it) else categoryIds(it, categories) }.orEmpty()
             val selectedRows = if (direction == null && categoryId == null) rows else rows.filter { row ->

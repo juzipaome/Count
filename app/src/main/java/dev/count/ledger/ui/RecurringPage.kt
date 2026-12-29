@@ -221,7 +221,9 @@ internal fun RecurringEditor(
         val day = selectedDay ?: if (weekly) date.dayOfWeek.value else date.dayOfMonth
         var autoPost by rememberSaveable { mutableStateOf(original?.autoPost ?: false) }
         var error by rememberSaveable { mutableStateOf<String?>(null) }
-        RecordingForm("保存", !busy, error, save = {
+        var saved by remember(route.id, route.revision) { mutableStateOf(false) }
+        RecordingForm("保存", !busy && !saved, error, save = {
+            if (saved) return@RecordingForm
             try {
                 val minor = Money.parse(amount.text.toString())
                 require(minor > 0) { "金额必须大于零" }
@@ -232,7 +234,10 @@ internal fun RecurringEditor(
                     date.toEpochDay(), weekly, day, direction, minor, accountId, categoryId, note.trim(),
                     original?.status ?: "ACTIVE", autoPost = autoPost, toAccountId = destination)
                 error = null
-                model.saveRecurringRule(rule, back)
+                model.saveRecurringRule(rule) {
+                    saved = true
+                    back()
+                }
             } catch (failure: IllegalArgumentException) {
                 error = failure.message
             }
@@ -325,6 +330,11 @@ internal fun RecurringReviewPage(
         var openingAmount by openingAmountField
         var prompt by remember { mutableStateOf<RecurringPrompt?>(null) }
         var error by rememberSaveable { mutableStateOf<String?>(null) }
+        var saved by remember(route.id, route.day) { mutableStateOf(false) }
+        val finishSaved: () -> Unit = {
+            saved = true
+            back()
+        }
         val account = state.accounts.find { it.id == accountId && !it.archived && it.nature == "ASSET" }
         val at = date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val to = state.accounts.find { it.id == toAccountId && !it.archived && it.nature == "ASSET" }
@@ -332,7 +342,8 @@ internal fun RecurringReviewPage(
         val beforeTo = to != null && at < to.openingAt
         val beforeOpening = beforeFrom || beforeTo
         val selected = listOf(row.occurrence)
-        RecordingForm("确认入账", !busy && !(beforeOpening && state.hidden), error, save = {
+        RecordingForm("确认入账", !busy && !saved && !(beforeOpening && state.hidden), error, save = {
+            if (saved) return@RecordingForm
             try {
                 val target = requireNotNull(account) { "请选择可用账户" }
                 val minor = Money.parse(amount.text.toString())
@@ -343,8 +354,8 @@ internal fun RecurringReviewPage(
                 val category = if (transfer) null else requireNotNull(categoryId) { "请选择分类" }
                 val edit = RecurringEdit(target.id, category, minor, note, opening, destination?.id, toOpening)
                 val save = {
-                    model.resolveRecurring(selected, false, edit,
-                        warn = { reason, retry -> prompt = RecurringPrompt(reason, retry) }, done = back)
+                    if (!saved) model.resolveRecurring(selected, false, edit,
+                        warn = { reason, retry -> prompt = RecurringPrompt(reason, retry) }, done = finishSaved)
                 }
                 error = null
                 if (!beforeOpening) save() else {
@@ -375,14 +386,15 @@ internal fun RecurringReviewPage(
                 if (beforeFrom) FormText(openingAmountField, "${account.name} $date 开始前的余额", KeyboardType.Decimal)
                 if (beforeTo) FormText(toOpeningAmountField, "${to.name} $date 开始前的余额", KeyboardType.Decimal)
             }
-            TextButton(text = "跳过本期", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+            TextButton(text = "跳过本期", enabled = !busy && !saved, modifier = Modifier.fillMaxWidth(), onClick = {
+                if (saved) return@TextButton
                 prompt = RecurringPrompt("跳过后本期不会再生成，其他期次不受影响。", {
-                    model.resolveRecurring(selected, true, done = back)
+                    if (!saved) model.resolveRecurring(selected, true, done = finishSaved)
                 }, "跳过本期？", "确认跳过", skipsPeriod = true)
             })
         }
         if (beforeOpening && state.hidden && prompt?.skipsPeriod != true) {
             LaunchedEffect(Unit) { prompt = null; openingAmount = ""; toOpeningAmount = "" }
-        } else RecurringPromptDialog(prompt, busy) { prompt = null }
+        } else RecurringPromptDialog(prompt, busy || saved) { prompt = null }
     }
 }

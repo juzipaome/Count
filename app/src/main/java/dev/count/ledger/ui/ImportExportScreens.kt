@@ -240,8 +240,13 @@ internal fun ImportExportScreen(
                     val file = File.createTempFile(tempPrefix, ".xlsx", context.cacheDir)
                     tempFileRef.set(file)
                     val outVal = generateOnIo(file, prepared)
-                    val stream = context.contentResolver.openOutputStream(uri)
-                        ?: throw IOException("无法打开目标写入文件")
+                    val stream = try {
+                        context.contentResolver.openOutputStream(uri, "wt")
+                    } catch (_: IllegalArgumentException) {
+                        context.contentResolver.openOutputStream(uri)
+                    } catch (_: UnsupportedOperationException) {
+                        context.contentResolver.openOutputStream(uri)
+                    } ?: throw IOException("无法打开目标写入文件")
                     stream.use { out ->
                         file.inputStream().use { input ->
                             input.copyTo(out)
@@ -407,19 +412,27 @@ internal fun ImportExportScreen(
                 }
             },
             onDownloadTemplate = {
-                templateLauncher.launch("count-import-template.xlsx")
+                runCatching {
+                    templateLauncher.launch("count-import-template.xlsx")
+                }.onFailure {
+                    onShowMessage("未找到系统文件管理器，请检查系统「文件」应用是否已启用")
+                }
             },
             onPickImportFile = {
-                openImportLauncher.launch(
-                    arrayOf(
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        "text/csv",
-                        "text/comma-separated-values",
-                        "application/csv",
-                        "text/plain",
-                        "*/*",
-                    ),
-                )
+                runCatching {
+                    openImportLauncher.launch(
+                        arrayOf(
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "text/csv",
+                            "text/comma-separated-values",
+                            "application/csv",
+                            "text/plain",
+                            "*/*",
+                        ),
+                    )
+                }.onFailure {
+                    onShowMessage("未找到系统文件管理器，请检查系统「文件」应用是否已启用")
+                }
             },
         )
     } else {

@@ -1183,14 +1183,24 @@ private fun SettlementCaseSheets(detail: TransactionDetail, state: FoundationSta
     val availableKinds = listOf("REIMBURSEMENT" to "报销", "AA" to "AA").filter { (kind, _) ->
         detail.settlementCases.none { it.value.kind == kind }
     }
-    var selectedKind by remember(expense.id, panel) { mutableStateOf(availableKinds.firstOrNull()?.first.orEmpty()) }
-    var editKind by remember(expense.id) { mutableStateOf<String?>(null) }
-    val expectedField = remember(expense.id) { TextFieldState() }
+    var selectedKind by rememberSaveable(expense.id, panel) { mutableStateOf(availableKinds.firstOrNull()?.first.orEmpty()) }
+    var editKind by rememberSaveable(expense.id) { mutableStateOf<String?>(null) }
+    val expectedField = rememberDraftText(expense.id)
     var expected by expectedField
     var error by remember(expense.id, panel) { mutableStateOf<String?>(null) }
-    var confirmKind by remember(expense.id) { mutableStateOf<String?>(null) }
+    var confirmKind by rememberSaveable(expense.id) { mutableStateOf<String?>(null) }
     val editing = detail.settlementCases.firstOrNull { it.value.kind == editKind }
     val formIsEdit = panel == SettlementPanel.Edit
+    androidx.compose.runtime.LaunchedEffect(panel, availableKinds) {
+        if (panel == SettlementPanel.Open && availableKinds.none { it.first == selectedKind }) {
+            selectedKind = availableKinds.firstOrNull()?.first.orEmpty()
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(formIsEdit, editing) {
+        if (formIsEdit && editing == null) {
+            onPanelChange(null)
+        }
+    }
     CountGlassBottomSheet(show = panel == SettlementPanel.Manage, title = "管理结算事项",
         onDismissRequest = { onPanelChange(null) }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {

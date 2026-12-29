@@ -1,6 +1,9 @@
 package dev.count.ledger.backup
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -10,6 +13,8 @@ import kotlinx.coroutines.sync.withLock
 class LedgerWriteGate {
     private val lock = Any()
     private val restoreMutex = Mutex()
+    private val _isRestoreBlockingFlow = MutableStateFlow(false)
+    val isRestoreBlockingFlow: StateFlow<Boolean> = _isRestoreBlockingFlow.asStateFlow()
 
     @Volatile
     var isRestoreBlocking: Boolean = false
@@ -56,6 +61,7 @@ class LedgerWriteGate {
         val waiter: CompletableDeferred<Unit>?
         synchronized(lock) {
             isRestoreBlocking = true
+            _isRestoreBlockingFlow.value = true
             waiter = if (activeWrites == 0) {
                 null
             } else {
@@ -69,6 +75,7 @@ class LedgerWriteGate {
             val remaining: CompletableDeferred<Unit>?
             synchronized(lock) {
                 isRestoreBlocking = false
+                _isRestoreBlockingFlow.value = false
                 remaining = drainWaiter
                 drainWaiter = null
             }

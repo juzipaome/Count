@@ -498,21 +498,36 @@ internal fun ExpenseEditor(
     }
     val beforeOpening = account != null && effectiveOccurredAt != null && effectiveOccurredAt < account.openingAt
     val toBeforeOpening = isTransfer && toAccount != null && effectiveOccurredAt != null && effectiveOccurredAt < toAccount.openingAt
+    val editingAdjustment = editing?.takeIf { it.transaction.type == "ADJUSTMENT" }
     val previewBalance = if (isAdjustment && !state.hidden && account != null && effectiveOccurredAt != null) {
-        key(originalId, account.id, account.version, effectiveOccurredAt, openingDate, openingAmount) {
+        key(originalId, editingAdjustment?.entries?.singleOrNull()?.id, account.id, account.version, effectiveOccurredAt, openingDate, openingAmount) {
             produceState<Long?>(null, state.balances?.get(account.id)) {
-                value = runCatching {
+                value = try {
                     val confirmation = if (beforeOpening) OpeningConfirmation(account.version,
                         LocalDate.parse(openingDate).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
                         Money.parse(openingAmount)) else null
-                    model.adjustmentBeforeBalance(account.id, effectiveOccurredAt, original?.id,
-                        editing?.entries?.single()?.id, confirmation)
-                }.getOrNull()
+                    model.adjustmentBeforeBalance(
+                        account.id,
+                        effectiveOccurredAt,
+                        editingAdjustment?.transaction?.id,
+                        editingAdjustment?.entries?.singleOrNull()?.id,
+                        confirmation,
+                    )
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
             }.value
         }
     } else null
     val adjustmentDelta = remember(amount, previewBalance) {
         runCatching { previewBalance?.let { balance -> Math.subtractExact(Money.parse(amount), balance) } }.getOrNull()
+    }
+    var saved by remember(originalId, draftId) { mutableStateOf(false) }
+    val finishSaved: () -> Unit = {
+        saved = true
+        done()
     }
 
     fun applyType(newType: String) {
@@ -726,6 +741,7 @@ internal fun ExpenseEditor(
     }
 
     fun submitExpense() {
+            if (saved) return
             error = null
             if (isAdjustment && state.hidden) {
                 error = "余额已隐藏，请先在账户页显示金额后再新增或编辑余额调整"
@@ -799,14 +815,14 @@ internal fun ExpenseEditor(
                         useConfirmedExpected = true,
                     )
                     val action: () -> Unit = {
-                        model.confirmAutomationDraft(
+                        if (!saved) model.confirmAutomationDraft(
                             taskId = automationDraft.id,
                             version = automationDraft.version,
                             payload = confirmedPayload,
                             opening = if (isTransfer) null else openings[selectedAccount.id],
                             openings = if (isTransfer) openings else emptyMap(),
                             warn = { reason, retry -> recurringConflict = RecurringPrompt(reason, retry) },
-                            done = done,
+                            done = finishSaved,
                         )
                     }
                     action
@@ -815,8 +831,8 @@ internal fun ExpenseEditor(
                     val draft = TransferDraft(operationKey, selectedAccount.id, requireNotNull(toAccount).id,
                         minor, occurredAt, if (unchangedTime) original.utcOffsetMin else at.offset.totalSeconds / 60, note,
                         if (unchangedTime) original.timePrecision else "MINUTE", tagNames = selectedTags)
-                    val action: () -> Unit = { if (original != null) model.editTransfer(original.id, original.version, draft, openings, done)
-                        else model.saveTransfer(draft, openings, done) }
+                    val action: () -> Unit = { if (!saved) { if (original != null) model.editTransfer(original.id, original.version, draft, openings, finishSaved)
+                        else model.saveTransfer(draft, openings, finishSaved) } }
                     action
                 } else if (isAdjustment) {
                     val unchangedTime = original != null && time == originalTime
@@ -826,11 +842,11 @@ internal fun ExpenseEditor(
                         newAdjustmentNow -> "EXACT"
                         else -> "MINUTE"
                     }
-                    val action: () -> Unit = { if (original != null) model.editAdjustment(original.id, original.version,
+                    val action: () -> Unit = { if (!saved) { if (original != null) model.editAdjustment(original.id, original.version,
                         AdjustmentEditDraft(selectedAccount.id, minor, occurredAt, offset, note, precision),
-                        openings[selectedAccount.id], done)
+                        openings[selectedAccount.id], finishSaved)
                     else model.saveAdjustment(AdjustmentDraft(operationKey, selectedAccount.id,
-                        delta, occurredAt, offset, note, precision, targetBalance = minor), openings[selectedAccount.id], done) }
+                        delta, occurredAt, offset, note, precision, targetBalance = minor), openings[selectedAccount.id], finishSaved) } }
                     action
                 } else {
                     val unchangedTime = original != null && time == originalTime
@@ -855,8 +871,8 @@ internal fun ExpenseEditor(
                         aaExpected = aaExpected.takeIf { markAa && aaCase == null && it.isNotBlank() }
                             ?.let { Money.parse(it) },
                     )
-                    val action: () -> Unit = { if (original != null) model.editManual(original.id, original.version, draft, confirmation, done, settlements, type)
-                        else if (type == "INCOME") model.saveIncome(draft, confirmation, done) else model.saveExpense(draft, confirmation, done, settlements) }
+                    val action: () -> Unit = { if (!saved) { if (original != null) model.editManual(original.id, original.version, draft, confirmation, finishSaved, settlements, type)
+                        else if (type == "INCOME") model.saveIncome(draft, confirmation, finishSaved) else model.saveExpense(draft, confirmation, finishSaved, settlements) } }
                     action
                 }
                 if (openings.isNotEmpty()) {
@@ -1160,7 +1176,7 @@ internal fun ExpenseEditor(
         } else null
         RecordingForm(
             saveLabel = if (isAutomationDraft) "确认入账" else "保存",
-            enabled = !busy && (!isAdjustment || (!state.hidden && previewBalance != null && adjustmentDelta != null && adjustmentDelta != 0L)),
+            enabled = !busy && !saved && (!isAdjustment || (!state.hidden && previewBalance != null && adjustmentDelta != null && adjustmentDelta != 0L)),
             error = error,
             save = ::submitExpense,
             amount = amountState.takeUnless { isAdjustment },

@@ -6,7 +6,9 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -27,16 +29,12 @@ object AutoBackupKeystore {
 
     internal fun putEncryptedPassphrase(editor: SharedPreferences.Editor, passphrase: String) {
         require(passphrase.isNotEmpty()) { "自动备份密码不能为空" }
-        val secretKey = getOrCreateSecretKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val plainBytes = passphrase.toByteArray(Charsets.UTF_8)
-        val ct = try {
-            cipher.doFinal(plainBytes)
+        val (ct, iv) = try {
+            encryptWithRecovery(plainBytes)
         } finally {
             plainBytes.fill(0)
         }
-        val iv = cipher.iv
         val encoder = Base64.getEncoder()
         editor
             .putString(PREF_CT, encoder.encodeToString(ct))
@@ -87,9 +85,38 @@ object AutoBackupKeystore {
         }
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
+    private fun encryptWithRecovery(plainBytes: ByteArray): Pair<ByteArray, ByteArray> {
+        fun encryptOnce(forceRecreate: Boolean): Pair<ByteArray, ByteArray> {
+            val secretKey = getOrCreateSecretKey(forceRecreate = forceRecreate)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            return cipher.doFinal(plainBytes) to cipher.iv
+        }
+        return try {
+            encryptOnce(forceRecreate = false)
+        } catch (_: GeneralSecurityException) {
+            encryptOnce(forceRecreate = true)
+        } catch (_: ProviderException) {
+            encryptOnce(forceRecreate = true)
+        }
+    }
+
+    private fun getOrCreateSecretKey(forceRecreate: Boolean = false): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        if (forceRecreate) {
+            runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+        } else {
+            val existing = try {
+                keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            } catch (_: GeneralSecurityException) {
+                runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+                null
+            } catch (_: ProviderException) {
+                runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+                null
+            }
+            if (existing != null) return existing
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,

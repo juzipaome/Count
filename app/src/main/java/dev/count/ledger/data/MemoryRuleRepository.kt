@@ -4,9 +4,11 @@ import androidx.room.withTransaction
 import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationPlatform
 import dev.count.ledger.automation.DraftFieldKeys
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,10 +38,11 @@ class MemoryRuleRepository(
     val habitSettings: Flow<HabitSettings> = foundationDao.settings()
         .map { readHabitSettings(JSONObject(it ?: "{}")) }
         .distinctUntilChanged()
+    @OptIn(ExperimentalCoroutinesApi::class)
     val categoryAccountSuggestions = database.invalidationTracker.createFlow(
         "category_account_preference", "app_settings",
         "business_transaction", "account_entry", "category", "account",
-    ).map { database.withTransaction { activeCategoryAccountPreferenceMapInTransaction() } }
+    ).mapLatest { database.withTransaction { activeCategoryAccountPreferenceMapInTransaction() } }
 
     suspend fun updateHabitSettings(change: (HabitSettings) -> HabitSettings) = database.withTransaction {
         val settings = JSONObject(foundationDao.currentSettings() ?: "{}")

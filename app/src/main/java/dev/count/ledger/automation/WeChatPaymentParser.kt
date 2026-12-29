@@ -136,6 +136,7 @@ object WeChatPaymentParser {
     private val failedOrCancelledMarkers = listOf(
         "支付失败", "付款失败", "交易失败", "扣款失败", "已取消", "取消支付",
         "订单已关闭", "交易已关闭", "超时未支付", "支付已取消",
+        "退款失败", "退款关闭", "退款已关闭", "拒绝退款",
         "提现失败", "充值失败", "转入失败", "转出失败", "提现已取消", "充值已取消", "银行退票",
         "已过期",
     )
@@ -152,7 +153,7 @@ object WeChatPaymentParser {
         "已退回零钱", "已退回零钱通", "已退回银行卡", "已退回余额",
     )
     private val unsettledRefundMarkers = listOf(
-        "退款失败", "退款已取消", "退款已关闭",
+        "退款失败", "退款已取消", "退款关闭", "退款已关闭", "拒绝退款",
         "退款中", "退款处理中", "退款申请中", "退款受理中", "退款审核中", "售后处理中",
     )
     private val refundMarkers = settledRefundMarkers + unsettledRefundMarkers + listOf(
@@ -245,15 +246,15 @@ object WeChatPaymentParser {
     )
     private val actualPaidLabels = listOf("实付金额", "实际支付", "付款金额", "实付")
     private val discountOrNonPaidLabels = listOf(
-        "优惠", "立减", "折扣", "满减", "共计省", "合计省", "已省", "立省", "共省", "提现券", "红包抵扣", "券抵扣", "代金券",
+        "优惠", "立减", "折扣", "满减", "共计省", "合计省", "已省", "立省", "共省", "可省", "提现券", "红包抵扣", "券抵扣", "代金券",
         "零钱余额", "可用余额", "账户余额", "原价", "订单金额", "商品金额", "商品总额", "总价", "服务费", "手续费",
     )
     private val discountSummaryLabels = listOf(
-        "共优惠", "优惠合计", "总优惠", "优惠总额", "已优惠", "共减", "共省", "已省", "立省",
+        "共优惠", "优惠合计", "总优惠", "优惠总额", "已优惠", "共减", "共计省", "合计省", "共省", "已省", "立省",
     )
     private val explicitDiscountKeywords = listOf(
         "优惠", "立减", "满减", "红包", "代金券", "消费券", "神券", "券抵扣",
-        "补贴", "津贴", "折扣", "立省", "已省", "共省", "共减", "消费金", "积分抵扣", "蚂蚁积分",
+        "补贴", "津贴", "折扣", "共计省", "合计省", "立省", "已省", "共省", "共减", "消费金", "积分抵扣", "蚂蚁积分",
     )
     private val discountPromoExclusionMarkers = listOf(
         "领", "抽", "送", "最高", "有机会", "抽奖", "可省", "预计返",

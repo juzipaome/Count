@@ -3693,7 +3693,7 @@ class RecognitionRepository(
             val applyReim = supportsSettlement && overrideMarkReimbursement != null
             val applyAa = supportsSettlement && overrideMarkAa != null
             if (overrideAccountId != null || applyCategory || applyReim || applyAa) {
-                runCatching {
+                try {
                     saveOverlayQuickSelection(
                         taskId = taskId,
                         accountId = effectiveAccountId,
@@ -3706,6 +3706,9 @@ class RecognitionRepository(
                         applyAa = applyAa,
                         markAccountEdited = overrideAccountEdited,
                     )
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
                 }
             }
         }

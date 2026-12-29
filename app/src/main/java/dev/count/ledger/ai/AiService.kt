@@ -67,27 +67,115 @@ internal class AiService(
     @Volatile private var revision = 0L
     internal val currentRevision: Long get() = revision
     @Volatile private var connection: HttpsURLConnection? = null
+    private companion object {
+        private const val KEY_REVIEW_RESET_PENDING = "review_reset_pending"
+    }
     private fun bound(config: AiConfig, ledger: String) = ledger.isNotBlank() &&
         ledger == prefs.getString("ledger", null) && config.baseUrl == prefs.getString("base", null) &&
         prefs.contains("secret")
 
-    private fun crypt(input: ByteArray, base: String, ledger: String, encrypt: Boolean): ByteArray {
-        val key = synchronized(keyLock) {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            store.getKey(alias, null) as? SecretKey ?: run {
-                check(encrypt)
-                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-                generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256).build())
-                generator.generateKey()
+    private fun generateKeyLocked(): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+        return generator.generateKey()
+    }
+
+    private fun clearUndecryptableEntriesAfterKeyReset(fromSecretSave: Boolean) = synchronized(keyLock) {
+        prefs.edit(commit = true) {
+            prefs.all.keys
+                .filter { it.startsWith("local.") }
+                .forEach { remove(it) }
+            putBoolean(KEY_REVIEW_RESET_PENDING, true)
+            if (!fromSecretSave) {
+                remove("secret")
+                putBoolean("on", false)
             }
         }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        if (encrypt) cipher.init(Cipher.ENCRYPT_MODE, key)
-        else cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, input, 0, 12))
-        cipher.updateAAD("$ledger|$base".toByteArray())
-        return if (encrypt) cipher.iv + cipher.doFinal(input) else cipher.doFinal(input, 12, input.size - 12)
+        if (!fromSecretSave) revision++
+    }
+
+    internal fun consumeReviewResetPending(): Boolean = synchronized(keyLock) {
+        if (!prefs.getBoolean(KEY_REVIEW_RESET_PENDING, false)) return@synchronized false
+        prefs.edit(commit = true) { remove(KEY_REVIEW_RESET_PENDING) }
+        true
+    }
+
+    internal fun clearCurrentReviewKeys(ledger: String) {
+        if (ledger.isBlank()) return
+        val prefix = "local.$ledger.review."
+        prefs.edit(commit = true) {
+            remove("local.$ledger.review-keys-v1")
+            prefs.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) }
+        }
+    }
+
+    private fun hasExistingEncryptedEntries(): Boolean =
+        prefs.all.keys.any { it == "secret" || it.startsWith("local.") }
+
+    private fun loadOrCreateKey(encrypt: Boolean, forceRecreate: Boolean = false): Pair<SecretKey, Boolean> = synchronized(keyLock) {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (forceRecreate) {
+            check(encrypt)
+            runCatching { store.deleteEntry(alias) }
+            return@synchronized generateKeyLocked() to true
+        }
+        var recreated = false
+        val existing = try {
+            store.getKey(alias, null) as? SecretKey
+        } catch (error: java.security.GeneralSecurityException) {
+            if (!encrypt) throw error
+            runCatching { store.deleteEntry(alias) }
+            recreated = true
+            null
+        } catch (error: java.security.ProviderException) {
+            if (!encrypt) throw error
+            runCatching { store.deleteEntry(alias) }
+            recreated = true
+            null
+        }
+        if (existing != null) return@synchronized existing to false
+        check(encrypt)
+        if (hasExistingEncryptedEntries()) {
+            recreated = true
+        }
+        generateKeyLocked() to recreated
+    }
+
+    private fun crypt(
+        input: ByteArray,
+        base: String,
+        ledger: String,
+        encrypt: Boolean,
+        fromSecretSave: Boolean = false,
+    ): ByteArray {
+        val aad = "$ledger|$base".toByteArray()
+        if (!encrypt) {
+            val (key, _) = loadOrCreateKey(encrypt = false)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, input, 0, 12))
+            cipher.updateAAD(aad)
+            return cipher.doFinal(input, 12, input.size - 12)
+        }
+        fun encryptOnce(forceRecreate: Boolean): ByteArray {
+            val (key, recreated) = loadOrCreateKey(encrypt = true, forceRecreate = forceRecreate)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(aad)
+            val result = cipher.iv + cipher.doFinal(input)
+            if (forceRecreate || recreated) {
+                clearUndecryptableEntriesAfterKeyReset(fromSecretSave)
+            }
+            return result
+        }
+        return try {
+            encryptOnce(forceRecreate = false)
+        } catch (_: java.security.GeneralSecurityException) {
+            encryptOnce(forceRecreate = true)
+        } catch (_: java.security.ProviderException) {
+            encryptOnce(forceRecreate = true)
+        }
     }
 
     // Device-local history is separated by ledger and purpose, never stored in the ledger backup.
@@ -176,13 +264,13 @@ internal class AiService(
                 val token = secret.trim()
                 require(token.length <= 4096 && token.all { it.code in 33..126 }) { "密钥格式不正确" }
                 require(!enable || (!clear && (retain || token.isNotEmpty()))) { "请为当前服务填写 API 密钥" }
-                val encrypted = token.takeIf { it.isNotEmpty() && !clear }?.let {
-                    val bytes = it.toByteArray()
-                    try { Base64.getEncoder().encodeToString(crypt(bytes, valid.baseUrl, ledger, true)) }
-                    finally { bytes.fill(0) }
-                }
                 app.writeGate.withWriteAccess {
                     check(ledgerId() == ledger)
+                    val encrypted = token.takeIf { it.isNotEmpty() && !clear }?.let {
+                        val bytes = it.toByteArray()
+                        try { Base64.getEncoder().encodeToString(crypt(bytes, valid.baseUrl, ledger, encrypt = true, fromSecretSave = true)) }
+                        finally { bytes.fill(0) }
+                    }
                     revision++
                     commitPreferences { putBoolean("on", false) }
                     connection?.disconnect()
@@ -212,7 +300,13 @@ internal class AiService(
     // Called under the request mutex. Keep only opaque fingerprints in encrypted device storage.
     internal suspend fun reserveDraft(ledger: String, taskId: String, body: String): Boolean {
         val key = reviewDigest(taskId)
-        val history = localRead(ledger, "draft-attempts")?.let(::JSONArray) ?: JSONArray()
+        val history = try {
+            localRead(ledger, "draft-attempts")?.let(::JSONArray) ?: JSONArray()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            JSONArray()
+        }
         val previous = (0 until history.length()).map { history.getJSONArray(it) }
         val seen = previous.filter { it.getString(0) == key }
         val fingerprint = reviewDigest(body)
@@ -370,9 +464,10 @@ internal class AiService(
                     ?: throw AiFailure("服务响应缺少模型回答，请检查接口兼容性")
                 val answer = choice.optJSONObject("message")?.opt("content") as? String
                 val reason = normalizeFinishReason(choice.opt("finish_reason") as? String)
-                if (answer.isNullOrBlank() || reason == "length" || reason == "content_filter") throw AiFailure("服务未返回完整内容")
+                if (answer.isNullOrBlank()) throw AiFailure("服务未返回完整内容")
                 if (review && isIncompleteFinishReason(reason))
                     throw AiFailure("模型未正常完成回答，本批未检查。重试可能重复计费")
+                if (reason == "length" || reason == "content_filter") throw AiFailure("服务未返回完整内容")
                 val usage = json.optJSONObject("usage")
                 val total = usage?.optLong("total_tokens", -1) ?: -1
                 val currency = usage?.optString("currency").orEmpty()

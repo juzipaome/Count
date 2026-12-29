@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -184,6 +185,17 @@ internal fun ReceiptFormSection(
             } ?: ""
     }
     var allocated by allocatedField
+    var wasKeepingAllocations by remember(originalId, expenseId, draftId) { mutableStateOf(keepAllocations) }
+    var optionsReloadToken by remember(originalId, expenseId, draftId) { mutableIntStateOf(0) }
+    LaunchedEffect(originalId, keepAllocations, editing?.transaction?.version) {
+        if (wasKeepingAllocations && !keepAllocations) {
+            val single = editing?.links?.singleOrNull()
+            targetId = single?.expenseId?.toString() ?: "none"
+            allocated = single?.let { Money.format(it.amountMinor) }.orEmpty()
+            optionsReloadToken++
+        }
+        wasKeepingAllocations = keepAllocations
+    }
     val localParts = rememberSaveable(originalId, expenseId, draftId) {
         mutableStateOf(initialDraftPayload?.receiptParts ?: initialParts)
     }
@@ -256,8 +268,8 @@ internal fun ReceiptFormSection(
     val localOptionsErrorState = remember(originalId, expenseId, draftId) { mutableStateOf<String?>(null) }
     val activeOptionsState = sharedOptions ?: localOptionsState
     val activeOptionsErrorState = sharedOptionsError ?: localOptionsErrorState
-    LaunchedEffect(keepAllocations, originalId, expenseId, draftId) {
-        if (!keepAllocations && activeOptionsState.value == null) {
+    LaunchedEffect(keepAllocations, originalId, expenseId, draftId, optionsReloadToken) {
+        if (!keepAllocations && (activeOptionsState.value == null || optionsReloadToken > 0)) {
             try {
                 activeOptionsErrorState.value = null
                 activeOptionsState.value = model.receiptExpenseOptions()
@@ -278,6 +290,12 @@ internal fun ReceiptFormSection(
     val preservedLinkedId = preservedLink?.expenseId
     val preservedFallbackTitle = preservedLink?.expenseDisplayTitle()
     val filteredOptions = filterReceiptExpenseOptions(effectiveOptions, type, preservedLinkedId)
+        .filterNot { originalId != null && it.transaction.id == originalId }
+    var saved by remember(originalId, expenseId, draftId) { mutableStateOf(false) }
+    val finishSaved: () -> Unit = {
+        saved = true
+        done()
+    }
     val selectedId = parts.singleOrNull()?.expenseId ?: targetId.toLongOrNull()
     val selectedOption = filteredOptions.firstOrNull { it.transaction.id == selectedId }
     val partInput = sharedPartInput ?: rememberPartInput(type, parts, draftId)
@@ -444,6 +462,7 @@ internal fun ReceiptFormSection(
         androidx.compose.runtime.SideEffect { registerDraftReader { buildReceiptDraftPayload() } }
     }
     fun submitReceipt() {
+        if (saved) return
         error = null
         try {
             val selectedAccount = requireNotNull(account) { "请选择收款账户" }
@@ -508,12 +527,12 @@ internal fun ReceiptFormSection(
                     confirmedAllocatedMinor = assigned,
                 )
                 val action: () -> Unit = {
-                    model.confirmAutomationDraft(
+                    if (!saved) model.confirmAutomationDraft(
                         taskId = automationDraft.id,
                         version = automationDraft.version,
                         payload = confirmedPayload,
                         opening = opening,
-                        done = done,
+                        done = finishSaved,
                     )
                 }
                 action
@@ -535,8 +554,10 @@ internal fun ReceiptFormSection(
                     tagNames = selectedTags,
                 )
                 val action: () -> Unit = {
-                    if (original == null) model.saveReceipt(draft, opening, done)
-                    else model.editReceipt(original.id, original.version, draft, opening, done)
+                    if (!saved) {
+                        if (original == null) model.saveReceipt(draft, opening, finishSaved)
+                        else model.editReceipt(original.id, original.version, draft, opening, finishSaved)
+                    }
                 }
                 action
             }
@@ -568,7 +589,7 @@ internal fun ReceiptFormSection(
     }
     RecordingForm(
         saveLabel = if (isAutomationDraft) "确认入账" else "保存",
-        enabled = !busy,
+        enabled = !busy && !saved,
         error = error,
         save = ::submitReceipt,
         amount = amountState,

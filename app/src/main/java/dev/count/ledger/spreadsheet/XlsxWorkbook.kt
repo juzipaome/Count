@@ -1,8 +1,10 @@
 package dev.count.ledger.spreadsheet
 
+import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.io.StringReader
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -60,7 +62,7 @@ object XlsxWriter {
             writeUtf8Entry(zip, "xl/_rels/workbook.xml.rels", buildWorkbookRelsXml(sheets.size))
             writeUtf8Entry(zip, "xl/styles.xml", STYLES_XML)
             sheets.forEachIndexed { index, sheet ->
-                writeUtf8Entry(zip, "xl/worksheets/sheet${index + 1}.xml", buildWorksheetXml(sheet))
+                writeWorksheetEntry(zip, "xl/worksheets/sheet${index + 1}.xml", sheet)
             }
         }
     }
@@ -68,6 +70,14 @@ object XlsxWriter {
     private fun writeUtf8Entry(zip: ZipOutputStream, name: String, content: String) {
         zip.putNextEntry(ZipEntry(name))
         zip.write(content.toByteArray(StandardCharsets.UTF_8))
+        zip.closeEntry()
+    }
+
+    private fun writeWorksheetEntry(zip: ZipOutputStream, name: String, sheet: XlsxSheet) {
+        zip.putNextEntry(ZipEntry(name))
+        val writer = BufferedWriter(OutputStreamWriter(zip, StandardCharsets.UTF_8), 8192)
+        writeWorksheetXml(sheet, writer)
+        writer.flush()
         zip.closeEntry()
     }
 
@@ -124,47 +134,47 @@ object XlsxWriter {
         append("""</Relationships>""")
     }
 
-    private fun buildWorksheetXml(sheet: XlsxSheet): String = buildString(2048) {
-        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-        append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+    private fun writeWorksheetXml(sheet: XlsxSheet, out: Appendable) {
+        out.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        out.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
         if (sheet.rows.isNotEmpty()) {
-            append("""<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
+            out.append("""<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
         }
         if (sheet.columnWidths.isNotEmpty()) {
-            append("<cols>")
+            out.append("<cols>")
             sheet.columnWidths.forEachIndexed { index, width ->
                 val col = index + 1
                 val safeWidth = String.format(Locale.US, "%.1f", width.coerceIn(6.0, 80.0))
-                append("""<col min="$col" max="$col" width="$safeWidth" customWidth="1"/>""")
+                out.append("""<col min="$col" max="$col" width="$safeWidth" customWidth="1"/>""")
             }
-            append("</cols>")
+            out.append("</cols>")
         }
-        append("<sheetData>")
+        out.append("<sheetData>")
         sheet.rows.forEachIndexed { rowIdx, row ->
             val excelRow = rowIdx + 1
             val isHeader = rowIdx == 0
-            append("""<row r="$excelRow">""")
+            out.append("""<row r="$excelRow">""")
             row.forEachIndexed { colIdx, cell ->
                 val ref = "${columnLetters(colIdx)}$excelRow"
                 when (cell) {
                     XlsxCell.Blank -> Unit
                     is XlsxCell.Text -> {
                         val styleAttr = if (isHeader) """ s="1"""" else ""
-                        append("""<c r="$ref" t="inlineStr"$styleAttr><is><t xml:space="preserve">""")
-                        append(escapeXmlText(cell.value))
-                        append("</t></is></c>")
+                        out.append("""<c r="$ref" t="inlineStr"$styleAttr><is><t xml:space="preserve">""")
+                        out.append(escapeXmlText(cell.value))
+                        out.append("</t></is></c>")
                     }
                     is XlsxCell.NumberLiteral -> {
                         val trimmed = cell.decimalText.trim()
                         require(decimalPattern.matches(trimmed)) { "无效数值格式: ${cell.decimalText}" }
                         val styleAttr = if (isHeader) """ s="1"""" else """ s="2""""
-                        append("""<c r="$ref"$styleAttr><v>$trimmed</v></c>""")
+                        out.append("""<c r="$ref"$styleAttr><v>$trimmed</v></c>""")
                     }
                 }
             }
-            append("</row>")
+            out.append("</row>")
         }
-        append("</sheetData></worksheet>")
+        out.append("</sheetData></worksheet>")
     }
 
     internal fun columnLetters(zeroBasedCol: Int): String {

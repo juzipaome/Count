@@ -223,7 +223,11 @@ internal fun HomeCalendarEntryCard(
                         }
                     } else {
                         Text(
-                            text = if (todaySummary?.hasConflictExpense == true) "含异常" else "今日无收支",
+                            text = when {
+                                todaySummary?.hasConflictExpense == true -> "含异常"
+                                todaySummary?.hasPendingExpense == true -> "待结算 ${todaySummary.pendingCount} 笔"
+                                else -> "今日无收支"
+                            },
                             style = MiuixTheme.textStyles.footnote1,
                             color = muted,
                         )
@@ -288,7 +292,7 @@ internal fun CalendarScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val baseYear = 1900
-                    val totalCalendarPages = 2400
+                    val totalCalendarPages = (2100 - baseYear + 1) * 12
                     fun monthToPage(ym: YearMonth): Int =
                         ((ym.year - baseYear) * 12 + (ym.monthValue - 1)).coerceIn(0, totalCalendarPages - 1)
                     fun pageToMonth(page: Int): YearMonth =
@@ -480,7 +484,9 @@ internal fun CalendarScreen(
                         }
                     },
                     value = {
-                        if (daySummary != null && daySummary.hasAnyCashflow) {
+                        val dayUnsettled = daySummary != null && !daySummary.hasExpense &&
+                            (daySummary.hasPendingExpense || daySummary.hasConflictExpense)
+                        if (daySummary != null && daySummary.hasAnyCashflow && !dayUnsettled) {
                             val surplus = daySummary.surplusMinor
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -497,6 +503,19 @@ internal fun CalendarScreen(
                                         surplus < 0L -> expenseColor
                                         else -> muted
                                     },
+                                )
+                            }
+                        } else if (dayUnsettled && daySummary.hasIncome) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("结余", style = MiuixTheme.textStyles.footnote1, color = muted)
+                                Text(
+                                    text = "待确定",
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    fontWeight = FontWeight.Medium,
+                                    color = muted,
                                 )
                             }
                         } else if (daySummary?.hasConflictExpense == true) {
@@ -855,11 +874,13 @@ private fun CalendarDayCell(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
+            val dayUnsettled = summary != null && !summary.hasExpense &&
+                (summary.hasPendingExpense || summary.hasConflictExpense)
             val showIncome = summary != null && summary.hasIncome &&
                 (displayMode == CalendarDisplayMode.BOTH || displayMode == CalendarDisplayMode.INCOME)
             val showExpense = summary != null && summary.hasExpense &&
                 (displayMode == CalendarDisplayMode.BOTH || displayMode == CalendarDisplayMode.EXPENSE)
-            val showSurplus = summary != null && summary.hasAnyCashflow &&
+            val showSurplus = summary != null && (summary.hasAnyCashflow || dayUnsettled) &&
                 displayMode == CalendarDisplayMode.SURPLUS
 
             when {
@@ -878,16 +899,23 @@ private fun CalendarDayCell(
                     }
                 }
                 showSurplus -> {
-                    val surplus = summary.surplusMinor
-                    CalendarMetricText(
-                        text = surplus?.let(::formatSignedMinor) ?: "溢出",
-                        color = when {
-                            surplus == null -> MiuixTheme.colorScheme.error
-                            surplus > 0L -> incomeColor
-                            surplus < 0L -> expenseColor
-                            else -> muted
-                        },
-                    )
+                    if (dayUnsettled) {
+                        CalendarMetricText(
+                            text = "待确定",
+                            color = muted,
+                        )
+                    } else {
+                        val surplus = summary.surplusMinor
+                        CalendarMetricText(
+                            text = surplus?.let(::formatSignedMinor) ?: "溢出",
+                            color = when {
+                                surplus == null -> MiuixTheme.colorScheme.error
+                                surplus > 0L -> incomeColor
+                                surplus < 0L -> expenseColor
+                                else -> muted
+                            },
+                        )
+                    }
                 }
                 else -> if (isLoaded) {
                     val (subtitle, accented) = lunar?.gridSubtitle() ?: ("" to false)

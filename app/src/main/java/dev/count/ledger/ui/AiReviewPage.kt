@@ -61,6 +61,7 @@ internal fun AiReviewPage(model: AiReviewModel, onTask: (String) -> Unit = {},
     val selection by model.selection.collectAsStateWithLifecycle()
     var request by remember(model) { mutableStateOf<ReviewRequest?>(null) }
     var clearDialog by remember(model) { mutableStateOf(false) }
+    var resetCorruptedDialog by remember(model) { mutableStateOf(false) }
     var undoDialog by remember(model) { mutableStateOf(false) }
     var pendingApply by remember(model) { mutableStateOf(emptySet<Long>()) }
     val estimated = if (all) state.total else state.eligible
@@ -178,6 +179,12 @@ internal fun AiReviewPage(model: AiReviewModel, onTask: (String) -> Unit = {},
                     )
                 }
                 when {
+                    state.loadFailed -> TextButton(
+                        text = "重置损坏的本机整理进度",
+                        onClick = { resetCorruptedDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !state.busy && !state.loading,
+                    )
                     state.needsReview -> TextButton("核对后清除进度", { clearDialog = true },
                         Modifier.fillMaxWidth(), enabled = !state.busy)
                     state.running -> TextButton("暂停", model::pause, Modifier.fillMaxWidth())
@@ -272,6 +279,20 @@ internal fun AiReviewPage(model: AiReviewModel, onTask: (String) -> Unit = {},
         Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
             CountDialogButton("取消", { clearDialog = false }, Modifier.weight(1f))
             CountDialogButton("确认清除", { clearDialog = false; model.cancelReview() }, Modifier.weight(1f), enabled = !state.busy)
+        }
+    }
+    CountGlassDialog(show = resetCorruptedDialog, title = "重置本机整理进度？",
+        summary = "将清除本机无法解密或已损坏的历史整理缓存（不会修改任何账单），重置后可重新开始检查。",
+        onDismissRequest = { resetCorruptedDialog = false }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+            CountDialogButton("取消", { resetCorruptedDialog = false }, Modifier.weight(1f))
+            CountDialogButton(
+                text = "确认重置",
+                onClick = { resetCorruptedDialog = false; model.resetCorruptedProgress() },
+                modifier = Modifier.weight(1f),
+                enabled = !state.busy,
+                role = GlassDialogButtonRole.Destructive,
+            )
         }
     }
     CountGlassDialog(show = undoDialog, title = "撤销上次应用", summary = "恢复上次修改前的分类和备注。若账单已变更，整批取消撤销。",

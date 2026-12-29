@@ -76,16 +76,49 @@ internal class ReviewStore(
                 }
             }
         }
+
+        suspend fun resetCurrentLedger(app: Context, service: AiService, ledger: String) = withContext(Dispatchers.IO) {
+            lock.withLock {
+                if (ledger.isBlank() || ledger != service.ledgerId()) return@withLock
+                val file = File(app.noBackupFilesDir, "ai-review/" + reviewDigest(ledger) + "/tasks.db")
+                if (file.exists()) {
+                    check(SQLiteDatabase.deleteDatabase(file))
+                }
+                file.parentFile?.delete()
+                service.clearCurrentReviewKeys(ledger)
+                app.deleteSharedPreferences("ai_review_checked_$ledger")
+            }
+        }
+
+        private fun purgeAllDatabasesLocked(app: Context) {
+            val root = File(app.noBackupFilesDir, "ai-review")
+            root.listFiles()?.forEach { dir ->
+                val dbFile = File(dir, "tasks.db")
+                if (dbFile.exists()) {
+                    SQLiteDatabase.deleteDatabase(dbFile)
+                }
+                dir.deleteRecursively()
+            }
+        }
     }
 
     private suspend fun loadKeys() {
-        if (::key.isInitialized) return
+        if (service.consumeReviewResetPending()) {
+            purgeAllDatabasesLocked(app)
+            revision = null
+        } else if (::key.isInitialized) {
+            return
+        }
         val encoded = service.localRead(ledger, "review-keys-v1")
         val bytes = if (encoded != null) Base64.getDecoder().decode(encoded) else {
             check(!file.exists())
             ByteArray(64).also {
                 SecureRandom().nextBytes(it)
                 service.localWrite(ledger, "review-keys-v1", Base64.getEncoder().encodeToString(it))
+                if (service.consumeReviewResetPending()) {
+                    purgeAllDatabasesLocked(app)
+                    revision = null
+                }
             }
         }
         try {
@@ -95,6 +128,10 @@ internal class ReviewStore(
         } finally {
             bytes.fill(0)
         }
+    }
+
+    fun resetSessionState() {
+        revision = null
     }
 
     private fun token(value: String) = Base64.getUrlEncoder().encodeToString(index.doFinal(value.toByteArray()))

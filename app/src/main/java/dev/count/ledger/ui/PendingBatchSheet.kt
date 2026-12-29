@@ -65,6 +65,7 @@ internal fun PendingBatchSheet(
     val focus = LocalFocusManager.current
     // Keep the current content during the native sheet dismissal animation.
     var heldType by remember { mutableStateOf<String?>(null) }
+    var activeType by rememberSaveable { mutableStateOf<String?>(null) }
     val type = requestedType ?: heldType
     var options by remember(type) { mutableStateOf<List<ReceiptExpenseOption>?>(null) }
     var failure by remember(type) { mutableStateOf<String?>(null) }
@@ -75,8 +76,22 @@ internal fun PendingBatchSheet(
     val counts = rememberSaveable(type, saver = CountFieldsSaver) { mutableMapOf<Long, TextFieldState>() }
     var feedback by remember(type) { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedType) {
-        if (requestedType == null) return@LaunchedEffect
+        if (requestedType == null) {
+            activeType = null
+            return@LaunchedEffect
+        }
         heldType = requestedType
+        options = null
+        failure = null
+        if (activeType != requestedType) {
+            confirmEnd = false
+            ids = emptyList()
+            query = ""
+            preview = false
+            counts.clear()
+            feedback = null
+            activeType = requestedType
+        }
         try {
             options = loadOptions(requestedType)
         } catch (cancelled: CancellationException) {

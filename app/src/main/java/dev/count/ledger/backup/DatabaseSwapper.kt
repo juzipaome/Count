@@ -314,6 +314,19 @@ object DatabaseSwapper {
         }
     }
 
+    fun deleteSidecarsStrict(dbFile: File) {
+        listOf("-wal", "-shm", "-journal").forEach { suffix ->
+            val sidecar = File("${dbFile.path}$suffix")
+            when (val presence = probePathPresence(sidecar)) {
+                PathPresence.Absent -> Unit
+                is PathPresence.Error -> throw IOException("无法检查数据库侧车文件状态：${sidecar.name}", presence.cause)
+                is PathPresence.Present -> if (!deleteFileStrict(sidecar)) {
+                    throw IOException("无法清理数据库侧车文件：${sidecar.name}")
+                }
+            }
+        }
+    }
+
     fun recoverInterruptedSwapIfNeeded(
         targetFile: File,
         onCommitMarkerReplay: (committedInstanceId: String?) -> Unit = {},
@@ -378,7 +391,7 @@ object DatabaseSwapper {
             is PathPresence.Error -> throw IOException("无法检查原库回退副本状态，已保留现场以确保数据安全", oldPresence.cause)
             is PathPresence.Present -> Unit
         }
-        deleteSidecars(backupOld)
+        deleteSidecarsStrict(backupOld)
         if (!verifySqliteQuickCheck(backupOld)) {
             // Preserve the unverified .restore-old artifact and abort opening to prevent data loss.
             throw IllegalStateException("检测到中断的账本恢复且原库副本校验失败，已保留现场文件（.restore-old）以防数据丢失")
@@ -388,9 +401,9 @@ object DatabaseSwapper {
         onBeforeRollbackCommit()
 
         // Crash happened before commitMarker was durably synced: always roll back to backupOld.
-        deleteSidecars(targetFile)
+        deleteSidecarsStrict(targetFile)
         moveReplaceAtomically(backupOld, targetFile)
-        deleteSidecars(targetFile)
+        deleteSidecarsStrict(targetFile)
         requireDirectoryAndSync(parentDir)
         return SwapRecoveryOutcome.ROLLED_BACK
     }
@@ -575,11 +588,11 @@ object DatabaseSwapper {
                 moveReplaceAtomically(backupOldStage, backupOld)
             }
             fsyncDirectory(parentDir)
-            deleteSidecars(targetFile)
+            deleteSidecarsStrict(targetFile)
 
             moveReplaceAtomically(stagedNew, targetFile)
             targetReplaced = true
-            deleteSidecars(targetFile)
+            deleteSidecarsStrict(targetFile)
             fsyncDirectory(parentDir)
 
             val opened = openAndVerifyNew()
@@ -642,12 +655,12 @@ object DatabaseSwapper {
                         if (needsMarkerSync) {
                             fsyncDirectory(parentDir)
                         }
-                        deleteSidecars(targetFile)
+                        deleteSidecarsStrict(targetFile)
                         if (allowReplaceCorruptedState) {
                             if (probePathPresence(targetFile) !is PathPresence.Absent && !deleteFileStrict(targetFile)) {
                                 throw IOException("无法清理未提交的新库文件")
                             }
-                            deleteSidecars(targetFile)
+                            deleteSidecarsStrict(targetFile)
                             fsyncDirectory(parentDir)
                             false
                         } else if (hadOriginalTarget) {
@@ -655,7 +668,7 @@ object DatabaseSwapper {
                                 throw IOException("原数据库副本缺失，无法自动回退")
                             }
                             moveReplaceAtomically(backupOld, targetFile)
-                            deleteSidecars(targetFile)
+                            deleteSidecarsStrict(targetFile)
                             fsyncDirectory(parentDir)
                             isConfirmedAbsent(backupOld) &&
                                 readCommitMarker(commitMarker) is CommitMarkerReadResult.Absent &&
@@ -664,7 +677,7 @@ object DatabaseSwapper {
                             if (probePathPresence(targetFile) !is PathPresence.Absent && !deleteFileStrict(targetFile)) {
                                 throw IOException("无法清理未提交的新库文件")
                             }
-                            deleteSidecars(targetFile)
+                            deleteSidecarsStrict(targetFile)
                             fsyncDirectory(parentDir)
                             isConfirmedAbsent(targetFile) &&
                                 readCommitMarker(commitMarker) is CommitMarkerReadResult.Absent

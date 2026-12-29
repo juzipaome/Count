@@ -918,9 +918,11 @@ private fun FilterDatePickerBody(
     onClear: () -> Unit,
     onConfirm: (LocalDate) -> Unit,
 ) {
-    var year by rememberSaveable(label, initialDate) { mutableIntStateOf(initialDate.year) }
-    var month by rememberSaveable(label, initialDate) { mutableIntStateOf(initialDate.monthValue) }
-    var day by rememberSaveable(label, initialDate) { mutableIntStateOf(initialDate.dayOfMonth) }
+    var year by rememberSaveable(label, initialDate) { mutableIntStateOf(initialDate.year.coerceIn(1900, 2100)) }
+    var month by rememberSaveable(label, initialDate) { mutableIntStateOf(initialDate.monthValue.coerceIn(1, 12)) }
+    var day by rememberSaveable(label, initialDate) {
+        mutableIntStateOf(initialDate.dayOfMonth.coerceIn(1, YearMonth.of(initialDate.year.coerceIn(1900, 2100), initialDate.monthValue.coerceIn(1, 12)).lengthOfMonth()))
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -957,7 +959,7 @@ private fun FilterDatePickerBody(
             )
             CountNumberPicker(
                 value = day,
-                onValueChange = { day = it },
+                onValueChange = { day = it.coerceIn(1, YearMonth.of(year, month).lengthOfMonth()) },
                 accessibilityLabel = "日期",
                 modifier = Modifier.weight(1f).testTag("$label-日期"),
                 range = 1..YearMonth.of(year, month).lengthOfMonth(),
@@ -971,7 +973,12 @@ private fun FilterDatePickerBody(
         ) {
             TextButton(text = "不限", onClick = onClear, modifier = Modifier.weight(1f))
             Button(
-                onClick = { onConfirm(LocalDate.of(year, month, day)) },
+                onClick = {
+                    val safeYear = year.coerceIn(1900, 2100)
+                    val safeMonth = month.coerceIn(1, 12)
+                    val safeDay = day.coerceIn(1, YearMonth.of(safeYear, safeMonth).lengthOfMonth())
+                    onConfirm(LocalDate.of(safeYear, safeMonth, safeDay))
+                },
                 colors = ButtonDefaults.buttonColorsPrimary(),
                 modifier = Modifier.weight(1f),
             ) {

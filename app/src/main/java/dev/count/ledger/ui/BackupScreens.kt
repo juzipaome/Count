@@ -328,7 +328,11 @@ internal fun BackupSettingsScreen(
                     )
                 },
                 onClick = {
-                    openBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    runCatching {
+                        openBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    }.onFailure {
+                        onShowMessage("未找到系统文件管理器，请检查系统「文件」应用是否已启用")
+                    }
                 },
             )
         }
@@ -349,7 +353,13 @@ internal fun BackupSettingsScreen(
                         modifier = Modifier.size(CountUiDefaults.TrailingIconSize).mirrorInRtl(),
                     )
                 },
-                onClick = { openTreeLauncher.launch(null) },
+                onClick = {
+                    runCatching {
+                        openTreeLauncher.launch(null)
+                    }.onFailure {
+                        onShowMessage("未找到系统文件管理器，请检查系统「文件」应用是否已启用")
+                    }
+                },
             )
             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
             BasicComponent(
@@ -605,7 +615,13 @@ internal fun BackupSettingsScreen(
                             val stamp = backupFileDateFormatter.format(
                                 Instant.now().atZone(ZoneId.systemDefault()),
                             )
-                            createBackupLauncher.launch("count-backup-$stamp.zip")
+                            runCatching {
+                                createBackupLauncher.launch("count-backup-$stamp.zip")
+                            }.onFailure {
+                                pendingManualExpectsEncryption = false
+                                pendingManualPassword = null
+                                onShowMessage("未找到系统文件管理器，请检查系统「文件」应用是否已启用")
+                            }
                         }
                     },
                 )
@@ -952,9 +968,13 @@ internal fun StartupEmergencyRecoveryScreen(
         },
         onOpenBackupFile = {
             if (!effectiveBusy) {
-                openRecoveryBackupLauncher.launch(
-                    arrayOf("application/zip", "application/octet-stream", "*/*"),
-                )
+                runCatching {
+                    openRecoveryBackupLauncher.launch(
+                        arrayOf("application/zip", "application/octet-stream", "*/*"),
+                    )
+                }.onFailure {
+                    recoveryStatus = "未找到系统文件管理器，请检查系统「文件」应用是否已启用"
+                }
             }
         },
         localSnapshots = localSnapshots,

@@ -243,10 +243,10 @@ internal fun BudgetManagement(
                                                 overAmount != null -> "已超支" to formatAmount(overAmount)
                                                 else -> "剩余" to formatAmount(planProgress.remaining)
                                             }
-                                            val fillFraction = if (active.limitMinor <= 0L) {
-                                                0f
-                                            } else {
-                                                (planProgress.confirmed.toDouble() / active.limitMinor.toDouble())
+                                            val fillFraction = when {
+                                                planProgress.confirmed <= 0L -> 0f
+                                                active.limitMinor <= 0L -> 1f
+                                                else -> (planProgress.confirmed.toDouble() / active.limitMinor.toDouble())
                                                     .toFloat()
                                                     .coerceIn(0f, 1f)
                                             }
@@ -410,22 +410,27 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
     var scope by rememberSaveable(original?.id) { mutableStateOf(original?.scopeType ?: "TOTAL") }
     var category by rememberSaveable(original?.id) { mutableStateOf(original?.categoryId?.toString() ?: "") }
     var cycle by rememberSaveable(original?.id) { mutableStateOf(original?.cycle ?: "MONTH") }
-    var start by rememberSaveable(original?.id) { mutableStateOf(current?.startDate ?: today.withDayOfMonth(1).toString()) }
-    var end by rememberSaveable(original?.id) { mutableStateOf(current?.let { LocalDate.parse(it.endDate).minusDays(1).toString() } ?: today.withDayOfMonth(today.lengthOfMonth()).toString()) }
+    var start by rememberSaveable(original?.id, current?.id) { mutableStateOf(current?.startDate ?: today.withDayOfMonth(1).toString()) }
+    var end by rememberSaveable(original?.id, current?.id) { mutableStateOf(current?.let { LocalDate.parse(it.endDate).minusDays(1).toString() } ?: today.withDayOfMonth(today.lengthOfMonth()).toString()) }
     val amountField = rememberDraftText(original?.id, current?.id) { current?.let { Money.format(it.limitMinor) } ?: "" }
     val amount by amountField
     var error by remember { mutableStateOf<String?>(null) }
+    var saved by remember(original?.id) { mutableStateOf(false) }
     val selectableCategories = remember(state.categories) { filterSelectableCategories(state.categories, "EXPENSE") }
     RecordingForm(
-        saveLabel = "保存", enabled = !busy && periods.error == null, error = error,
+        saveLabel = "保存", enabled = !busy && !saved && periods.error == null, error = error,
         amount = null, amountLabel = "", header = {},
         save = {
+            if (saved) return@RecordingForm
             try {
                 val from = if (cycle == "MONTH") today.withDayOfMonth(1) else LocalDate.parse(start)
                 val until = if (cycle == "MONTH") from.plusMonths(1) else LocalDate.parse(end).plusDays(1)
                 error = null
                 model.saveBudget(original, name, scope, category.toLongOrNull(), cycle, from, until, amount,
-                    onError = { error = it }, done = onBack)
+                    onError = { error = it }, done = {
+                        saved = true
+                        onBack()
+                    })
             } catch (failure: Exception) { error = failure.message ?: "日期无效" }
         },
     ) {

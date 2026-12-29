@@ -683,15 +683,19 @@ interface LedgerDao {
         typeof(t.discount_minor) AS discount_type, typeof(t.fee_minor) AS fee_type
         FROM v_live_transaction t WHERE t.type IN ('REFUND','REBATE','REIMBURSEMENT','AA_RECEIPT')
         ORDER BY t.occurred_at DESC,t.id DESC""")
-    fun observeLiveReceipts(): Flow<List<CheckedTransaction>>
+    suspend fun liveReceiptsNow(): List<CheckedTransaction>
 
     @Query("""SELECT i.*, typeof(i.amount_minor) AS amount_type
         FROM receipt_income i JOIN v_live_transaction t ON t.id=i.receipt_id""")
     fun observeLiveReceiptIncomes(): Flow<List<CheckedReceiptIncome>>
 
+    @Query("""SELECT i.*, typeof(i.amount_minor) AS amount_type
+        FROM receipt_income i JOIN v_live_transaction t ON t.id=i.receipt_id""")
+    suspend fun liveReceiptIncomesNow(): List<CheckedReceiptIncome>
+
     @Query("""SELECT a.receipt_id, a.amount_minor, typeof(a.amount_minor) AS amount_type
         FROM v_effective_allocation a""")
-    fun observeEffectiveAllocationAmounts(): Flow<List<CheckedReceiptAllocationAmount>>
+    suspend fun effectiveAllocationAmountsNow(): List<CheckedReceiptAllocationAmount>
 
     @Query("""SELECT * FROM v_expense_components
         WHERE refund_rebate_minor>0 OR reimbursement_minor>0 OR aa_minor>0

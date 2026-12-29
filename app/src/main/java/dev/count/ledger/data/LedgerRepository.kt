@@ -10,8 +10,10 @@ import dev.count.ledger.core.BalanceEntry
 import dev.count.ledger.core.ExactBalance
 import dev.count.ledger.core.Money
 import dev.count.ledger.spreadsheet.ImportOperationKeys
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.awaitCancellation
@@ -206,22 +208,28 @@ class LedgerRepository(private val database: LedgerDatabase) {
     private val memoryRules = MemoryRuleRepository(database)
     val transactions = dao.observeTransactions().map { values -> values.map { it.checked() } }
     val pendingExpenses = dao.observePendingExpenses().map { rows -> rows.map { it.checked() } }
-    val unallocatedReceipts = combine(
-        dao.observeLiveReceipts(),
-        dao.observeLiveReceiptIncomes(),
-        dao.observeEffectiveAllocationAmounts(),
-    ) { receipts, incomes, allocations ->
-        val incomeByReceipt = incomes.map { it.checked() }.associateBy({ it.receiptId }, { it.amountMinor })
-        val allocatedByReceipt = mutableMapOf<Long, Long>()
-        allocations.forEach { row ->
-            val (receiptId, amount) = row.checked()
-            allocatedByReceipt[receiptId] = Math.addExact(allocatedByReceipt[receiptId] ?: 0L, amount)
-        }
-        receipts.map { it.checked() }.filter { receipt ->
-            val used = Math.addExact(incomeByReceipt[receipt.id] ?: 0L, allocatedByReceipt[receipt.id] ?: 0L)
-            val remaining = Math.subtractExact(receipt.settlementMinor, used)
-            check(remaining >= 0L) { "到账有效分配超出实收" }
-            remaining > 0L
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val unallocatedReceipts = database.invalidationTracker.createFlow(
+        "business_transaction",
+        "receipt_income",
+        "consumption_allocation",
+    ).mapLatest {
+        database.withTransaction {
+            val receipts = dao.liveReceiptsNow()
+            val incomes = dao.liveReceiptIncomesNow()
+            val allocations = dao.effectiveAllocationAmountsNow()
+            val incomeByReceipt = incomes.map { it.checked() }.associateBy({ it.receiptId }, { it.amountMinor })
+            val allocatedByReceipt = mutableMapOf<Long, Long>()
+            allocations.forEach { row ->
+                val (receiptId, amount) = row.checked()
+                allocatedByReceipt[receiptId] = Math.addExact(allocatedByReceipt[receiptId] ?: 0L, amount)
+            }
+            receipts.map { it.checked() }.filter { receipt ->
+                val used = Math.addExact(incomeByReceipt[receipt.id] ?: 0L, allocatedByReceipt[receipt.id] ?: 0L)
+                val remaining = Math.subtractExact(receipt.settlementMinor, used)
+                check(remaining >= 0L) { "到账有效分配超出实收" }
+                remaining > 0L
+            }
         }
     }
     val returnedExpenses = dao.observeReturnedExpenses().map { rows -> rows.associate { it.expenseId to it.project() } }
@@ -295,7 +303,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
     }
     val trash = dao.observeTrash().map { values -> values.map { it.checked() } }
     val transferSummaries = dao.observeTransferSummaries().map { values -> values.associateBy { it.transactionId } }
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @OptIn(ExperimentalCoroutinesApi::class)
     val accountBalances = dao.observeBalanceSources().flatMapLatest { sources ->
         flow {
             while (true) {
@@ -311,9 +319,10 @@ class LedgerRepository(private val database: LedgerDatabase) {
                 }
                 emit(balances)
 
-                val nextFutureOccurredAt = sources.asSequence()
-                    .flatMap { it.entries.asSequence() }
-                    .map { it.occurredAt }
+                val nextFutureOccurredAt = (
+                    sources.asSequence().map { it.row.account.openingAt } +
+                        sources.asSequence().flatMap { it.entries.asSequence() }.map { it.occurredAt }
+                    )
                     .filter { it > now }
                     .minOrNull() ?: awaitCancellation()
                 delay((nextFutureOccurredAt - System.currentTimeMillis()).coerceAtLeast(50L))
@@ -1293,6 +1302,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         require(draft.parts.isEmpty()) { "请在管理分配中批量修改" }
         val previous = requireNotNull(dao.liveTransaction(id)?.checked()) { "到账不存在或已删除" }
         if (draft.type != previous.type) {
+            require(draft.expenseId != id) { "不能关联自身作为原消费" }
             val account = validateReceiptDraft(draft, dao.entries(id).firstOrNull()?.accountId)
             convertTransaction(previous, expectedVersion, draft.type, draft.operationKey,
                 ExpenseDraft(draft.operationKey, account.id, draft.amount, draft.occurredAt,

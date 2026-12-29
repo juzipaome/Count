@@ -629,9 +629,16 @@ internal fun TrashBatchHost(
     var deleteImpact by remember { mutableStateOf<BatchPermanentDeleteImpact?>(null) }
     var impactLoaded by remember { mutableStateOf(false) }
     var impactError by remember { mutableStateOf(false) }
+    var loadingImpact by remember { mutableStateOf(false) }
+    var pendingDeleteEntries by remember { mutableStateOf<List<LedgerEntrySummary>>(emptyList()) }
+    var impactJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    LaunchedEffect(count) {
-        if (count == 0) {
+    LaunchedEffect(visible, count) {
+        if (!visible || count == 0) {
+            impactJob?.cancel()
+            impactJob = null
+            loadingImpact = false
+            pendingDeleteEntries = emptyList()
             showRestoreDialog = false
             showPermanentDeleteDialog = false
         }
@@ -662,7 +669,7 @@ internal fun TrashBatchHost(
         BatchToolbarAction(
             icon = MiuixIcons.Symbol.Undo.toImageVector(),
             label = "恢复",
-            enabled = !busy && count > 0,
+            enabled = !busy && !loadingImpact && count > 0,
             tint = MiuixTheme.colorScheme.primary,
             testTag = "批量恢复",
             mirrorInRtl = true,
@@ -676,12 +683,17 @@ internal fun TrashBatchHost(
         BatchToolbarAction(
             icon = MiuixIcons.Symbol.Delete.toImageVector(),
             label = "永久删除",
-            enabled = !busy && count > 0,
+            enabled = !busy && !loadingImpact && count > 0,
             tint = MiuixTheme.colorScheme.error,
             testTag = "批量永久删除",
             onClick = {
-                val ids = selectedEntries.map { it.transaction.id }
-                scope.launch {
+                if (loadingImpact) return@BatchToolbarAction
+                val snapshot = selectedEntries.toList()
+                val ids = snapshot.map { it.transaction.id }
+                pendingDeleteEntries = snapshot
+                loadingImpact = true
+                impactJob?.cancel()
+                impactJob = scope.launch {
                     deleteImpact = null
                     impactLoaded = false
                     impactError = false
@@ -692,8 +704,12 @@ internal fun TrashBatchHost(
                         throw cancelled
                     } catch (_: Exception) {
                         impactError = true
+                    } finally {
+                        loadingImpact = false
                     }
-                    showPermanentDeleteDialog = true
+                    if (visible && pendingDeleteEntries.isNotEmpty()) {
+                        showPermanentDeleteDialog = true
+                    }
                 }
             },
         )
@@ -788,9 +804,10 @@ internal fun TrashBatchHost(
     val receiptSummary = impact?.receiptImpacts.orEmpty().joinToString("；") { receipt ->
         receipt.receiptDisplayLabel(hidden = false)
     }
+    val deleteSnapshot = pendingDeleteEntries
     CountGlassDialog(
-        show = showPermanentDeleteDialog && count > 0,
-        title = "批量永久删除 $count 笔账单",
+        show = showPermanentDeleteDialog && deleteSnapshot.isNotEmpty(),
+        title = "批量永久删除 ${deleteSnapshot.size} 笔账单",
         summary = when {
             impactError -> "关联信息读取失败，请关闭后重试。"
             !impactLoaded -> "正在核对关联到账…"
@@ -800,23 +817,30 @@ internal fun TrashBatchHost(
                 "删除后不可恢复。永久删除只清除所选账单及其关联候选，真实到账和共享账单保留；当前账户余额不会再次改变。" +
                     if (receiptSummary.isNotEmpty()) " 关联到账：$receiptSummary。" else ""
         },
-        onDismissRequest = { showPermanentDeleteDialog = false },
+        onDismissRequest = {
+            showPermanentDeleteDialog = false
+            pendingDeleteEntries = emptyList()
+        },
     ) {
         Row(horizontalArrangement = Arrangement.SpaceBetween) {
             CountDialogButton(
                 text = "取消",
-                onClick = { showPermanentDeleteDialog = false },
+                onClick = {
+                    showPermanentDeleteDialog = false
+                    pendingDeleteEntries = emptyList()
+                },
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(20.dp))
             CountDialogButton(
                 text = "确认永久删除",
-                enabled = !busy && impactLoaded && blockedLabels.isEmpty(),
+                enabled = !busy && impactLoaded && blockedLabels.isEmpty() && deleteSnapshot.isNotEmpty(),
                 role = GlassDialogButtonRole.Destructive,
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    val items = selectedEntries.map { it.transaction.id to it.transaction.version }
+                    val items = deleteSnapshot.map { it.transaction.id to it.transaction.version }
                     showPermanentDeleteDialog = false
+                    pendingDeleteEntries = emptyList()
                     model.permanentlyDeleteBatch(items) {
                         onExitSelection()
                         onShowMessage("已永久删除 ${items.size} 笔账单")

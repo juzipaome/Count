@@ -267,7 +267,9 @@ class FoundationViewModel(
     fun toggleCategoryPinned(direction: String, categoryId: Long) = action {
         repository.toggleCategoryPinned(direction, categoryId)
     }
-    val budgetPlans = budget.plans.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val budgetPlans = budget.plans
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val budgetPeriods = budget.periods.map { BudgetPeriodsReport(it.map { period -> period.checked() }) }
         .retryWhen { error, _ ->
             emit(BudgetPeriodsReport(error = error.message ?: "预算期间读取失败"))
@@ -554,7 +556,8 @@ class FoundationViewModel(
     ) { incomes, categories ->
         val categoryNames = categories.associate { it.id to it.name }
         incomes.mapValues { (_, income) -> income.amountMinor to categoryNames[income.categoryId] }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    }.catch { emit(emptyMap()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     internal val allLedgerDailySummaries: StateFlow<Map<java.time.LocalDate, DailyLedgerSummary>> = combine(
         repository.ledger.allSearchableRecords,
@@ -595,6 +598,15 @@ class FoundationViewModel(
             entries = entries,
             returnedExpenses = returned,
             incomeContributions = incomes.second,
+        )
+    }.catch {
+        emit(
+            buildCalendarMonthSnapshot(
+                month = month,
+                entries = emptyList(),
+                returnedExpenses = emptyMap(),
+                incomeContributions = emptyMap(),
+            ),
         )
     }
 
@@ -690,6 +702,7 @@ class FoundationViewModel(
     fun setWeChatHistoryDetailEnabled(enabled: Boolean) = action { repository.setWeChatHistoryDetailEnabled(enabled) }
     fun setAutomationAlertMode(mode: AutomationAlertMode) = action { repository.setAutomationAlertMode(mode) }
     val habitSettings = repository.memoryRules.habitSettings
+        .catch { emit(HabitSettings(categories = true, accounts = true, excluded = emptySet())) }
 
     fun setHabitCategoryRecommendations(enabled: Boolean) = action {
         repository.memoryRules.updateHabitSettings { it.copy(categories = enabled) }
@@ -908,7 +921,8 @@ class FoundationViewModel(
         _error.value = failure.message ?: "待确认草稿读取失败"
         emit(emptyList())
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    fun observeAutomationDraft(taskId: String): Flow<RecognitionTask?> = repository.recognition.observeTask(taskId)
+    fun observeAutomationDraft(taskId: String): Flow<RecognitionTask?> =
+        repository.recognition.observeTask(taskId).catch { emit(null) }
     suspend fun saveAutomationDraftEdits(taskId: String, version: Long, payload: AutomationDraftPayload): Boolean {
         if (writeGate != null && !writeGate.tryEnterWrite()) {
             _error.value = "正在恢复账本备份，草稿修改未保存"
@@ -985,7 +999,7 @@ class FoundationViewModel(
         val size = if (accountId == null) history(null).value.size else accountHistory(accountId).value.entries.size
         if (size > limit.value) limit.value += 50
     }
-    val billLocationSettings = repository.billLocationSettings
+    val billLocationSettings = repository.billLocationSettings.catch { emit(emptySet()) }
     suspend fun billLocationEnabled(setting: dev.count.ledger.data.BillLocationSetting) =
         repository.billLocationEnabled(setting)
     fun setBillLocationEnabled(setting: dev.count.ledger.data.BillLocationSetting, enabled: Boolean) = action {
@@ -1069,7 +1083,8 @@ class FoundationViewModel(
         action({ _detailRevision.value = Math.addExact(_detailRevision.value, 1); done() }) {
             repository.ledger.editManual(id, version, draft, opening, settlements, targetType)
         }
-    suspend fun adjustmentBeforeBalance(accountId: Long, at: Long, transactionId: Long?, excludedEntryId: Long?,
+    suspend fun adjustmentBeforeBalance(accountId: Long, at: Long, transactionId: Long? = null,
+                                        excludedEntryId: Long? = null,
                                         opening: OpeningConfirmation? = null) =
         repository.ledger.adjustmentBeforeBalance(accountId, at, transactionId, excludedEntryId, opening)
     fun editTransfer(id: Long, version: Long, draft: TransferDraft, openings: Map<Long, OpeningConfirmation>, done: () -> Unit) =

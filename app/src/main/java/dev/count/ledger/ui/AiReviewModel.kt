@@ -30,6 +30,7 @@ internal data class ReviewState(
     val suggestions: List<ReviewSuggestion> = emptyList(), val error: String? = null,
     val canUndo: Boolean = false, val busy: Boolean = false,
     val savePending: Boolean = false, val needsReview: Boolean = false,
+    val loadFailed: Boolean = false,
 )
 
 internal class AiReviewModel(
@@ -62,7 +63,7 @@ internal class AiReviewModel(
     private val legacyChecked = app.getSharedPreferences("ai_review_checked_" + ledger, 0)
     private val legacyScope = reviewDigest("$single|$filter")
     private var activeScope = ReviewScope.frozen(single, filter, referenceDay)
-    private val store = ReviewStore(app, service, ledger, reviewDigest(activeScope.encode()), taskKey)
+    private var store = ReviewStore(app, service, ledger, reviewDigest(activeScope.encode()), taskKey)
     private var contextKey = ""
     private var unsaved: List<ReviewSuggestion>? = null
     private var initializedTask = false
@@ -87,9 +88,16 @@ internal class AiReviewModel(
     private fun TransactionSearchableRecord.ref() = summary.transaction.run { ReviewChange(id, version, null, null) }
 
     init {
+        loadInitial()
+    }
+
+    private fun loadInitial() {
         scope.launch {
             try {
-                check(current())
+                if (!current()) {
+                    progress.value = ReviewState(loading = false, error = "AI 服务已关闭或账本已切换")
+                    return@launch
+                }
                 configRevision = service.currentRevision
                 config = repo.aiConfig()
                 catalog = repo.categories.first()
@@ -170,7 +178,43 @@ internal class AiReviewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                progress.value = ReviewState(loading = false, error = (error as? AiFailure)?.message ?: "读取账单或本机整理进度失败，原进度已保留")
+                progress.value = ReviewState(
+                    loading = false,
+                    loadFailed = true,
+                    error = (error as? AiFailure)?.message ?: "读取账单或本机整理进度失败，原进度已保留",
+                )
+            }
+        }
+    }
+
+    fun resetCorruptedProgress() {
+        if (state.value.busy || state.value.running || state.value.loading) return
+        progress.update { it.copy(busy = true, error = null) }
+        scope.launch {
+            try {
+                drainCancellingJobs()
+                ReviewStore.resetCurrentLedger(app, service, ledger)
+                loaded = false
+                initializedTask = false
+                sending = false
+                unsaved = null
+                batches = mutableListOf()
+                position = 0
+                undo = emptyList()
+                _selection.value = emptyMap()
+                store = ReviewStore(app, service, ledger, reviewDigest(activeScope.encode()), taskKey)
+                progress.value = ReviewState(loading = true)
+                loadInitial()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                progress.update {
+                    it.copy(
+                        busy = false,
+                        loadFailed = true,
+                        error = (error as? AiFailure)?.message ?: "重置本机整理进度失败",
+                    )
+                }
             }
         }
     }
@@ -275,6 +319,7 @@ internal class AiReviewModel(
         progress.update { it.copy(busy = true) }
         scope.launch {
             try {
+                drainCancellingJobs()
                 val dates = activeScope.filter.resolvedDateRange(referenceDay)
                 val cancelled = JSONObject().put("cancelled", true).put("filter", activeScope.encode())
                     .put("from", dates.first?.toString()).put("to", dates.second?.toString())
@@ -323,10 +368,25 @@ internal class AiReviewModel(
     fun reusable() = current() && service.enabled(ledger) && service.currentRevision == configRevision &&
         (state.value.savePending || state.value.busy || state.value.running)
 
+    private val cancellingJobs = ArrayDeque<Job>()
+
+    private suspend fun drainCancellingJobs() {
+        while (cancellingJobs.isNotEmpty()) {
+            val prior = cancellingJobs.first()
+            prior.join()
+            if (cancellingJobs.firstOrNull() === prior) {
+                cancellingJobs.removeFirst()
+            }
+        }
+    }
+
     fun pause() {
         val active = job
         job = null
-        active?.cancel()
+        if (active != null) {
+            cancellingJobs.addLast(active)
+            active.cancel()
+        }
         progress.update { it.copy(running = false, canResume = position < batches.size,
             error = if (sending && unsaved == null) "上批请求结果未确认，继续检查可能重复计费" else it.error) }
     }
@@ -385,6 +445,9 @@ internal class AiReviewModel(
         val launched = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
+                drainCancellingJobs()
+                ensureActive()
+                if (job !== self) return@launch
                 check(current())
                 if (!initializedTask) prepare()
                 while (position < batches.size) {
@@ -424,8 +487,10 @@ internal class AiReviewModel(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        store.failed()
-                        sending = false
+                        if (job === self) {
+                            store.failed()
+                            sending = false
+                        }
                         throw error
                     }
                     ensureActive()
@@ -487,14 +552,15 @@ internal class AiReviewModel(
         return batch.mapIndexedNotNull { i, row ->
             val entry = results[i + 1] ?: return@mapIndexedNotNull null
             val tx = row.summary.transaction
-            if ((!checkCategories && entry.category != null) || (!checkNotes && entry.note != null))
+            val rawNote = entry.note?.trim()?.takeIf { it.isNotEmpty() }
+            if ((!checkCategories && entry.category != null) || (!checkNotes && rawNote != null))
                 throw AiFailure("模型返回了未勾选的修改项，本批未标记为已检查。重试可能重复计费")
             val category = entry.category?.let { choices[it - 1] }?.takeIf { it.id != tx.categoryId }
             val sources = labels(row)
-            val note = entry.note?.takeUnless { it.trim() == tx.note }?.let { raw ->
+            val note = rawNote?.takeIf { it != tx.note?.trim() }?.let { raw ->
                 safeLabel(raw)?.takeIf { proposed ->
-                    proposed.split('、', '·').all { part ->
-                        part.trim().length >= 2 && sources.any { it.contains(part.trim()) }
+                    proposed.split('、', '·', '，', ',').all { part ->
+                        part.trim().length >= 2 && sources.any { it.contains(part.trim(), ignoreCase = true) }
                     }
                 } ?: throw AiFailure("模型建议的备注未通过原文校验，本批未标记为已检查。重试可能重复计费")
             }
@@ -516,6 +582,7 @@ internal class AiReviewModel(
             var applied = false
             var staged = false
             try {
+                drainCancellingJobs()
                 val reverse = app.writeGate.withWriteAccess {
                     check(current() && (reverting || repo.categories.first() == catalog))
                     val live = repo.ledger.reviewBills(changes.map { it.id })

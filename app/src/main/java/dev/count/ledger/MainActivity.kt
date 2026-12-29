@@ -18,6 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -85,6 +88,41 @@ internal fun parseAndClearLaunchIntent(intent: Intent?): ParsedLaunchIntent? {
     )
 }
 
+internal class LedgerSessionHolderViewModel : ViewModel() {
+    private var activeKey: String? = null
+    private var activeOwner: ViewModelStoreOwner? = null
+
+    fun ownerFor(sessionKey: String): ViewModelStoreOwner {
+        val current = activeOwner
+        if (current != null && activeKey == sessionKey) return current
+        current?.viewModelStore?.clear()
+        val nextStore = ViewModelStore()
+        val nextOwner = object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore = nextStore
+        }
+        activeKey = sessionKey
+        activeOwner = nextOwner
+        return nextOwner
+    }
+
+    fun clearIfDifferent(sessionKey: String) {
+        if (activeKey != sessionKey) {
+            clear()
+        }
+    }
+
+    fun clear() {
+        activeOwner?.viewModelStore?.clear()
+        activeOwner = null
+        activeKey = null
+    }
+
+    override fun onCleared() {
+        clear()
+        super.onCleared()
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private val pendingDraftNav = MutableStateFlow<PendingDraftNavigation?>(null)
     private val pendingTransactionNav = MutableStateFlow<PendingTransactionNavigation?>(null)
@@ -104,12 +142,26 @@ class MainActivity : ComponentActivity() {
         consumeLaunchIntent(intent)
         setContent {
             val app = application as LedgerApplication
+            val sessionHolder: LedgerSessionHolderViewModel = viewModel()
             val generation by app.databaseGeneration.collectAsStateWithLifecycle()
             val currentLedgerInstanceId by app.ledgerInstanceId.collectAsStateWithLifecycle()
+            val isRestoring by app.writeGate.isRestoreBlockingFlow.collectAsStateWithLifecycle()
             var openRetryAttempt by remember(generation) { mutableIntStateOf(0) }
-            var repoResult by remember(generation) { mutableStateOf<Result<FoundationRepository>?>(null) }
+            var repoResult by remember(generation) {
+                val activeRepo = if (app.databaseGeneration.value == generation) app.activeRepository.value else null
+                mutableStateOf<Result<FoundationRepository>?>(activeRepo?.let { Result.success(it) })
+            }
+            var monthlyReportJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+            LaunchedEffect(isRestoring) {
+                if (isRestoring) {
+                    monthlyReportJob?.cancel()
+                    monthlyReportJob = null
+                }
+            }
 
             LaunchedEffect(generation, openRetryAttempt) {
+                if (openRetryAttempt == 0 && repoResult != null) return@LaunchedEffect
                 repoResult = withContext(Dispatchers.IO) {
                     app.openRepositoryResult(forceRetry = openRetryAttempt > 0)
                 }
@@ -117,10 +169,14 @@ class MainActivity : ComponentActivity() {
 
             val currentResult = repoResult
             if (currentResult == null) {
+                LaunchedEffect(generation, openRetryAttempt) {
+                    sessionHolder.clearIfDifferent("ledger-$generation-$openRetryAttempt")
+                }
                 LedgerStartupStatusScreen(error = null, busy = true, onRetry = {})
             } else {
                 val repo = currentResult.getOrNull()
                 if (repo == null) {
+                    LaunchedEffect(Unit) { sessionHolder.clear() }
                     val err = currentResult.exceptionOrNull()
                     StartupEmergencyRecoveryScreen(
                         app = app,
@@ -133,8 +189,11 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     key(generation, openRetryAttempt) {
+                        val sessionKey = "ledger-$generation-$openRetryAttempt"
+                        val sessionOwner = remember(sessionKey) { sessionHolder.ownerFor(sessionKey) }
                         val model: FoundationViewModel = viewModel(
-                            key = "ledger-$generation-$openRetryAttempt",
+                            viewModelStoreOwner = sessionOwner,
+                            key = sessionKey,
                             factory = FoundationViewModel.factory(repo, app.writeGate),
                         )
                         LaunchedEffect(model, currentLedgerInstanceId) {
@@ -157,12 +216,19 @@ class MainActivity : ComponentActivity() {
                             onAppForeground = {
                                 model.checkRecurring()
                                 app.triggerAutoBackupOnAppOpenIfNeeded()
-                                if (app.ai.monthlyEnabled(app.currentLedgerInstanceId)) app.appScope.launch {
-                                    try {
-                                        dev.count.ledger.ui.generateMonthlyReport(app.ai, repo)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
+                                if (!app.isRestoreInProgress &&
+                                    app.databaseGeneration.value == generation &&
+                                    app.ai.monthlyEnabled(app.currentLedgerInstanceId)
+                                ) {
+                                    monthlyReportJob?.cancel()
+                                    monthlyReportJob = app.appScope.launch {
+                                        if (app.isRestoreInProgress || app.databaseGeneration.value != generation) return@launch
+                                        try {
+                                            dev.count.ledger.ui.generateMonthlyReport(app.ai, repo)
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (_: Exception) {
+                                        }
                                     }
                                 }
                             },

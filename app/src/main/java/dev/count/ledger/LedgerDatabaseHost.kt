@@ -25,6 +25,7 @@ internal class LedgerDatabaseHost(
 ) {
     private val appContext = context.applicationContext ?: context
     private val dbLock = Any()
+    private val instanceIdLock = Any()
     private val hostPrefs: SharedPreferences by lazy {
         hostPrefsOverride ?: appContext.getSharedPreferences(hostPrefsName, Context.MODE_PRIVATE)
     }
@@ -54,18 +55,18 @@ internal class LedgerDatabaseHost(
     private val _activeRepository = MutableStateFlow<FoundationRepository?>(null)
     val activeRepository: StateFlow<FoundationRepository?> = _activeRepository.asStateFlow()
     val currentLedgerInstanceId: String
-        get() = synchronized(dbLock) {
+        get() = _ledgerInstanceId.value.takeIf { it.isNotEmpty() } ?: synchronized(instanceIdLock) {
             ensureLedgerInstanceIdLoadedLocked()
         }
 
     val restoreNotice = MutableStateFlow<RestoreNotice?>(null)
 
     @SuppressLint("ApplySharedPref")
-    private fun ensureLedgerInstanceIdLoadedLocked(): String {
+    private fun ensureLedgerInstanceIdLoadedLocked(): String = synchronized(instanceIdLock) {
         val inMemory = _ledgerInstanceId.value.takeIf { it.isNotEmpty() }
         if (inMemory != null) return inMemory
         val existing = hostPrefs.getString(instanceKey, null)?.trim()?.takeIf { it.isNotEmpty() }
-        return if (existing != null) {
+        if (existing != null) {
             ledgerInstanceIdPersisted = true
             _ledgerInstanceId.value = existing
             existing
@@ -82,7 +83,7 @@ internal class LedgerDatabaseHost(
     }
 
     @SuppressLint("ApplySharedPref")
-    private fun persistLedgerInstanceIdLocked(nextId: String): String {
+    private fun persistLedgerInstanceIdLocked(nextId: String): String = synchronized(instanceIdLock) {
         val previous = hostPrefs.getString(instanceKey, null)
         val persisted = hostPrefs.edit().putString(instanceKey, nextId).commit()
         if (!persisted) {
@@ -93,10 +94,10 @@ internal class LedgerDatabaseHost(
         }
         ledgerInstanceIdPersisted = true
         _ledgerInstanceId.value = nextId
-        return nextId
+        nextId
     }
 
-    private fun rotateLedgerInstanceIdLocked(preferredId: String? = null): String {
+    private fun rotateLedgerInstanceIdLocked(preferredId: String? = null): String = synchronized(instanceIdLock) {
         val target = preferredId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
         if (ledgerInstanceIdPersisted &&
             _ledgerInstanceId.value == target &&
@@ -104,7 +105,7 @@ internal class LedgerDatabaseHost(
         ) {
             return target
         }
-        return persistLedgerInstanceIdLocked(target)
+        persistLedgerInstanceIdLocked(target)
     }
 
     fun recoverOnStartup() {
@@ -239,6 +240,8 @@ internal class LedgerDatabaseHost(
                 DatabaseSwapper.isTargetPresentStrict(targetFile)
             }
             val hadOpenLiveDatabase = _database != null
+            var closedLiveDatabase = false
+            var generationBumped = false
             val nextInstanceId = UUID.randomUUID().toString()
             val swapped = try {
                 DatabaseSwapper.replaceDatabaseAtomically(
@@ -247,26 +250,67 @@ internal class LedgerDatabaseHost(
                     checkpointAndCloseLive = {
                         val current = _database
                         if (current != null) {
+                            _activeRepository.value = null
                             if (!forceClearUnrecoverableLive) {
-                                current.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
-                                    check(cursor.moveToFirst() && cursor.getInt(0) == 0) {
-                                        "现役数据库事务未完全落盘，已中止恢复"
+                                try {
+                                    var checkpointed = false
+                                    for (attempt in 0 until 20) {
+                                        val busy = current.openHelper.writableDatabase
+                                            .query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                                                if (cursor.moveToFirst()) cursor.getInt(0) else 1
+                                            }
+                                        if (busy == 0) {
+                                            checkpointed = true
+                                            break
+                                        }
+                                        if (attempt < 19) {
+                                            try {
+                                                Thread.sleep(50L)
+                                            } catch (_: InterruptedException) {
+                                                Thread.currentThread().interrupt()
+                                                break
+                                            }
+                                        }
                                     }
+                                    if (!checkpointed) {
+                                        throw IllegalStateException("现役数据库事务未完全落盘，已中止恢复")
+                                    }
+                                } catch (error: Throwable) {
+                                    _activeRepository.value = _repository
+                                    throw error
                                 }
                             }
                             _database = null
                             _repository = null
                             _activeRepository.value = null
+                            closedLiveDatabase = true
                             current.close()
                         } else if (!forceClearUnrecoverableLive && DatabaseSwapper.isTargetPresentStrict(targetFile)) {
                             val wal = File("${targetFile.path}-wal")
                             if (wal.exists() && wal.length() > 0L) {
                                 val probe = LedgerDatabase.open(appContext, dbName)
                                 try {
-                                    probe.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
-                                        check(cursor.moveToFirst() && cursor.getInt(0) == 0) {
-                                            "现役数据库 WAL 截断未完成，已中止恢复"
+                                    var checkpointed = false
+                                    for (attempt in 0 until 20) {
+                                        val busy = probe.openHelper.writableDatabase
+                                            .query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                                                if (cursor.moveToFirst()) cursor.getInt(0) else 1
+                                            }
+                                        if (busy == 0) {
+                                            checkpointed = true
+                                            break
                                         }
+                                        if (attempt < 19) {
+                                            try {
+                                                Thread.sleep(50L)
+                                            } catch (_: InterruptedException) {
+                                                Thread.currentThread().interrupt()
+                                                break
+                                            }
+                                        }
+                                    }
+                                    check(checkpointed) {
+                                        "现役数据库 WAL 截断未完成，已中止恢复"
                                     }
                                 } finally {
                                     probe.close()
@@ -337,6 +381,7 @@ internal class LedgerDatabaseHost(
                                         "应急恢复失败，原异常文件已保全至隔离目录，请重新选择有效备份",
                                     )
                                     _databaseGeneration.value = nextGen
+                                    generationBumped = true
                                 }
                             } else if (rollbackSucceeded) {
                                 var reopened: LedgerDatabase? = null
@@ -406,6 +451,7 @@ internal class LedgerDatabaseHost(
                                     )
                                 }
                                 _databaseGeneration.value = nextGen
+                                generationBumped = true
                             } else {
                                 _database = null
                                 _repository = null
@@ -445,6 +491,7 @@ internal class LedgerDatabaseHost(
                                     "恢复失败且原库回滚异常，请重启应用或使用本机恢复前快照",
                                 )
                                 _databaseGeneration.value = nextGen
+                                generationBumped = true
                             }
                         }
                     },
@@ -462,7 +509,10 @@ internal class LedgerDatabaseHost(
                         )
                         ledgerInstanceIdPersisted = false
                         _ledgerInstanceId.value = nextInstanceId
-                        _databaseGeneration.value = _databaseGeneration.value + 1L
+                        if (!generationBumped) {
+                            _databaseGeneration.value = _databaseGeneration.value + 1L
+                            generationBumped = true
+                        }
                     }
                     is CommitMarkerReadResult.ReadError -> {
                         _database = null
@@ -470,12 +520,19 @@ internal class LedgerDatabaseHost(
                         _activeRepository.value = null
                         swapRecoveryError = IOException("无法读取恢复提交标记，已锁定账本状态", markerRead.cause)
                         ledgerInstanceIdPersisted = false
-                        _databaseGeneration.value = _databaseGeneration.value + 1L
+                        if (!generationBumped) {
+                            _databaseGeneration.value = _databaseGeneration.value + 1L
+                            generationBumped = true
+                        }
                     }
                     CommitMarkerReadResult.Absent, CommitMarkerReadResult.InvalidContent -> Unit
                 }
                 if (_database == null && DatabaseSwapper.shouldRequireParentDirSyncAfterFailure(targetFile)) {
                     pendingParentDirSync = true
+                }
+                if (closedLiveDatabase && _database == null && !generationBumped) {
+                    _databaseGeneration.value = _databaseGeneration.value + 1L
+                    generationBumped = true
                 }
                 throw error
             }

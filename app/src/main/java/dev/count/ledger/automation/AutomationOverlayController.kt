@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -23,6 +24,8 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -51,6 +54,7 @@ class AutomationOverlayController(private val appContext: Context) {
     private var pendingTaskId: String? = null
     private var pendingLedgerInstanceId: String? = null
     private var pendingAlert: AutomationDraftAlert? = null
+    private var pendingAlertUpdated: Boolean = false
 
     fun showDraftPopup(draft: IngestResult.CreatedDraft) {
         showDraftPopup(draft.toAlert(), isUpdate = false)
@@ -73,15 +77,17 @@ class AutomationOverlayController(private val appContext: Context) {
             if (app != null && effectiveLedgerId != null && app.currentLedgerInstanceId != effectiveLedgerId) return@post
             val existing = attachedBinding
             if (isUpdate) {
-                if (existing == null) {
-                    if (pendingTaskId == alert.taskId &&
-                        pendingLedgerInstanceId == effectiveLedgerId &&
-                        (app == null || app.databaseGeneration.value == effectiveGen)
-                    ) {
-                        pendingAlert = alert
+                if (pendingTaskId == alert.taskId &&
+                    pendingLedgerInstanceId == effectiveLedgerId &&
+                    (app == null || app.databaseGeneration.value == effectiveGen)
+                ) {
+                    pendingAlert = alert
+                    pendingAlertUpdated = true
+                    if (existing == null || existing.taskId != alert.taskId) {
+                        return@post
                     }
-                    return@post
                 }
+                if (existing == null) return@post
                 if (existing.taskId != alert.taskId ||
                     existing.dbGeneration != effectiveGen ||
                     (effectiveLedgerId != null && existing.ledgerInstanceId != effectiveLedgerId)
@@ -102,10 +108,12 @@ class AutomationOverlayController(private val appContext: Context) {
             pendingTaskId = alert.taskId
             pendingLedgerInstanceId = effectiveLedgerId
             pendingAlert = alert
+            pendingAlertUpdated = false
             if (app == null) {
                 pendingTaskId = null
                 pendingLedgerInstanceId = null
                 pendingAlert = null
+                pendingAlertUpdated = false
                 showLoadedSheet(alert, options = null, dbGeneration = effectiveGen, ledgerInstanceId = effectiveLedgerId)
                 return@post
             }
@@ -132,13 +140,23 @@ class AutomationOverlayController(private val appContext: Context) {
                         pendingTaskId = null
                         pendingLedgerInstanceId = null
                         pendingAlert = null
+                        pendingAlertUpdated = false
                         return@post
                     }
                     val latestAlert = pendingAlert?.takeIf { it.taskId == alert.taskId } ?: alert
+                    val preferAlertAccount = pendingAlertUpdated && pendingAlert?.taskId == alert.taskId
                     pendingTaskId = null
                     pendingLedgerInstanceId = null
                     pendingAlert = null
-                    showLoadedSheet(latestAlert, options, dbGeneration = effectiveGen, ledgerInstanceId = effectiveLedgerId)
+                    pendingAlertUpdated = false
+                    if (options == null) return@post
+                    showLoadedSheet(
+                        alert = latestAlert,
+                        options = options,
+                        dbGeneration = effectiveGen,
+                        ledgerInstanceId = effectiveLedgerId,
+                        preferAlertAccount = preferAlertAccount,
+                    )
                 }
             }
         }
@@ -149,6 +167,7 @@ class AutomationOverlayController(private val appContext: Context) {
         options: OverlayQuickOptions?,
         dbGeneration: Long,
         ledgerInstanceId: String?,
+        preferAlertAccount: Boolean = false,
     ) {
         dismissImmediateInternal()
 
@@ -553,11 +572,16 @@ class AutomationOverlayController(private val appContext: Context) {
             },
         )
 
+        val alertMatchedInOptions = alert.matchedAccountId?.takeIf { id -> accountOptions.any { it.id == id } }
         val initialAccountId = when {
             options == null -> alert.matchedAccountId
+            preferAlertAccount -> alertMatchedInOptions
             options.selectedAccountId != null -> options.selectedAccountId
-            alert.matchedAccountId != null && accountOptions.any { it.id == alert.matchedAccountId } -> alert.matchedAccountId
-            else -> null
+            else -> alertMatchedInOptions
+        }
+        val initialAccountSuggestedByMemory = when {
+            preferAlertAccount -> alert.accountSuggestedByMemory
+            else -> options?.accountSuggestedByMemory ?: alert.accountSuggestedByMemory
         }
 
         binding = OverlaySheetBinding(
@@ -586,7 +610,7 @@ class AutomationOverlayController(private val appContext: Context) {
             selectedCategoryId = options?.selectedCategoryId,
             markReimbursement = options?.markReimbursement == true,
             markAa = options?.markAa == true,
-            accountSuggestedByMemory = options?.accountSuggestedByMemory ?: alert.accountSuggestedByMemory,
+            accountSuggestedByMemory = initialAccountSuggestedByMemory,
             categoryPreferredAccountIds = options?.categoryPreferredAccountIds.orEmpty(),
         )
 
@@ -1090,6 +1114,8 @@ class AutomationOverlayController(private val appContext: Context) {
                 showRequestToken++
                 pendingTaskId = null
                 pendingLedgerInstanceId = null
+                pendingAlert = null
+                pendingAlertUpdated = false
             }
             val current = attachedBinding
             if (current != null &&
@@ -1343,9 +1369,37 @@ class AutomationOverlayController(private val appContext: Context) {
         context: Context,
         private val onBackPressed: () -> Unit,
     ) : FrameLayout(context) {
+        private var backInvokedCallback: Any? = null
+
         init {
             isFocusable = true
             isFocusableInTouchMode = true
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val callback = OnBackInvokedCallback { onBackPressed() }
+                backInvokedCallback = callback
+                runCatching {
+                    findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        callback,
+                    )
+                }
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                (backInvokedCallback as? OnBackInvokedCallback)?.let { callback ->
+                    runCatching {
+                        findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
+                    }
+                }
+                backInvokedCallback = null
+            }
+            super.onDetachedFromWindow()
         }
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {

@@ -366,8 +366,10 @@ private fun LedgerContent(
                 backStack.add(route)
             }
         }
-        fun popBack() {
-            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+        fun popBack(expected: CountRoute? = null) {
+            if (backStack.size <= 1) return
+            if (expected != null && backStack.lastOrNull() != expected) return
+            backStack.removeAt(backStack.lastIndex)
         }
         val currentRoute = backStack.lastOrNull() ?: CountRoute.Home
         val aiAvailable = remember(currentRoute, currentLedgerInstanceId) {
@@ -427,10 +429,6 @@ private fun LedgerContent(
                     onUndo()
                 }
             }
-        }
-        val finishRecording: () -> Unit = {
-            popBack()
-            showMessage("已保存")
         }
         LaunchedEffect(currentRoute) {
             if (snackbarRoute != null && snackbarRoute != currentRoute) {
@@ -492,7 +490,9 @@ private fun LedgerContent(
                         currentRoute is CountRoute.TransactionEdit ||
                         currentRoute is CountRoute.BudgetEdit ||
                         currentRoute is CountRoute.AccountEdit ||
-                        currentRoute is CountRoute.CategoryEdit
+                        currentRoute is CountRoute.CategoryEdit ||
+                        currentRoute is CountRoute.RecurringEdit ||
+                        currentRoute is CountRoute.RecurringReview
                     if (!recording || state.loading) {
                         val bottom = if (!state.loading && currentRoute is CountRoute.Home) 80.dp else 0.dp
                         // Outer Scaffold safeDrawing insets already include IME.
@@ -1295,8 +1295,15 @@ private fun LedgerContent(
                 }
                 entry<CountRoute.BudgetEdit>(swipeDismiss = swipeBackDirection) { route ->
                     val original = route.id?.let { id -> budgetPlans.firstOrNull { it.id == id } }
-                    SecondaryPage(if (original == null) "新增预算" else "编辑预算", onBack = { popBack() }) {
-                        if (original?.archived != true) BudgetEditor(original, budgetPeriods, budgetToday, state, busy, model) { popBack() }
+                    SecondaryPage(if (route.id == null) "新增预算" else "编辑预算", onBack = { popBack(route) }) {
+                        when {
+                            route.id != null && original == null ->
+                                EmptyMessage("预算不存在", "请返回预算管理后重试。", topPadding = countTopPadding())
+                            original?.archived == true ->
+                                EmptyMessage("预算已归档", "请先在预算管理中恢复后再编辑。", topPadding = countTopPadding())
+                            else ->
+                                BudgetEditor(original, budgetPeriods, budgetToday, state, busy, model) { popBack(route) }
+                        }
                     }
                 }
                 entry<CountRoute.Settings>(swipeDismiss = swipeBackDirection) {
@@ -1517,7 +1524,7 @@ private fun LedgerContent(
                 }
                 entry<CountRoute.AiChat>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
                     AiChatPage((appContext as LedgerApplication).ai, model.repository, route.scope,
-                        onBack = { popBack() },
+                        onBack = { popBack(route) },
                         open = { navigateTo(CountRoute.TransactionDetail(it)) },
                         review = { navigateTo(CountRoute.AiReview(transactionId = it)) })
                 }
@@ -1600,10 +1607,10 @@ private fun LedgerContent(
                     }
                 }
                 entry<CountRoute.RecurringReview>(swipeDismiss = swipeBackDirection) { route ->
-                    RecurringReviewPage(route, state, model, busy) { popBack() }
+                    RecurringReviewPage(route, state, model, busy) { popBack(route) }
                 }
                 entry<CountRoute.RecurringEdit>(swipeDismiss = swipeBackDirection) { route ->
-                    RecurringEditor(route, state, model, busy) { popBack() }
+                    RecurringEditor(route, state, model, busy) { popBack(route) }
                 }
                 entry<CountRoute.AutomationMemory>(swipeDismiss = swipeBackDirection) {
                     MemoryRulesRoute(
@@ -1731,7 +1738,7 @@ private fun LedgerContent(
                                     true
                                 }
                                 if (canLeave) {
-                                    popBack()
+                                    popBack(route)
                                 } else {
                                     finishedAction = false
                                 }
@@ -1794,7 +1801,7 @@ private fun LedgerContent(
                                         taskId,
                                         activeLedgerId,
                                     )
-                                    popBack()
+                                    popBack(route)
                                     scope.launch { snackbar.showSnackbar("已确认入账") }
                                 },
                                 automationDraft = currentTask,
@@ -1807,7 +1814,7 @@ private fun LedgerContent(
                                             currentTask.id,
                                             activeLedgerId,
                                         )
-                                        popBack()
+                                        popBack(route)
                                         showMessage("已绑定单号并归并为同一笔")
                                     }
                                 },
@@ -1832,14 +1839,14 @@ private fun LedgerContent(
                                 onClick = {
                                     confirmDismiss = false
                                     task?.let { currentTask ->
-                                        finishedAction = true
                                         model.dismissAutomationDraft(currentTask.id, currentTask.version) {
+                                            finishedAction = true
                                             AutomationAlertDispatcher.dismissForTask(
                                                 context.applicationContext,
                                                 currentTask.id,
                                                 activeLedgerId,
                                             )
-                                            popBack()
+                                            popBack(route)
                                         }
                                     }
                                 },
@@ -1855,7 +1862,7 @@ private fun LedgerContent(
                 entry<CountRoute.AccountEdit>(swipeDismiss = swipeBackDirection) { route ->
                     val leaveAccountEdit = {
                         pendingQuickAccountSlot = null
-                        popBack()
+                        popBack(route)
                     }
                     SecondaryPage(title = if (route.id == null) "添加账户" else "编辑账户", onBack = leaveAccountEdit) {
                         val id = route.id
@@ -1883,10 +1890,15 @@ private fun LedgerContent(
                     val historyState = if (account != null) {
                         remember(account.id) { model.accountHistory(account.id) }.collectAsStateWithLifecycle()
                     } else null
+                    val limitState = if (account != null) {
+                        remember(account.id) { model.historyLimit(account.id) }.collectAsStateWithLifecycle()
+                    } else null
                     val history = historyState?.value
+                    val limit = limitState?.value ?: 50
                     val entries = remember(history) { history?.entries.orEmpty().map { it.summary } }
+                    val visibleEntries = remember(entries, limit) { entries.take(limit) }
                     val batchSelection = rememberLongBatchSelectionState(account?.id)
-                    val accountEntryKeys = remember(entries) { entries.mapTo(HashSet()) { it.transaction.id } }
+                    val accountEntryKeys = remember(visibleEntries) { visibleEntries.mapTo(HashSet()) { it.transaction.id } }
                     BindBatchSelectionKeys(batchSelection, accountEntryKeys, loaded = history?.loaded == true)
                     BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
                     val accountTitle = if (account == null) {
@@ -1915,19 +1927,19 @@ private fun LedgerContent(
                         } else {
                             accountTitle
                         },
-                        onBack = { popBack() },
+                        onBack = { popBack(route) },
                         navigationIcon = if (batchSelection.active) {
                             { BatchExitIconButton(onExit = { batchSelection.exit() }, enabled = !busy) }
                         } else null,
                         actions = {
                             if (batchSelection.active) {
-                                val allSelected = entries.isNotEmpty() &&
-                                    entries.all { it.transaction.id in batchSelection.selectedKeys }
+                                val allSelected = visibleEntries.isNotEmpty() &&
+                                    visibleEntries.all { it.transaction.id in batchSelection.selectedKeys }
                                 BatchSelectAllIconButton(
                                     allSelected = allSelected,
-                                    enabled = !busy && entries.isNotEmpty(),
+                                    enabled = !busy && visibleEntries.isNotEmpty(),
                                     onToggleSelectAll = {
-                                        batchSelection.toggleSelectAll(entries.map { it.transaction.id })
+                                        batchSelection.toggleSelectAll(visibleEntries.map { it.transaction.id })
                                     },
                                 )
                             } else if (account != null) {
@@ -1937,9 +1949,9 @@ private fun LedgerContent(
                             }
                         },
                         floatingToolbar = {
-                            val selectedTxs = remember(entries, batchSelection.selectedKeys, batchSelection.active) {
+                            val selectedTxs = remember(visibleEntries, batchSelection.selectedKeys, batchSelection.active) {
                                 if (!batchSelection.active) emptyList()
-                                else entries
+                                else visibleEntries
                                     .filter { it.transaction.id in batchSelection.selectedKeys }
                                     .map { it.transaction }
                             }
@@ -1957,7 +1969,6 @@ private fun LedgerContent(
                     ) {
                         if (account == null || history == null) EmptyMessage("账户不存在", "请返回账户列表后重试。", topPadding = countTopPadding())
                         else {
-                            val limit by remember(account.id) { model.historyLimit(account.id) }.collectAsStateWithLifecycle()
                             TransactionsPage(
                                 transactions = entries,
                                 limit = limit,
@@ -1968,6 +1979,8 @@ private fun LedgerContent(
                                 loadMore = { model.loadMoreHistory(account.id) },
                                 openDetail = { navigateTo(CountRoute.TransactionDetail(it)) },
                                 balanceAfter = history.entries.associate { it.summary.transaction.id to it.balanceAfter },
+                                returnedExpenses = returnedExpenses,
+                                incomeContributions = incomeContributions,
                                 today = budgetToday,
                                 historyError = history.error,
                                 selectionMode = batchSelection.active,
@@ -1984,7 +1997,7 @@ private fun LedgerContent(
                     val initialDate = route.date?.let { raw ->
                         runCatching { LocalDate.parse(raw) }.getOrNull()
                     }
-                    SecondaryPage(title = "记一笔", recordingSnackbar = true, onBack = { popBack() }, actions = {
+                    SecondaryPage(title = "记一笔", recordingSnackbar = true, onBack = { popBack(route) }, actions = {
                         CountGlassMenu(enabled = !busy, entry = DropdownEntry(items = listOf(
                             DropdownItem(text = "余额调整", onClick = { navigateTo(CountRoute.AdjustmentNew) })
                         ))) {
@@ -1997,18 +2010,23 @@ private fun LedgerContent(
                             busy = busy,
                             type = transactionType,
                             onTypeChange = { transactionType = it },
-                            done = finishRecording,
+                            done = { popBack(route); showMessage("已保存") },
                             initialDate = initialDate,
                         )
                     }
                 }
-                entry<CountRoute.AdjustmentNew>(swipeDismiss = swipeBackDirection) {
-                    SecondaryPage(title = "余额调整", recordingSnackbar = true, onBack = { popBack() }) {
+                entry<CountRoute.AdjustmentNew>(swipeDismiss = swipeBackDirection) { route ->
+                    SecondaryPage(title = "余额调整", recordingSnackbar = true, onBack = { popBack(route) }) {
                         ExpenseEditor(state, model, busy, "ADJUSTMENT", {}, done = {
-                            while (backStack.size > 1 && backStack.last() !is CountRoute.ExpenseNew) {
-                                backStack.removeAt(backStack.lastIndex)
+                            if (backStack.lastOrNull() == route) {
+                                while (backStack.size > 1 && backStack.last() !is CountRoute.ExpenseNew) {
+                                    backStack.removeAt(backStack.lastIndex)
+                                }
+                                if (backStack.lastOrNull() is CountRoute.ExpenseNew) {
+                                    popBack()
+                                }
+                                showMessage("已保存")
                             }
-                            finishRecording()
                         })
                     }
                 }
@@ -2158,10 +2176,11 @@ private fun LedgerContent(
                     val activeFilterCount = searchFilter.activeFilterCount(amountsHidden = false)
                     val displayedEntries = if (isSearchActive) searchResult.entries else history
                     val displayedLimit = if (isSearchActive) searchLimit else limit
+                    val visibleEntries = remember(displayedEntries, displayedLimit) { displayedEntries.take(displayedLimit) }
                     val focusManager = LocalFocusManager.current
                     val keyboard = LocalSoftwareKeyboardController.current
                     val batchSelection = rememberLongBatchSelectionState(route)
-                    val historyEntryKeys = remember(displayedEntries) { displayedEntries.mapTo(HashSet()) { it.transaction.id } }
+                    val historyEntryKeys = remember(visibleEntries) { visibleEntries.mapTo(HashSet()) { it.transaction.id } }
                     BindBatchSelectionKeys(batchSelection, historyEntryKeys)
                     BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
                     SecondaryPage(
@@ -2170,19 +2189,19 @@ private fun LedgerContent(
                         } else {
                             "全部账单"
                         },
-                        onBack = { popBack() },
+                        onBack = { popBack(route) },
                         navigationIcon = if (batchSelection.active) {
                             { BatchExitIconButton(onExit = { batchSelection.exit() }, enabled = !busy) }
                         } else null,
                         actions = {
                             if (batchSelection.active) {
-                                val allSelected = displayedEntries.isNotEmpty() &&
-                                    displayedEntries.all { it.transaction.id in batchSelection.selectedKeys }
+                                val allSelected = visibleEntries.isNotEmpty() &&
+                                    visibleEntries.all { it.transaction.id in batchSelection.selectedKeys }
                                 BatchSelectAllIconButton(
                                     allSelected = allSelected,
-                                    enabled = !busy && displayedEntries.isNotEmpty(),
+                                    enabled = !busy && visibleEntries.isNotEmpty(),
                                     onToggleSelectAll = {
-                                        batchSelection.toggleSelectAll(displayedEntries.map { it.transaction.id })
+                                        batchSelection.toggleSelectAll(visibleEntries.map { it.transaction.id })
                                     },
                                 )
                             } else {
@@ -2261,9 +2280,9 @@ private fun LedgerContent(
                             }
                         },
                         floatingToolbar = {
-                            val selectedTxs = remember(displayedEntries, batchSelection.selectedKeys, batchSelection.active) {
+                            val selectedTxs = remember(visibleEntries, batchSelection.selectedKeys, batchSelection.active) {
                                 if (!batchSelection.active) emptyList()
-                                else displayedEntries
+                                else visibleEntries
                                     .filter { it.transaction.id in batchSelection.selectedKeys }
                                     .map { it.transaction }
                             }
@@ -2385,8 +2404,8 @@ private fun LedgerContent(
                 }
                 entry<CountRoute.BatchSettlement>(swipeDismiss = swipeBackDirection) { route ->
                     SecondaryPage(title = if (route.type == "AA_RECEIPT") "登记 AA 回款" else "登记报销到账",
-                        recordingSnackbar = true, onBack = { popBack() }) {
-                        ReceiptFormSection(state, model, busy, null, null, done = { popBack() },
+                        recordingSnackbar = true, onBack = { popBack(route) }) {
+                        ReceiptFormSection(state, model, busy, null, null, done = { popBack(route) },
                             initialReceiptType = route.type, initialParts = route.parts)
                     }
                 }
@@ -2412,7 +2431,7 @@ private fun LedgerContent(
                         catch (error: Exception) { detailError = error.message ?: "账单读取失败" }
                         loaded = true
                     }
-                    SecondaryPage(title = "账单详情", onBack = { popBack() }, actions = {
+                    SecondaryPage(title = "账单详情", onBack = { popBack(route) }, actions = {
                         if (detail?.transaction?.type in listOf("EXPENSE", "INCOME", "TRANSFER", "ADJUSTMENT", "REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT")) {
                             CountGlassIconButton(onClick = { navigateTo(CountRoute.TransactionEdit(id)) }, enabled = !busy) {
                                 Icon(MiuixIcons.Symbol.Edit.toImageVector(), contentDescription = "编辑账单", modifier = Modifier.size(28.dp))
@@ -2425,7 +2444,7 @@ private fun LedgerContent(
                                 DropdownItem(text = "删除账单", onClick = {
                                     detail?.transaction?.let { transaction ->
                                         model.softDelete(transaction.id, transaction.version) {
-                                            popBack()
+                                            popBack(route)
                                             showUndo("已移入回收站") {
                                                 model.restore(transaction.id, Math.addExact(transaction.version, 1L), emptyMap())
                                             }
@@ -2475,13 +2494,16 @@ private fun LedgerContent(
                         catch (error: Exception) { readError = error.message }
                         loaded = true
                     }
-                    SecondaryPage(title = "归类为普通收入", onBack = { popBack() }) {
+                    SecondaryPage(title = "归类为普通收入", onBack = { popBack(route) }) {
                         val current = detail
                         if (!loaded) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                         else if (current == null || current.transaction.type !in receiptTypes)
                             EmptyMessage("到账不可用", readError ?: "请返回到账详情后重试。", topPadding = countTopPadding())
-                        else ReceiptIncomePage(current, state, busy) { category, amount ->
-                            model.setReceiptIncome(current.transaction.id, current.transaction.version, category, amount) { popBack() }
+                        else ReceiptIncomePage(current, state, busy) { category, amount, markSaved ->
+                            model.setReceiptIncome(current.transaction.id, current.transaction.version, category, amount) {
+                                markSaved()
+                                popBack(route)
+                            }
                         }
                     }
                 }
@@ -2491,23 +2513,32 @@ private fun LedgerContent(
                     var receipt by remember(id) { mutableStateOf<dev.count.ledger.data.TransactionDetail?>(null) }
                     var expenseOptions by remember(id) { mutableStateOf<List<ReceiptExpenseOption>>(emptyList()) }
                     var selectableOptions by remember(id) { mutableStateOf<List<ReceiptExpenseOption>>(emptyList()) }
+                    var readError by remember(id) { mutableStateOf<String?>(null) }
                     var loaded by remember(id) { mutableStateOf(false) }
                     LaunchedEffect(id, detailRevision) {
                         loaded = false
-                        receipt = model.transactionDetail(id)
-                        val currentReceipt = receipt
-                        val allOptions = currentReceipt?.let { model.receiptExpenseOptions() }.orEmpty()
-                        expenseOptions = allOptions
-                        selectableOptions = currentReceipt?.let {
-                            filterReceiptExpenseOptions(allOptions, it.transaction.type)
-                        }.orEmpty()
+                        readError = null
+                        try {
+                            receipt = model.transactionDetail(id)
+                            val currentReceipt = receipt
+                            val allOptions = currentReceipt?.let { model.receiptExpenseOptions() }.orEmpty()
+                            expenseOptions = allOptions
+                            selectableOptions = currentReceipt?.let {
+                                filterReceiptExpenseOptions(allOptions, it.transaction.type)
+                            }.orEmpty()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            receipt = null
+                            readError = error.message ?: "到账读取失败"
+                        }
                         loaded = true
                     }
-                    SecondaryPage(title = "管理分配", onBack = { popBack() }) {
+                    SecondaryPage(title = "管理分配", onBack = { popBack(route) }) {
                         val current = receipt
                         if (!loaded) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        else if (current == null || current.transaction.type !in listOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT"))
-                            EmptyMessage("到账不可用", "请返回到账详情后重试。", topPadding = countTopPadding())
+                        else if (readError != null || current == null || current.transaction.type !in listOf("REFUND", "REBATE", "REIMBURSEMENT", "AA_RECEIPT"))
+                            EmptyMessage("到账不可用", readError ?: "请返回到账详情后重试。", topPadding = countTopPadding())
                         else AllocationManagerPage(current, expenseOptions, state, busy,
                             openExpense = { navigateTo(CountRoute.TransactionDetail(it)) },
                             onUpsert = { from, expense, amount -> model.upsertAllocation(current.transaction.id,
@@ -2530,43 +2561,63 @@ private fun LedgerContent(
                 entry<CountRoute.TransactionReceiptNew>(swipeDismiss = swipeBackDirection) { route ->
                     val expenseId = route.id
                     var expense by remember(expenseId) { mutableStateOf<dev.count.ledger.data.TransactionDetail?>(null) }
+                    var readError by remember(expenseId) { mutableStateOf<String?>(null) }
                     var loaded by remember(expenseId) { mutableStateOf(false) }
                     LaunchedEffect(expenseId) {
-                        expense = model.transactionDetail(expenseId)
+                        readError = null
+                        try {
+                            expense = model.transactionDetail(expenseId)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            expense = null
+                            readError = error.message ?: "原消费读取失败"
+                        }
                         loaded = true
                     }
-                    SecondaryPage(title = "退款 / 商品返利", recordingSnackbar = true, onBack = { popBack() }) {
+                    SecondaryPage(title = "退款 / 商品返利", recordingSnackbar = true, onBack = { popBack(route) }) {
                         if (!loaded) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        else if (expense?.transaction?.type != "EXPENSE") EmptyMessage("原消费不可用", "请返回消费详情后重试。", topPadding = countTopPadding())
-                        else ReceiptEditor(state, model, busy, expense, null, done = { popBack() })
+                        else if (readError != null || expense?.transaction?.type != "EXPENSE") EmptyMessage("原消费不可用", readError ?: "请返回消费详情后重试。", topPadding = countTopPadding())
+                        else ReceiptEditor(state, model, busy, expense, null, done = { popBack(route) })
                     }
                 }
                 entry<CountRoute.TransactionSettlementNew>(swipeDismiss = swipeBackDirection) { route ->
                     val expenseId = route.id
                     var expense by remember(expenseId) { mutableStateOf<dev.count.ledger.data.TransactionDetail?>(null) }
+                    var readError by remember(expenseId) { mutableStateOf<String?>(null) }
                     var loaded by remember(expenseId) { mutableStateOf(false) }
                     LaunchedEffect(expenseId) {
-                        expense = model.transactionDetail(expenseId)
+                        readError = null
+                        try {
+                            expense = model.transactionDetail(expenseId)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            expense = null
+                            readError = error.message ?: "原消费读取失败"
+                        }
                         loaded = true
                     }
-                    SecondaryPage(title = "报销 / AA 到账", recordingSnackbar = true, onBack = { popBack() }) {
+                    SecondaryPage(title = "报销 / AA 到账", recordingSnackbar = true, onBack = { popBack(route) }) {
                         val currentExpense = expense
                         if (!loaded) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        else if (currentExpense?.transaction?.type != "EXPENSE") EmptyMessage("原消费不可用", "请返回消费详情后重试。", topPadding = countTopPadding())
+                        else if (readError != null || currentExpense?.transaction?.type != "EXPENSE") EmptyMessage("原消费不可用", readError ?: "请返回消费详情后重试。", topPadding = countTopPadding())
                         else if (currentExpense.settlementCases.none { it.value.status == "OPEN" })
                             EmptyMessage("尚无进行中的结算事项", "请先返回消费详情开启待报销或待 AA 事项。", topPadding = countTopPadding())
-                        else ReceiptEditor(state, model, busy, currentExpense, null, done = { popBack() },
+                        else ReceiptEditor(state, model, busy, currentExpense, null, done = { popBack(route) },
                             settlementOnly = true, initialReceiptType = route.type)
                     }
                 }
                 entry<CountRoute.TransactionEdit>(swipeDismiss = swipeBackDirection) { route ->
                     val id = route.id
+                    val detailRevision by model.detailRevision.collectAsStateWithLifecycle()
                     var editing by remember(id) { mutableStateOf<dev.count.ledger.data.TransactionDetail?>(null) }
                     var adjustmentTarget by remember(id) { mutableStateOf<Long?>(null) }
                     var editError by remember(id) { mutableStateOf<String?>(null) }
                     var loaded by remember(id) { mutableStateOf(false) }
                     var editType by rememberSaveable(id) { mutableStateOf<String?>(null) }
-                    LaunchedEffect(id) {
+                    LaunchedEffect(id, detailRevision) {
+                        editError = null
                         try {
                             editing = model.transactionDetail(id)
                             editing?.takeIf { it.transaction.type == "ADJUSTMENT" }?.let { detail ->
@@ -2574,11 +2625,13 @@ private fun LedgerContent(
                                 adjustmentTarget = Math.addExact(requireNotNull(model.adjustmentBeforeBalance(
                                     entry.accountId, detail.transaction.occurredAt, detail.transaction.id, entry.id)), entry.deltaMinor)
                             }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
                         } catch (error: Exception) { editError = error.message ?: "账单读取失败" }
                         loaded = true
                     }
                     SecondaryPage(recordingSnackbar = true, title = if (editing?.transaction?.type == "ADJUSTMENT") "编辑余额调整" else "编辑账单",
-                        onBack = { popBack() }) {
+                        onBack = { popBack(route) }) {
                         val current = editing
                         if (!loaded) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                         else if (current == null || editError != null ||
@@ -2587,8 +2640,8 @@ private fun LedgerContent(
                             EmptyMessage("账单不可编辑", editError ?: "请返回详情页后重试。", topPadding = countTopPadding())
                         else ExpenseEditor(state, model, busy,
                             editType ?: current.transaction.type.let { if (it in receiptTypes) "RECEIPT" else it },
-                            { editType = it }, done = finishRecording, editing = current,
-                            initialAdjustmentTarget = adjustmentTarget, onManageConversion = { popBack() },
+                            { editType = it }, done = { popBack(route); showMessage("已保存") }, editing = current,
+                            initialAdjustmentTarget = adjustmentTarget, onManageConversion = { popBack(route) },
                             onManageAllocations = { txId -> navigateTo(CountRoute.TransactionAllocations(txId)) })
                     }
                 }
@@ -2667,11 +2720,11 @@ private fun LedgerContent(
                     }
                 }
                 entry<CountRoute.CategoryEdit>(swipeDismiss = swipeBackDirection) { route ->
-                    SecondaryPage(title = if (route.id == null) "添加分类" else "编辑分类", onBack = { popBack() }) {
+                    SecondaryPage(title = if (route.id == null) "添加分类" else "编辑分类", onBack = { popBack(route) }) {
                         val id = route.id
                         val original = state.categories.firstOrNull { it.id == id }
                         if (id != null && original == null) EmptyMessage("分类不存在", "请返回分类列表后重试。", topPadding = countTopPadding())
-                        else CategoryEditor(original, route.direction, state, model, busy, showMessage, showUndo) { popBack() }
+                        else CategoryEditor(original, route.direction, state, model, busy, showMessage, showUndo) { popBack(route) }
                     }
                 }
             }

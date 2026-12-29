@@ -23,15 +23,17 @@ internal fun CountNumberPicker(
     wrapAround: Boolean = false,
     label: (Int) -> String = { it.toString() },
 ) {
+    if (range.isEmpty()) return
     val current = value.coerceIn(range)
     fun change(next: Int): Boolean {
-        if (next == current) return false
-        onValueChange(next)
+        val clamped = next.coerceIn(range)
+        if (clamped == current) return false
+        onValueChange(clamped)
         return true
     }
     NumberPicker(
-        value = value,
-        onValueChange = onValueChange,
+        value = current,
+        onValueChange = { onValueChange(it.coerceIn(range)) },
         range = range,
         wrapAround = wrapAround,
         label = label,

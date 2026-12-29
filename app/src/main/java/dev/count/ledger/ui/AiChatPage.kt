@@ -186,6 +186,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
     var reverse by remember { mutableStateOf(emptyList<ReviewChange>()) }
     var undoing by remember { mutableStateOf(false) }
     var clear by remember { mutableStateOf("") }
+    var corruptLocalChats by remember(key) { mutableStateOf(false) }
     val list = rememberLazyListState()
     var scrollToAnswer by remember { mutableStateOf(false) }
     val busy = job != null
@@ -203,15 +204,31 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
         try {
             host = repo.aiConfig().baseUrl
             if (data == null) {
-                chats = ai.localRead(ledger, key)?.let(::decodeChats).orEmpty()
-                scrollToAnswer = chats.firstOrNull()?.turns?.isNotEmpty() == true
+                try {
+                    chats = ai.localRead(ledger, key)?.let(::decodeChats).orEmpty()
+                    corruptLocalChats = false
+                    scrollToAnswer = chats.firstOrNull()?.turns?.isNotEmpty() == true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    chats = emptyList()
+                    corruptLocalChats = true
+                    error = "本机历史对话已损坏或密钥已变更，可在右上角菜单中清空后继续使用"
+                }
             }
             data = loadAiStats(repo, range, false)
             val month = YearMonth.from(LocalDate.parse(range.start))
-            if (range == StatisticsPeriod.Month(month).toAiStatsScope())
-                monthly = ai.localRead(ledger, "month.$month")?.let(::JSONObject)
+            if (range == StatisticsPeriod.Month(month).toAiStatsScope()) {
+                monthly = try {
+                    ai.localRead(ledger, "month.$month")?.let(::JSONObject)?.takeIf { it.has("text") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { error = "无法加载该范围的账单或本地对话" }
+        catch (_: Exception) { error = "无法加载该范围的账单统计" }
     }
     fun run(work: suspend () -> Unit) {
         if (job != null) return
@@ -228,6 +245,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
         check(ai.owns(ledger, repo))
         ai.localWrite(ledger, key, if (next.isEmpty()) null else encodeChats(next))
         chats = next
+        corruptLocalChats = false
     }
     fun ask() {
         val prompt = question.text.toString().trim()
@@ -347,6 +365,8 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                     if (chats.isNotEmpty()) {
                         add(DropdownItem(text = "删除当前对话", onClick = { clear = "删除当前" }))
                         add(DropdownItem(text = "清空本范围对话", onClick = { clear = "清空本范围" }))
+                    } else if (corruptLocalChats) {
+                        add(DropdownItem(text = "清空本范围损坏对话", onClick = { clear = "清空本范围" }))
                     }
                 })) {
                     Icon(MiuixIcons.Symbol.More.toImageVector(), "对话选项", Modifier.size(CountUiDefaults.GlassActionGlyphSize))

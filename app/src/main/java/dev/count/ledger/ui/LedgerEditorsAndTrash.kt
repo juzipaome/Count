@@ -318,17 +318,18 @@ internal fun AccountEditor(
     val sort by sortField
     var localError by remember { mutableStateOf<String?>(null) }
     var lastPresetName by rememberSaveable(original?.id) { mutableStateOf<String?>(null) }
+    var saved by remember(original?.id) { mutableStateOf(false) }
     val openingLocked = original != null && original.id in state.accountsWithEntries
     val openingHidden = original != null && !openingLocked && state.hidden
     RecordingForm(
-        saveLabel = "保存", enabled = !busy, error = localError,
+        saveLabel = "保存", enabled = !busy && !saved, error = localError,
         amount = null, amountLabel = "", header = {},
         save = {
             val order = sort.toIntOrNull()
             val tailError = BankCardTailNameHelper.validateTail4(type, cardTail4)
             if (tailError != null) localError = tailError
             else if (order == null) localError = "排序请填写整数"
-            else {
+            else if (!saved) {
                 localError = null
                 val finalName = BankCardTailNameHelper.combine(name, cardTail4, type)
                 val saveAmount = if (openingHidden) Money.format(original.openingMinor) else amount
@@ -345,7 +346,10 @@ internal fun AccountEditor(
                     sort = order,
                     preserveOpening = openingLocked || openingHidden,
                     onSavedId = onSavedId,
-                    done = onBack,
+                    done = {
+                        saved = true
+                        onBack()
+                    },
                 )
             }
         },
@@ -431,13 +435,16 @@ internal fun AccountEditor(
         FormText(sortField, "排序", KeyboardType.Number)
         if (original != null) Button(
             onClick = {
+                if (saved) return@Button
                 if (original.archived) {
                     model.archive(original) {
+                        saved = true
                         onBack()
                         onShowMessage("已启用账户「${original.name}」")
                     }
                 } else {
                     model.archive(original) {
+                        saved = true
                         onBack()
                         onShowUndo("已停用账户「${original.name}」") {
                             model.archive(original.copy(version = Math.addExact(original.version, 1L), archived = true)) {}
@@ -445,7 +452,7 @@ internal fun AccountEditor(
                     }
                 }
             },
-            enabled = !busy,
+            enabled = !busy && !saved,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(if (original.archived) "启用账户" else "停用账户")
@@ -480,7 +487,14 @@ internal fun CategoryEditor(
         mutableStateOf<String?>(if (hasChildren) "已有二级分类，不能修改收支方向" else null)
     }
     LaunchedEffect(original?.id, hasChildren) {
-        directionLockReason = if (original == null) null else model.categoryDirectionLockReason(original.id)
+        directionLockReason = if (original == null) null else try {
+            model.categoryDirectionLockReason(original.id)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            localError = error.message ?: "分类状态检查失败"
+            directionLockReason
+        }
     }
     val parents = listOf("none" to "无，作为一级分类") +
         state.categories.filter { it.parentId == null && it.direction == direction && !it.archived && it.id != original?.id }
@@ -540,13 +554,16 @@ internal fun CategoryEditor(
         FormText(sortField, "排序", KeyboardType.Number)
         if (original != null) Button(
             onClick = {
+                if (saved) return@Button
                 if (original.archived) {
                     model.archive(original) {
+                        saved = true
                         onBack()
                         onShowMessage("已启用分类「${original.name}」")
                     }
                 } else {
                     model.archive(original) {
+                        saved = true
                         onBack()
                         onShowUndo("已停用分类「${original.name}」") {
                             model.archive(original.copy(archived = true)) {}
@@ -554,7 +571,7 @@ internal fun CategoryEditor(
                     }
                 }
             },
-            enabled = !busy,
+            enabled = !busy && !saved,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(if (original.archived) "启用分类" else "停用分类")

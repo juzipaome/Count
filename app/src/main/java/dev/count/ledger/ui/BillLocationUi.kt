@@ -81,7 +81,16 @@ internal fun BillLocationField(
     var request by remember { mutableStateOf<Job?>(null) }
     var history by remember { mutableStateOf<List<BillLocation>?>(null) }
     LaunchedEffect(panel) {
-        if (panel == "history") history = model.recentBillLocations()
+        if (panel == "history") {
+            history = try {
+                model.recentBillLocations()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "历史地点读取失败"
+                emptyList()
+            }
+        }
     }
 
     fun cancelLookup() {
@@ -93,8 +102,15 @@ internal fun BillLocationField(
         cancelLookup()
         finding = true
         request = scope.launch {
-            message = BillLocationSource(context.applicationContext).locate { onChange(it.place) }
-            finding = false
+            try {
+                message = BillLocationSource(context.applicationContext).locate { onChange(it.place) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "暂时无法获取位置"
+            } finally {
+                finding = false
+            }
         }
     }
 
@@ -129,7 +145,9 @@ internal fun BillLocationField(
             when (panel) {
                 "history" -> {
                     val entries = history
-                    if (entries == null) Text("正在读取历史地点")
+                    val err = message
+                    if (err != null) Text(err, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                    else if (entries == null) Text("正在读取历史地点")
                     else if (entries.isEmpty()) Text("还没有保存过地点")
                     else entries.forEach { entry ->
                         BasicComponent(title = entry.label().orEmpty(), enabled = !busy, onClick = {
@@ -164,6 +182,7 @@ internal fun BillLocationField(
                     BasicComponent(title = "选择历史地点", enabled = !busy, onClick = {
                         cancelLookup()
                         history = null
+                        message = null
                         panel = "history"
                     })
                     BasicComponent(title = "手动填写", enabled = !busy, onClick = {
@@ -250,8 +269,14 @@ internal fun BillLocationSettings(model: FoundationViewModel, enabled: Set<BillL
         CountDialogButton("打开系统设置", onClick = {
             explainBackground = false
             pending = BillLocationSetting.PAYMENT.name
-            openAppSettings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", context.packageName, null)))
+            val launched = runCatching {
+                openAppSettings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)))
+            }.isSuccess
+            if (!launched) {
+                pending = null
+                message = "无法打开系统设置，请手动前往应用权限开启位置"
+            }
         }, modifier = Modifier.fillMaxWidth())
     }
 }

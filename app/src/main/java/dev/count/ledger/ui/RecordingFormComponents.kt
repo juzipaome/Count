@@ -624,21 +624,26 @@ internal fun DateTimePickerField(
     val parsedTime = remember(value, includeTime) {
         runCatching { LocalDateTime.parse(value, transactionTimeFormatter) }.getOrDefault(LocalDateTime.now())
     }
-    var year by rememberSaveable(label) { mutableIntStateOf(parsedDate.year) }
-    var month by rememberSaveable(label) { mutableIntStateOf(parsedDate.monthValue) }
-    var day by rememberSaveable(label) { mutableIntStateOf(parsedDate.dayOfMonth) }
-    var hour by rememberSaveable(label) { mutableIntStateOf(parsedTime.hour) }
-    var minute by rememberSaveable(label) { mutableIntStateOf(parsedTime.minute) }
+    val safeInitialYear = parsedDate.year.coerceIn(1900, 2100)
+    val safeInitialMonth = parsedDate.monthValue.coerceIn(1, 12)
+    val safeInitialDay = parsedDate.dayOfMonth.coerceIn(1, YearMonth.of(safeInitialYear, safeInitialMonth).lengthOfMonth())
+    var year by rememberSaveable(label) { mutableIntStateOf(safeInitialYear) }
+    var month by rememberSaveable(label) { mutableIntStateOf(safeInitialMonth) }
+    var day by rememberSaveable(label) { mutableIntStateOf(safeInitialDay) }
+    var hour by rememberSaveable(label) { mutableIntStateOf(parsedTime.hour.coerceIn(0, 23)) }
+    var minute by rememberSaveable(label) { mutableIntStateOf(parsedTime.minute.coerceIn(0, 59)) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val openPicker = {
         focusManager.clearFocus()
         keyboard?.hide()
-        year = parsedDate.year
-        month = parsedDate.monthValue
-        day = parsedDate.dayOfMonth
-        hour = parsedTime.hour
-        minute = parsedTime.minute
+        val y = parsedDate.year.coerceIn(1900, 2100)
+        val m = parsedDate.monthValue.coerceIn(1, 12)
+        year = y
+        month = m
+        day = parsedDate.dayOfMonth.coerceIn(1, YearMonth.of(y, m).lengthOfMonth())
+        hour = parsedTime.hour.coerceIn(0, 23)
+        minute = parsedTime.minute.coerceIn(0, 59)
         holdDown = true
         open = true
     }
@@ -669,7 +674,12 @@ internal fun DateTimePickerField(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 CountNumberPicker(
                     year,
-                    { year = it; day = day.coerceAtMost(YearMonth.of(it, month).lengthOfMonth()) },
+                    {
+                        val safeY = it.coerceIn(1900, 2100)
+                        val safeM = month.coerceIn(1, 12)
+                        year = safeY
+                        day = day.coerceIn(1, YearMonth.of(safeY, safeM).lengthOfMonth())
+                    },
                     accessibilityLabel = "年份",
                     modifier = Modifier.weight(1.4f).testTag("$label-年份"),
                     range = 1900..2100,
@@ -677,7 +687,12 @@ internal fun DateTimePickerField(
                 )
                 CountNumberPicker(
                     month,
-                    { month = it; day = day.coerceAtMost(YearMonth.of(year, it).lengthOfMonth()) },
+                    {
+                        val safeY = year.coerceIn(1900, 2100)
+                        val safeM = it.coerceIn(1, 12)
+                        month = safeM
+                        day = day.coerceIn(1, YearMonth.of(safeY, safeM).lengthOfMonth())
+                    },
                     accessibilityLabel = "月份",
                     modifier = Modifier.weight(1f).testTag("$label-月份"),
                     range = 1..12,
@@ -686,10 +701,10 @@ internal fun DateTimePickerField(
                 )
                 CountNumberPicker(
                     day,
-                    { day = it },
+                    { day = it.coerceIn(1, YearMonth.of(year.coerceIn(1900, 2100), month.coerceIn(1, 12)).lengthOfMonth()) },
                     accessibilityLabel = "日期",
                     modifier = Modifier.weight(1f).testTag("$label-日期"),
-                    range = 1..YearMonth.of(year, month).lengthOfMonth(),
+                    range = 1..YearMonth.of(year.coerceIn(1900, 2100), month.coerceIn(1, 12)).lengthOfMonth(),
                     wrapAround = true,
                     label = { String.format(Locale.ROOT, "%02d", it) },
                 )
@@ -722,9 +737,14 @@ internal fun DateTimePickerField(
                 TextButton(text = "取消", onClick = { open = false }, modifier = Modifier.weight(1f))
                 Button(
                     onClick = {
-                        val date = LocalDate.of(year, month, day)
+                        val safeYear = year.coerceIn(1900, 2100)
+                        val safeMonth = month.coerceIn(1, 12)
+                        val safeDay = day.coerceIn(1, YearMonth.of(safeYear, safeMonth).lengthOfMonth())
+                        val safeHour = hour.coerceIn(0, 23)
+                        val safeMinute = minute.coerceIn(0, 59)
+                        val date = LocalDate.of(safeYear, safeMonth, safeDay)
                         onValueChange(
-                            if (includeTime) LocalDateTime.of(date, java.time.LocalTime.of(hour, minute)).format(transactionTimeFormatter)
+                            if (includeTime) LocalDateTime.of(date, java.time.LocalTime.of(safeHour, safeMinute)).format(transactionTimeFormatter)
                             else date.format(DateTimeFormatter.ISO_LOCAL_DATE),
                         )
                         open = false

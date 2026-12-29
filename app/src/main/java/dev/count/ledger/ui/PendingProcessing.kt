@@ -408,7 +408,7 @@ private fun billAmount(tx: BusinessTransaction, @Suppress("UNUSED_PARAMETER") st
 
 @Composable
 internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState, busy: Boolean,
-                              save: (Long?, Long?) -> Unit) {
+                              save: (Long?, Long?, () -> Unit) -> Unit) {
     val tx = detail.transaction
     val income = detail.receiptIncome
     val available = detail.incomeAvailableMinor ?: 0L
@@ -418,6 +418,7 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
     val amount by amountField
     var error by remember(tx.id) { mutableStateOf<String?>(null) }
     var confirmRemove by remember(tx.id) { mutableStateOf(false) }
+    var saved by remember(tx.id, tx.version) { mutableStateOf(false) }
     val categories = remember(state.categories) { filterSelectableCategories(state.categories, "INCOME") }
     Column(Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical()
         .verticalScroll(rememberScrollState()).navigationBarsPadding()
@@ -436,18 +437,19 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
         FormText(amountField, "归类金额", KeyboardType.Decimal)
         error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
         Button(onClick = {
+            if (saved) return@Button
             try {
                 val id = requireNotNull(category.toLongOrNull()) { "请选择收入分类" }
                 val minor = Money.parse(amount)
                 require(minor in 1..available) { "归类金额须大于零且不超过可用余额" }
-                save(id, minor)
+                save(id, minor) { saved = true }
             } catch (failure: IllegalArgumentException) { error = failure.message ?: "请检查金额" }
-        }, enabled = !busy && categories.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
+        }, enabled = !busy && !saved && categories.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColorsPrimary()) { Text("保存") }
         if (income != null) {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 BasicComponent(insideMargin = CountUiDefaults.RowPadding, title = "撤销收入归类",
-                    onClick = { confirmRemove = true }, enabled = !busy)
+                    onClick = { if (!saved) confirmRemove = true }, enabled = !busy && !saved)
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -457,8 +459,11 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
         Row(horizontalArrangement = Arrangement.SpaceBetween) {
             CountDialogButton(text = "取消", onClick = { confirmRemove = false }, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(20.dp))
-            CountDialogButton(text = "确认撤销", enabled = !busy, role = GlassDialogButtonRole.Destructive,
-                modifier = Modifier.weight(1f), onClick = { confirmRemove = false; save(null, null) })
+            CountDialogButton(text = "确认撤销", enabled = !busy && !saved, role = GlassDialogButtonRole.Destructive,
+                modifier = Modifier.weight(1f), onClick = {
+                    confirmRemove = false
+                    if (!saved) save(null, null) { saved = true }
+                })
         }
     }
 }

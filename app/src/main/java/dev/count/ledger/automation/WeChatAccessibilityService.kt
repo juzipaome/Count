@@ -24,11 +24,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -293,26 +295,46 @@ class WeChatAccessibilityService : AccessibilityService() {
                 lastDetailMerchantByActivity.clear()
 
                 if (activeRepo == null) {
-                    withContext(Dispatchers.IO) {
-                        app.openRepositoryResult()
+                    if (!app.isRestoreInProgress) {
+                        withContext(Dispatchers.IO) {
+                            app.openRepositoryResult()
+                        }
                     }
                     return@collectLatest
                 }
                 val repository = activeRepo
-                val initial = runCatching { repository.enabledAutomationPlatformsNow() }.getOrDefault(emptySet())
+                val initial = try {
+                    repository.enabledAutomationPlatformsNow()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptySet()
+                }
                 enabledPlatforms.set(initial)
                 updateServicePackageNames(initial)
-                historyDetailEnabled = runCatching { repository.isWeChatHistoryDetailEnabled() }.getOrDefault(true)
-                launch {
-                    repository.weChatHistoryDetailEnabled.collect { historyDetailEnabled = it }
+                historyDetailEnabled = try {
+                    repository.isWeChatHistoryDetailEnabled()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    true
                 }
-                repository.enabledAutomationPlatforms.collect { enabled ->
-                    enabledPlatforms.set(enabled)
-                    updateServicePackageNames(enabled)
-                    val currentPlatform = currentPackageName?.let(AutomationPlatform::fromPackage)
-                    if (enabled.isEmpty() || (currentPlatform != null && currentPlatform !in enabled)) {
-                        debounceJob?.cancel()
+                coroutineScope {
+                    launch {
+                        repository.weChatHistoryDetailEnabled
+                            .catch { /* Database switched or closed; collectLatest will rebind on activeRepository update */ }
+                            .collect { historyDetailEnabled = it }
                     }
+                    repository.enabledAutomationPlatforms
+                        .catch { /* Database switched or closed; collectLatest will rebind on activeRepository update */ }
+                        .collect { enabled ->
+                            enabledPlatforms.set(enabled)
+                            updateServicePackageNames(enabled)
+                            val currentPlatform = currentPackageName?.let(AutomationPlatform::fromPackage)
+                            if (enabled.isEmpty() || (currentPlatform != null && currentPlatform !in enabled)) {
+                                debounceJob?.cancel()
+                            }
+                        }
                 }
             }
         }
@@ -513,11 +535,11 @@ class WeChatAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val appAtEvent = applicationContext as? LedgerApplication
         if (appAtEvent?.isRestoreInProgress == true) return
-        val eventDbGen = appAtEvent?.databaseGeneration?.value ?: 0L
-        val eventLedgerId = appAtEvent?.currentLedgerInstanceId
         val pkg = event?.packageName?.toString() ?: return
         val platform = AutomationPlatform.fromPackage(pkg) ?: return
         if (platform !in enabledPlatforms.get()) return
+        val eventDbGen = appAtEvent?.databaseGeneration?.value ?: 0L
+        val eventLedgerId = appAtEvent?.ledgerInstanceId?.value?.takeIf { it.isNotEmpty() }
 
         val eventType = event.eventType
         val isAllowedEvent = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -548,13 +570,21 @@ class WeChatAccessibilityService : AccessibilityService() {
             // class. Only real Activities may replace the tracked host page.
             if (isActivityTransition(pkg, eventClass)) {
                 val incomingDecision = AutomationWindowPolicy.evaluate(platform, eventClass)
+                val trackedAllowedWindow = lastAllowedWindowByPackage[pkg]?.let { record ->
+                    if ((now - record.recordedAtMs) in 0L..ALLOWED_WINDOW_RECOVERY_TTL_MS) record
+                    else {
+                        lastAllowedWindowByPackage.remove(pkg, record)
+                        null
+                    }
+                }
                 if (incomingDecision != ActivityAccessDecision.ALLOW_DIRECT &&
+                    trackedAllowedWindow != null &&
                     shouldIgnoreStaleWindowStateChange(
                         incomingDecision = incomingDecision,
                         eventWindowId = event.windowId,
                         samePackageWindows = snapshotSamePackageWindows(pkg),
                         activeRootWindowId = activeRootWindowIdForPackage(pkg),
-                        lastAllowedWindow = lastAllowedWindowByPackage[pkg],
+                        lastAllowedWindow = trackedAllowedWindow,
                     )
                 ) {
                     return
@@ -646,7 +676,9 @@ class WeChatAccessibilityService : AccessibilityService() {
             if (currentDecision == ActivityAccessDecision.BLOCK &&
                 allowedRecord != null &&
                 event.windowId >= 0 &&
-                event.windowId == allowedRecord.windowId
+                event.windowId == allowedRecord.windowId &&
+                (now - allowedRecord.recordedAtMs) in 0L..ALLOWED_WINDOW_RECOVERY_TTL_MS &&
+                lastBlockedWindowIdByPackage[pkg] != allowedRecord.windowId
             ) {
                 val recovered = shouldRecoverAllowedWindowActivity(
                     trackedDecision = currentDecision,
@@ -1456,7 +1488,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                     state.truncated = true
                     break
                 }
-                val child = node.getChild(i) ?: continue
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
                 try {
                     traverseNode(child, depth + 1, state, earlyAbortMarkers)
                 } finally {
@@ -1492,7 +1524,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                 ) {
                     break
                 }
-                val child = node.getChild(i) ?: continue
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
                 try {
                     traverseHiddenWebViewNode(child, depth + 1, state, earlyAbortMarkers)
                 } finally {

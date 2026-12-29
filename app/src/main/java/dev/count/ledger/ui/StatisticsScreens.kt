@@ -1855,13 +1855,16 @@ internal fun StatisticsCategoryDetailScreen(
                                 } else {
                                     selectedSubRank?.amountMinor ?: 0L
                                 }
-                                val pendingOnly = isExpense && activePendingCount > 0L && if (!showSubSummary) {
+                                val unsettledOnly = isExpense && (activePendingCount > 0L || activePeriodConflictCount > 0L) && if (!showSubSummary) {
                                     rootRank == null
                                 } else {
                                     (selectedSubRank?.billCount ?: 0L) == 0L
                                 }
                                 val summaryText = when {
-                                    pendingOnly -> "待结算 ${activePendingCount} 笔 · 尚未计入支出"
+                                    unsettledOnly && activePendingCount > 0L && activePeriodConflictCount > 0L ->
+                                        "待结算 ${activePendingCount} 笔 · 关联异常 ${activePeriodConflictCount} 笔 · 尚未计入支出"
+                                    unsettledOnly && activePendingCount > 0L -> "待结算 ${activePendingCount} 笔 · 尚未计入支出"
+                                    unsettledOnly -> "关联异常 ${activePeriodConflictCount} 笔 · 尚未计入支出"
                                     !showSubSummary -> {
                                         if (rootRank != null) "占$scopeUnit${if (isExpense) "支出" else "收入"} ${rootRank.percentText} · 共 ${rootRank.billCount} 笔"
                                         else "${scopeUnit}暂无金额 · ${filteredEntries.size} 笔"
@@ -1876,10 +1879,10 @@ internal fun StatisticsCategoryDetailScreen(
                                     }
                                 }
                                 Text(
-                                    text = if (pendingOnly) "待确定" else statisticAmount(totalMinor, state),
+                                    text = if (unsettledOnly) "待确定" else statisticAmount(totalMinor, state),
                                     style = MiuixTheme.textStyles.title1,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (pendingOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else accentColor,
+                                    color = if (unsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else accentColor,
                                     modifier = Modifier.testTag("分类详情总额"),
                                 )
                                 Text(
@@ -2122,16 +2125,19 @@ internal fun StatisticsMonthlyTrendDetailScreen(
                         else -> {
                             val total = if (isExpense) trend.totalExpenseMinor else trend.totalIncomeMinor
                             val average = if (isExpense) trend.averageExpenseMinor else trend.averageIncomeMinor
+                            val trendUnsettledOnly = isExpense &&
+                                trend.points.all { it.expenseBillCount == 0L } &&
+                                (trend.totalPendingCount > 0L || trend.totalConflictCount > 0L)
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = statisticAmount(total, state),
+                                    text = if (trendUnsettledOnly) "待确定" else statisticAmount(total, state),
                                     style = MiuixTheme.textStyles.title1,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = accentColor,
+                                    color = if (trendUnsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else accentColor,
                                     modifier = Modifier.testTag("逐月趋势累计"),
                                 )
                                 Row(
@@ -2139,7 +2145,7 @@ internal fun StatisticsMonthlyTrendDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = "${trend.points.size}个月平均${if (isExpense) "支出" else "收入"} ${statisticAmount(average, state)}",
+                                        text = "${trend.points.size}个月平均${if (isExpense) "支出" else "收入"} ${if (trendUnsettledOnly) "待确定" else statisticAmount(average, state)}",
                                         style = MiuixTheme.textStyles.body2,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         modifier = Modifier.testTag("逐月趋势月均"),
@@ -2168,14 +2174,17 @@ internal fun StatisticsMonthlyTrendDetailScreen(
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                         val amount = if (isExpense) point.expenseMinor else point.incomeMinor
                         val billCount = if (isExpense) point.expenseBillCount else point.incomeBillCount
-                        val momText = if (isExpense) point.expenseMomText else point.incomeMomText
-                        val momIncrease = if (isExpense) point.expenseMomIncrease else point.incomeMomIncrease
+                        val pointUnsettledOnly = isExpense &&
+                            point.expenseBillCount == 0L &&
+                            (point.expensePendingCount > 0L || point.expenseConflictCount > 0L)
+                        val momText = if (pointUnsettledOnly) "—" else if (isExpense) point.expenseMomText else point.incomeMomText
+                        val momIncrease = if (pointUnsettledOnly) null else if (isExpense) point.expenseMomIncrease else point.incomeMomIncrease
                         val momColor = when (momIncrease) {
                             true -> incomeColor
                             false -> expenseColor
                             null -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                         }
-                        val barRatio = if (amount <= 0L) 0f else (amount.toDouble() / maxAmount.toDouble()).toFloat().coerceIn(0.05f, 1f)
+                        val barRatio = if (pointUnsettledOnly || amount <= 0L) 0f else (amount.toDouble() / maxAmount.toDouble()).toFloat().coerceIn(0.05f, 1f)
                         BasicComponent(
                             insideMargin = CountUiDefaults.RowPadding,
                             startAction = {
@@ -2217,9 +2226,10 @@ internal fun StatisticsMonthlyTrendDetailScreen(
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
-                                        text = statisticAmount(amount, state),
+                                        text = if (pointUnsettledOnly) "待确定" else statisticAmount(amount, state),
                                         style = MiuixTheme.textStyles.body1,
                                         fontWeight = FontWeight.SemiBold,
+                                        color = if (pointUnsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface,
                                     )
                                     Text(
                                         text = momText,
@@ -2280,6 +2290,9 @@ internal fun StatisticsSurplusTrendDetailScreen(
             PeriodSwitcherBar(period = period, onPeriod = onPeriod)
         }
         item(key = "top-summary") {
+            val trendUnsettledOnly = trend != null &&
+                trend.points.all { it.expenseBillCount == 0L } &&
+                (trend.totalPendingCount > 0L || trend.totalConflictCount > 0L)
             Row(
                 modifier = Modifier.fillMaxWidth().testTag("逐月收支汇总"),
                 horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
@@ -2293,16 +2306,32 @@ internal fun StatisticsSurplusTrendDetailScreen(
                 )
                 SurplusSummaryTile(
                     title = "支出",
-                    totalText = trend?.let { statisticAmount(it.totalExpenseMinor, state) } ?: "—",
-                    averageText = trend?.let { "月均 ${statisticAmount(it.averageExpenseMinor, state)}" } ?: "",
-                    amountColor = expenseColor,
+                    totalText = when {
+                        trend == null -> "—"
+                        trendUnsettledOnly -> "待确定"
+                        else -> statisticAmount(trend.totalExpenseMinor, state)
+                    },
+                    averageText = when {
+                        trend == null -> ""
+                        trendUnsettledOnly -> "月均 待确定"
+                        else -> "月均 ${statisticAmount(trend.averageExpenseMinor, state)}"
+                    },
+                    amountColor = if (trendUnsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else expenseColor,
                     modifier = Modifier.weight(1f).testTag("逐月收支-支出汇总"),
                 )
                 SurplusSummaryTile(
                     title = "结余",
-                    totalText = trend?.let { signedStatisticAmount(it.totalSurplusMinor, state) } ?: "—",
-                    averageText = trend?.let { "月均 ${signedStatisticAmount(it.averageSurplusMinor, state)}" } ?: "",
-                    amountColor = MiuixTheme.colorScheme.onSurface,
+                    totalText = when {
+                        trend == null -> "—"
+                        trendUnsettledOnly -> "待确定"
+                        else -> signedStatisticAmount(trend.totalSurplusMinor, state)
+                    },
+                    averageText = when {
+                        trend == null -> ""
+                        trendUnsettledOnly -> "月均 待确定"
+                        else -> "月均 ${signedStatisticAmount(trend.averageSurplusMinor, state)}"
+                    },
+                    amountColor = if (trendUnsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f).testTag("逐月收支-结余汇总"),
                 )
             }
@@ -2404,6 +2433,8 @@ internal fun StatisticsSurplusTrendDetailScreen(
                         val descending = trend.points.asReversed()
                         descending.forEachIndexed { index, point ->
                             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
+                            val pointUnsettledOnly = point.expenseBillCount == 0L &&
+                                (point.expensePendingCount > 0L || point.expenseConflictCount > 0L)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2427,17 +2458,18 @@ internal fun StatisticsSurplusTrendDetailScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = statisticAmount(point.expenseMinor, state),
+                                    text = if (pointUnsettledOnly) "待确定" else statisticAmount(point.expenseMinor, state),
                                     style = MiuixTheme.textStyles.body2,
-                                    color = expenseColor,
+                                    color = if (pointUnsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else expenseColor,
                                     textAlign = TextAlign.End,
                                     maxLines = 1,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = signedStatisticAmount(point.surplusMinor, state),
+                                    text = if (pointUnsettledOnly) "待确定" else signedStatisticAmount(point.surplusMinor, state),
                                     style = MiuixTheme.textStyles.body2,
                                     fontWeight = FontWeight.Medium,
+                                    color = if (pointUnsettledOnly) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.End,
                                     maxLines = 1,
                                     modifier = Modifier.weight(1.1f),
