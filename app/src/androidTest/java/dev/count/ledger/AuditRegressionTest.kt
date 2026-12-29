@@ -5,16 +5,24 @@ import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.filters.SdkSuppress
 import dev.count.ledger.ai.AiConfig
+import dev.count.ledger.ai.AiDraft
 import dev.count.ledger.ai.AiFailure
 import dev.count.ledger.ai.AiService
 import dev.count.ledger.ai.readAiStream
+import dev.count.ledger.automation.AutomationDraftPayload
+import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.automation.MultiPlatformPaymentParser
 import dev.count.ledger.automation.WeChatAccessibilityService
+import dev.count.ledger.automation.WeChatCaptureSnapshot
+import dev.count.ledger.automation.WeChatParseOutcome
 import dev.count.ledger.backup.BackupManager
 import dev.count.ledger.data.AdjustmentDraft
 import dev.count.ledger.data.BudgetPeriod
 import dev.count.ledger.data.BudgetPlan
 import dev.count.ledger.data.ExpenseDraft
+import dev.count.ledger.data.ExpenseItem
 import dev.count.ledger.data.FoundationRepository
+import dev.count.ledger.data.IngestResult
 import dev.count.ledger.data.LedgerDatabase
 import dev.count.ledger.data.OpeningConfirmation
 import dev.count.ledger.data.ReceiptDraft
@@ -53,6 +61,135 @@ class AuditRegressionTest {
         app.deleteDatabase(name)
         app.deleteSharedPreferences(name)
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("${name}_v1")
+    }
+
+    private fun groupCard(purpose: String = "活动收款") = WeChatCaptureSnapshot(
+        capturedAtEpochMs = at + 121_000,
+        rootClassName = "com.tencent.mm.plugin.lite.ui.WxaLiteAppLiteUI",
+        lines = listOf("返回", "更多", "小甲发起的群收款", "共", "¥70.00", "，均摊为2份，每份金额",
+            "¥35.00", purpose, "已支付", "2人已支付", "甲某", "已支付", "¥35.00", "乙某", "已支付", "¥35.00"),
+    )
+
+    private fun groupBill(number: String = "12345678900001", peer: String = "小甲") = WeChatCaptureSnapshot(
+        capturedAtEpochMs = at + 135_000,
+        rootClassName = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+        lines = listOf("群收款-转给$peer,支出35.00元", "群收款-转给$peer", "-35.00", "当前状态", "支付成功",
+            "收款详情", "查看", "支付时间", java.time.format.DateTimeFormatter.ofPattern("yyyy年MM月dd日 HH:mm:ss")
+                .format(Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())), "支付方式", "零钱",
+            "交易单号", number, "商户单号", "9000$number", "账单服务", "对订单有疑惑", "本服务由财付通提供"),
+    )
+
+    @Test fun groupCollectionEnrichesThePendingShareAndReplaysEitherPage(): Unit = runBlocking {
+        val wallet = repo.saveAccount(null, "微信钱包", "WALLET", "100.00", "2026-05-01", null, 0)
+        repo.setWeChatAutoRecordEnabled(true)
+        val first = repo.recognition.ingestSnapshot(groupCard()) as IngestResult.CreatedDraft
+        val check = repo.recognition.ingestSnapshot(groupBill()) as IngestResult.CreatedDraft
+        assertTrue(check.isSuspectedDuplicate)
+        assertTrue(check.toAlert().canResolveSame)
+        assertEquals(check.taskId, (repo.recognition.ingestSnapshot(groupBill()) as IngestResult.MergedDuplicate).taskId)
+        assertTrue(repo.recognition.resolveSuspectedDuplicateAsSame(check.taskId))
+        for (page in listOf(groupBill(), groupCard())) {
+            val merged = repo.recognition.ingestSnapshot(page) as IngestResult.MergedDuplicate
+            assertEquals(first.taskId, merged.taskId)
+        }
+        val task = database.recognition().allTasks().single { it.state == "NEEDS_REVIEW" }
+        val draft = requireNotNull(AutomationDraftPayload.fromJsonOrNull(task.parsedJson))
+        assertEquals(3500L, draft.amountMinor)
+        assertEquals(wallet, draft.accountId)
+        assertEquals("活动收款", draft.note)
+        assertEquals("12345678900001", draft.tradeId)
+        assertEquals("支付时间", draft.observedTimeLabel)
+        assertEquals(at, draft.occurredAt)
+        assertTrue(draft.hasExactObservedTimeSeconds)
+        assertEquals(first.taskId, database.recognition().findIdentity("WECHAT", "TRADE_ID", "12345678900001")?.taskId)
+        val category = repo.saveCategory(null, "聚餐", "EXPENSE", null, null, 0)
+        repo.recognition.confirmDraft(task.id, task.version, draft.copy(categoryId = category))
+        repo = FoundationRepository(database)
+        val saved = repo.recognition.ingestSnapshot(groupBill()) as IngestResult.MergedDuplicate
+        assertEquals(first.taskId, saved.taskId)
+        assertEquals("SAVED", saved.existingState)
+        for (capture in listOf(at + 140_000L, at + 86_400_000L)) {
+            val card = groupCard().copy(capturedAtEpochMs = capture)
+            val review = repo.recognition.ingestSnapshot(card) as IngestResult.CreatedDraft
+            assertTrue(review.toAlert().canResolveSame)
+            assertEquals(review.taskId, (repo.recognition.ingestSnapshot(card) as IngestResult.MergedDuplicate).taskId)
+            assertTrue(repo.recognition.resolveSuspectedDuplicateAsSame(review.taskId))
+        }
+        val other = repo.recognition.ingestSnapshot(groupBill("12345678900002")) as IngestResult.CreatedDraft
+        assertFalse(repo.recognition.resolveSuspectedDuplicateAsSame(other.taskId))
+    }
+
+    @Test fun groupCollectionCanStartWithBillButNeverGuessesBetweenShares(): Unit = runBlocking {
+        repo.setWeChatAutoRecordEnabled(true)
+        val bill = repo.recognition.ingestSnapshot(groupBill()) as IngestResult.CreatedDraft
+        val check = repo.recognition.ingestSnapshot(groupCard().copy(capturedAtEpochMs = at + 135_000)) as IngestResult.CreatedDraft
+        assertTrue(check.isSuspectedDuplicate)
+        assertTrue(repo.recognition.resolveSuspectedDuplicateAsSame(check.taskId))
+        assertEquals(bill.taskId, (repo.recognition.ingestSnapshot(groupCard()) as IngestResult.MergedDuplicate).taskId)
+        assertTrue(repo.recognition.ingestSnapshot(groupCard("聚餐")) is IngestResult.CreatedDraft)
+        assertTrue(repo.recognition.ingestSnapshot(groupCard("出行")) is IngestResult.CreatedDraft)
+        val ambiguous = repo.recognition.ingestSnapshot(groupBill("12345678900003")) as IngestResult.CreatedDraft
+        assertTrue(ambiguous.isSuspectedDuplicate)
+        assertFalse(ambiguous.toAlert().canResolveSame)
+        assertFalse(repo.recognition.resolveSuspectedDuplicateAsSame(ambiguous.taskId))
+        assertEquals(4, database.recognition().allTasks().count { it.state == "NEEDS_REVIEW" })
+    }
+
+    @Test fun groupConfirmationCannotBindAReplacementShare(): Unit = runBlocking {
+        repo.setWeChatAutoRecordEnabled(true)
+        val first = repo.recognition.ingestSnapshot(groupCard()) as IngestResult.CreatedDraft
+        val check = repo.recognition.ingestSnapshot(groupBill()) as IngestResult.CreatedDraft
+        val task = requireNotNull(database.recognition().taskById(first.taskId))
+        repo.recognition.dismissDraft(task.id, task.version)
+        assertTrue(repo.recognition.ingestSnapshot(groupCard("聚餐")) is IngestResult.CreatedDraft)
+        assertFalse(repo.recognition.resolveSuspectedDuplicateAsSame(check.taskId))
+        assertEquals(check.taskId, database.recognition().findIdentity("WECHAT", "TRADE_ID", "12345678900001")?.taskId)
+    }
+
+    @Test fun noteConsentCannotBeBypassedThroughMerchantOrItems(): Unit = runBlocking {
+        val platform = AutomationPlatform.ALIPAY
+        val note = "家人的生日惊喜"
+        fun parse(vararg fields: String): AutomationDraftPayload {
+            val result = MultiPlatformPaymentParser.parse(
+                WeChatCaptureSnapshot(packageName = platform.primaryPackage, capturedAtEpochMs = at,
+                    lines = listOf("账单详情") + fields + listOf("支付时间", "2026-05-10 10:00:00", "付款方式", "余额宝")),
+                allowHistoryDetail = true,
+            ) as WeChatParseOutcome.Accepted
+            return AutomationDraftPayload.fromParsed("audit", result.draft, 480)
+        }
+        fun body(payload: AutomationDraftPayload, consent: Boolean = false) =
+            AiDraft.prepare(AiConfig(), platform, payload, emptyList(), emptyList(), allowDescription = consent)?.body
+
+        val inline = parse("-38.00", "交易成功", "备注：$note")
+        assertNull(body(inline))
+        assertEquals(note, body(inline, true)?.getString("description"))
+        for (label in listOf("备注", "订单备注", "买家留言", "付款备注")) {
+            val draft = parse("示例餐馆", "-38.00", "交易成功", "商品详情", "鲜榨橙汁", label, note)
+            assertEquals(listOf("鲜榨橙汁"), draft.items.map { it.name })
+            val request = requireNotNull(body(draft))
+            assertEquals("示例餐馆", request.getString("merchant"))
+            assertEquals("鲜榨橙汁", request.getJSONArray("products").getString(0))
+            assertFalse(request.toString().contains(note))
+        }
+        for (prefix in listOf("商户：", "商品详情：", "商家名称: ")) {
+            val draft = parse("-38.00", "交易成功", "付款备注", "$prefix$note")
+            assertNotEquals(note, draft.merchant)
+            assertFalse(body(draft).toString().contains(note))
+            assertFalse(body(draft.copy(merchant = note, merchantFromNoteFallback = false)).toString().contains(note))
+        }
+        repo.saveAccount(null, "余额宝", "WALLET", "100.00", "2026-05-01", null, 0)
+        val payment = parse("示例餐馆", "-38.00", "交易成功", "付款备注", "付款方式：$note")
+        assertEquals("余额宝", payment.paymentChannelHint)
+        val legacy = payment.copy(paymentChannelHint = note, note = null)
+        val request = AiDraft.prepare(AiConfig(), platform, legacy, emptyList(), database.foundation().activeAccounts(),
+            allowDescription = false)
+        assertFalse(requireNotNull(request).body.toString().contains(note))
+        val old = inline.copy(merchant = "备注：$note",
+            items = listOf(ExpenseItem("鲜榨橙汁"), ExpenseItem("订单备注"), ExpenseItem(note)))
+        val legacyBody = requireNotNull(body(old))
+        assertFalse(legacyBody.toString().contains(note))
+        assertEquals(1, legacyBody.getJSONArray("products").length())
+        assertNull(body(inline.copy(items = listOf(ExpenseItem(note)))))
     }
 
     @Test fun restoringSecondExpenseClosesBothReimbursements(): Unit = runBlocking {

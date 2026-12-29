@@ -358,6 +358,46 @@ class FoundationRepository(private val database: LedgerDatabase) {
         }
     }
 
+    suspend fun findOrCreateCategory(
+        name: String,
+        direction: String,
+        parentId: Long?,
+        icon: String? = null,
+    ): Long = database.withTransaction {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 20) { "请填写 1 到 20 字的分类名称" }
+        require(direction in listOf("EXPENSE", "INCOME")) { "分类方向无效" }
+        val validParent = if (parentId != null) {
+            val parent = requireNotNull(dao.category(parentId)) { "上级分类不存在" }
+            require(parent.parentId == null && parent.direction == direction && !parent.archived) {
+                "请选择同方向的可用一级分类"
+            }
+            parent
+        } else {
+            null
+        }
+        val normalized = MemoryRuleMatcher.normalizeMerchantKey(trimmed)
+        val all = dao.allCategoriesList()
+        all.firstOrNull {
+            !it.archived &&
+                it.direction == direction &&
+                it.parentId == validParent?.id &&
+                MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalized
+        }?.let { return@withTransaction it.id }
+        val maxSort = all.filter { it.direction == direction && it.parentId == validParent?.id }
+            .maxOfOrNull { it.sortOrder } ?: -1
+        val effectiveIcon = icon?.takeIf { it.isNotBlank() } ?: validParent?.iconKey ?: "other"
+        dao.insertCategory(
+            Category(
+                parentId = validParent?.id,
+                name = trimmed,
+                direction = direction,
+                iconKey = effectiveIcon,
+                sortOrder = maxSort + 1,
+            ),
+        )
+    }
+
     suspend fun setCategoryArchived(value: Category, archived: Boolean) = database.withTransaction {
         check(dao.archiveCategory(value.id, archived) == 1) { "分类不存在" }
     }

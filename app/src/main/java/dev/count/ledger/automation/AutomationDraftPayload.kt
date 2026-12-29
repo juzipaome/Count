@@ -44,6 +44,12 @@ data class ScopedTradeId(
     val value: String,
 )
 
+data class SuggestedNewCategory(
+    val name: String,
+    val parentId: Long? = null,
+    val direction: String = WeChatPaymentParser.TX_TYPE_EXPENSE,
+)
+
 data class AutomationDraftPayload(
     val formatVersion: Int = CURRENT_FORMAT_VERSION,
     val operationKey: String,
@@ -75,6 +81,7 @@ data class AutomationDraftPayload(
     val syntheticDedupKey: String? = null,
     val evidenceLines: List<String> = emptyList(),
     val advisoryNotice: String? = null,
+    val groupCandidateId: String? = null,
     val editedFields: Set<String> = emptySet(),
     val observedAmountMinor: Long? = amountMinor,
     val observedMerchant: String? = merchant,
@@ -113,9 +120,15 @@ data class AutomationDraftPayload(
     val aiCategory: Boolean = false,
     val aiAccount: Boolean = false,
     val aiToAccount: Boolean = false,
+    val suggestedNewCategory: SuggestedNewCategory? = null,
+    val merchantFromNoteFallback: Boolean = false,
 ) {
     internal fun locationForBill(at: Long = occurredAt): BillLocation? =
         location?.takeIf { locationMeasuredAt == null || isNearBillTime(locationMeasuredAt, at) }
+
+    val canResolveSame: Boolean
+        get() = !advisoryNotice.isNullOrBlank() &&
+            (sceneTag != "群收款" || transactionType != WeChatPaymentParser.TX_TYPE_EXPENSE || groupCandidateId != null)
 
     val hasTrustedRefundTime: Boolean
         get() = timeEvidenced && !legacyRefundTimeUntrusted
@@ -293,6 +306,25 @@ data class AutomationDraftPayload(
         if (aiCategory) propBool("ai_category", true)
         if (aiAccount) propBool("ai_account", true)
         if (aiToAccount) propBool("ai_to_account", true)
+        if (merchantFromNoteFallback) propBool("merchant_from_note_fallback", true)
+        suggestedNewCategory?.let { suggested ->
+            comma()
+            appendJsonString(sb, "suggested_new_category")
+            sb.append(":{")
+            appendJsonString(sb, "name")
+            sb.append(':')
+            appendJsonString(sb, suggested.name)
+            if (suggested.parentId != null) {
+                sb.append(',')
+                appendJsonString(sb, "parent_id")
+                sb.append(':').append(suggested.parentId)
+            }
+            sb.append(',')
+            appendJsonString(sb, "direction")
+            sb.append(':')
+            appendJsonString(sb, suggested.direction)
+            sb.append('}')
+        }
         if (confirmedInternalTransfer) propBool("confirmed_internal_transfer", true)
         if (toAccountId != null) propLong("to_account_id", toAccountId)
         propBool("receipt_end_settlement", receiptEndSettlement)
@@ -322,6 +354,7 @@ data class AutomationDraftPayload(
         if (!syntheticDedupKey.isNullOrBlank()) propString("synthetic_dedup_key", syntheticDedupKey)
         if (evidenceLines.isNotEmpty()) propStringArray("evidence_lines", evidenceLines)
         if (!advisoryNotice.isNullOrBlank()) propString("advisory_notice", advisoryNotice)
+        groupCandidateId?.let { propString("group_candidate_id", it) }
         if (editedFields.isNotEmpty()) propStringArray("edited_fields", editedFields.sorted())
         if (observedAmountMinor != null) propLong("observed_amount_minor", observedAmountMinor)
         if (!observedMerchant.isNullOrBlank()) propString("observed_merchant", observedMerchant)
@@ -466,6 +499,12 @@ data class AutomationDraftPayload(
             canUpgradeGenericMerchant -> parsed.merchant
             DraftFieldKeys.MERCHANT in editedFields || !merchant.isNullOrBlank() -> merchant
             else -> parsed.merchant
+        }
+        val nextMerchantFromNoteFallback = when {
+            canUpgradeGenericMerchant -> parsed.merchantFromNoteFallback
+            DraftFieldKeys.MERCHANT in editedFields -> false
+            !merchant.isNullOrBlank() -> merchantFromNoteFallback
+            else -> parsed.merchantFromNoteFallback
         }
         val upgradeLegacyUntimed = legacyRefundTimeUntrusted && parsed.timeEvidenced
         val upgradeObservedTimePrecision = parsed.timeEvidenced &&
@@ -620,6 +659,7 @@ data class AutomationDraftPayload(
             aiAccount = aiAccount && !incomingEmpiricalAccountMatch,
             toAccountId = nextToAccountId,
             aiToAccount = aiToAccount && matchedToAccountId != nextToAccountId && DraftFieldKeys.TO_ACCOUNT !in editedFields,
+            suggestedNewCategory = suggestedNewCategory?.takeIf { it.direction == nextTransactionType },
             confirmedInternalTransfer = parsed.confirmedInternalTransfer && parsed.amountMinor == nextAmount &&
                 nextToAccountId != null && nextAccountId != null && nextAccountId != nextToAccountId &&
                 ((matchedAccountId == nextAccountId && matchedToAccountId == nextToAccountId) ||
@@ -627,6 +667,7 @@ data class AutomationDraftPayload(
                         nextToAccountId == toAccountId && (matchedAccountId == null || matchedAccountId == accountId) &&
                         (matchedToAccountId == null || matchedToAccountId == toAccountId))),
             merchant = nextMerchant,
+            merchantFromNoteFallback = nextMerchantFromNoteFallback,
             note = nextNote,
             items = nextItems,
             occurredAt = nextOccurredAt,
@@ -742,6 +783,7 @@ data class AutomationDraftPayload(
                 timePrecision = if (parsed.timeEvidenced && parsed.timeHasSeconds) "EXACT" else "MINUTE",
                 timeEvidenced = parsed.timeEvidenced,
                 merchant = parsed.merchant,
+                merchantFromNoteFallback = parsed.merchantFromNoteFallback,
                 note = resolvedNote,
                 items = resolvedItems,
                 tradeId = parsed.tradeId,
@@ -953,6 +995,7 @@ data class AutomationDraftPayload(
                     syntheticDedupKey = optString("synthetic_dedup_key"),
                     evidenceLines = evidence,
                     advisoryNotice = optString("advisory_notice"),
+                    groupCandidateId = optString("group_candidate_id"),
                     editedFields = edited,
                     observedAmountMinor = observedAmountMinor,
                     observedMerchant = observedMerchant,
@@ -961,6 +1004,20 @@ data class AutomationDraftPayload(
                     aiCategory = optBool("ai_category", false),
                     aiAccount = optBool("ai_account", false),
                     aiToAccount = optBool("ai_to_account", false),
+                    merchantFromNoteFallback = optBool("merchant_from_note_fallback", false),
+                    suggestedNewCategory = (root["suggested_new_category"] as? Map<*, *>)?.let { entry ->
+                        val name = (entry["name"] as? String)?.trim()?.takeIf { it.length in 1..20 } ?: return@let null
+                        val direction = (entry["direction"] as? String)?.trim()?.takeIf {
+                            it in setOf(WeChatPaymentParser.TX_TYPE_EXPENSE, WeChatPaymentParser.TX_TYPE_INCOME)
+                        } ?: return@let null
+                        val rawParent = entry["parent_id"]
+                        val parentId = when (rawParent) {
+                            null -> null
+                            is Long -> rawParent
+                            else -> return@let null
+                        }
+                        SuggestedNewCategory(name = name, parentId = parentId, direction = direction)
+                    },
                     confirmedInternalTransfer = optBool("confirmed_internal_transfer", false),
                     receiptEndSettlement = optBool("receipt_end_settlement", false),
                     receiptEndSuggested = optBool("receipt_end_suggested", false),

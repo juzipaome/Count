@@ -113,7 +113,7 @@ object AutomationIslandNotifier {
             createOpenDraftIntent(appContext, alert.taskId, effectiveLedgerId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val laterIntent = if (alert.isSuspectedDuplicate) {
+        val laterIntent = if (alert.canResolveSame) {
             PendingIntent.getBroadcast(
                 appContext,
                 requestCodeFor(effectiveLedgerId, alert.taskId, REQUEST_CODE_RESOLVE_SAME),
@@ -157,7 +157,7 @@ object AutomationIslandNotifier {
             appContext,
             android.R.drawable.screen_background_light_transparent,
         )
-        val laterTitle = if (alert.isSuspectedDuplicate) "是同一笔" else "忽略"
+        val laterTitle = if (alert.canResolveSame) "是同一笔" else "忽略"
         val laterAction = Notification.Action.Builder(transparentIcon, laterTitle, laterIntent).build()
         val primaryTitle = when {
             alert.isSuspectedDuplicate -> "去核对"

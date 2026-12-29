@@ -68,6 +68,7 @@ internal fun AiSettingsPage(
     onAudit: () -> Unit,
     monthly: Boolean,
     onMonthly: (Boolean) -> Unit,
+    needsNoteScopeConsent: Boolean = false,
 ) {
     var sheet by remember { mutableStateOf<AiSettingsSheet?>(null) }
     var showSheet by remember { mutableStateOf(false) }
@@ -101,6 +102,16 @@ internal fun AiSettingsPage(
                     }
                 },
             )
+            if (enabled && needsNoteScopeConsent) {
+                HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
+                BasicComponent(
+                    title = "确认新增分类数据范围",
+                    summary = "新版支持发送经脱敏的有效备注（如商品说明）辅助分类，确认前不会发送备注。点击确认",
+                    enabled = !busy,
+                    insideMargin = rowPadding,
+                    onClick = { pending = PendingAiSettings(initial, "") },
+                )
+            }
             HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
             ArrowPreference(
                 title = "模型服务",
@@ -183,7 +194,7 @@ internal fun AiSettingsPage(
     CountGlassDialog(
         show = pendingSettings != null,
         title = if (enabled) "确认 AI 设置" else "启用 AI 服务",
-        summary = "请求将直接发送至 $address。智能记账会自动发送当前任务所需的商户、商品、平台和可选分类。账户不明确时可能发送付款方式、转出或转入渠道、银行尾四位及候选账户名称。服务商可能按用量收费。",
+        summary = "请求将直接发送至 $address。智能记账在需要分类时会自动发送商户、商品、经脱敏的有效备注（如商品说明）、平台和可选分类，无合适分类时可建议新建（需你确认后创建）。账户不明确时可能发送付款方式、转出或转入渠道、银行尾四位及候选账户名称。服务商可能按用量收费。",
         onDismissRequest = { pending = null },
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
@@ -315,7 +326,7 @@ private fun AiSettingsForm(
         } else {
             Card {
                 SwitchPreference(
-                    title = "分类建议", checked = draft.categories, enabled = !busy, insideMargin = rowPadding,
+                    title = "分类建议", summary = "无合适分类时可建议新建，需你确认后创建", checked = draft.categories, enabled = !busy, insideMargin = rowPadding,
                     onCheckedChange = { draft = draft.copy(categories = it) },
                 )
                 SwitchPreference(

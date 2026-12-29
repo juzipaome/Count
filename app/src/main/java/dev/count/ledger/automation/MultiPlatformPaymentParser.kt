@@ -45,6 +45,7 @@ object MultiPlatformPaymentParser {
         "退款-", "-退款",
     )
     private val refundActualPaidLabels = listOf("实退金额", "实际退款", "退款金额", "退回金额")
+    private val refundBenefitRow = Regex("""^(?:[\p{IsHan}]{0,8})?(?:红包|优惠券|代金券|消费券)(?:已?(?:返还|退回|退还))?[：: ]*(?:\+?\s*¥?\s*[\d,.]+元?)?$""")
     private val refundTradeIdLabels = listOf(
         "退款单号", "退款交易号", "退款流水号",
         "支付宝交易号", "交易单号", "支付单号", "支付流水号", "支付机构流水号",
@@ -90,7 +91,7 @@ object MultiPlatformPaymentParser {
     private val alipayIncomeSettledAnchors = listOf(
         "支付宝交易号", "交易号", "创建时间", "收款方式",
     )
-    private val alipayExpenseCompletionMarkers = listOf(
+    internal val alipayExpenseCompletionMarkers = listOf(
         "支付成功", "付款成功", "交易成功", "已完成", "已支付", "已付款", "对方已收款", "转账成功",
         "交易完成", "支付完成", "扣款成功",
     )
@@ -164,11 +165,19 @@ object MultiPlatformPaymentParser {
     private val alipayActualPaidLabels = listOf(
         "实付款", "实付金额", "实际付款", "实际支付", "付款金额", "支付金额", "转账金额", "实付",
     )
+    private val alipayIncomeAmountLabels = listOf("收款金额", "到账金额", "转账金额", "交易金额")
 
     private val promoAmountNoiseKeywords = listOf(
         "支付红包", "领红包", "送红包", "消费券", "立减金", "优惠券",
         "抵扣", "返现", "免单", "最高", "有机会", "抽奖",
         "开通", "送您", "现金余额", "补贴金", "京豆", "奖励",
+    )
+    private val consumerRedPacketDiscountKeywords = listOf(
+        "消费红包", "通用红包", "实体店红包", "线下红包", "门店红包", "到店红包",
+        "扫码红包", "碰一下红包", "天天红包", "超级红包", "平台红包", "店铺红包",
+        "商家红包", "淘宝红包", "天猫红包", "专项红包", "限时红包", "立减红包",
+        "余额宝红包", "花呗红包", "银行卡红包", "外卖红包", "神券红包",
+        "美团红包", "抖音红包", "拼多多红包", "京东红包", "支付宝红包",
     )
     private val commerceExtraDiscountKeywords = listOf(
         "支付优惠", "配送费", "打包费", "运费", "餐盒费", "月售", "起送",
@@ -176,7 +185,7 @@ object MultiPlatformPaymentParser {
         "随机立减", "蚂蚁积分", "积分抵扣", "店铺优惠", "平台优惠", "津贴", "满减",
     ) + promoAmountNoiseKeywords
     private val alipayExtraDiscountKeywords = listOf(
-        "随机立减", "蚂蚁积分", "积分抵扣", "消费金", "红包抵扣", "支付宝红包",
+        "随机立减", "蚂蚁积分", "积分抵扣", "消费金", "红包抵扣",
     ) + promoAmountNoiseKeywords
 
     private val multiPlatformTradeIdLabels = listOf(
@@ -213,6 +222,17 @@ object MultiPlatformPaymentParser {
         "收款商户", "商户名称", "店铺名称", "商家名称", "收款商家", "付款商家", "交易对方", "店铺", "商户", "商家", "收款方",
     )
     private val noteLabels = listOf("付款备注", "转账说明", "收款备注", "商品说明", "备注")
+    private val nonMerchantValuePrecedingLabels = setOf(
+        "付款方式", "支付方式", "收款方式", "扣款方式", "支付渠道", "收款账户",
+        "退款方式", "退款至", "退回至", "退回方式", "退款去向", "退回账户", "退款账户",
+        "收单机构", "清算机构", "当前状态", "交易状态", "订单状态", "账单分类", "账单管理",
+        "支付奖励", "退款进度", "退款商品", "配送地址", "收货地址", "收货信息", "联系地址",
+    )
+
+    private data class ExtractedMerchant(
+        val value: String?,
+        val fromNoteFallback: Boolean = false,
+    )
     private val itemOrderLabels = listOf("商品订单", "商品名称", "购买商品", "订单商品", "商品详情", "商品信息", "订单详情", "服务详情", "商品费用")
     private val itemCountSummaryNoiseRegex = Regex("""^(?:共\s*\d+\s*(?:笔订单|件商品|件|项|种|份)|[xX×*]\s*\d+|\d+\s*件|[xX×*¥￥])$""")
     private val itemBareNumberNoiseRegex = Regex("""^[+＋\-−－]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$""")
@@ -466,6 +486,7 @@ object MultiPlatformPaymentParser {
             customActualPaidLabels = if (platform == AutomationPlatform.ALIPAY) alipayActualPaidLabels else commerceActualPaidLabels,
             extraDiscountKeywords = extraDiscount,
             extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+            redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
         )
         return amountMinor?.takeIf { status == AmountExtractionStatus.EXACT && it > 0L }
     }
@@ -533,7 +554,12 @@ object MultiPlatformPaymentParser {
     ): Boolean {
         val extraDiscount = if (platform == AutomationPlatform.ALIPAY) alipayExtraDiscountKeywords else commerceExtraDiscountKeywords
         val paidLabels = if (platform == AutomationPlatform.ALIPAY) alipayActualPaidLabels else commerceActualPaidLabels
-        val discountIndices = WeChatPaymentParser.discountValueLineIndices(lines, extraDiscount, paidLabels)
+        val discountIndices = WeChatPaymentParser.discountValueLineIndices(
+            lines = lines,
+            extraDiscountKeywords = extraDiscount,
+            customActualPaidLabels = paidLabels,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+        )
         val hasPositiveHeader = lines.withIndex().any { (idx, line) ->
             idx !in discountIndices &&
                 !WeChatPaymentParser.isDiscountLine(line) &&
@@ -559,6 +585,22 @@ object MultiPlatformPaymentParser {
         return hasOriginalBillTitle && hasOriginalPaymentAttr && !hasRefundInflowSignal
     }
 
+    // Benefit returns below the refund status are separate from the cash refund.
+    private fun refundPaymentLines(lines: List<String>): List<String> {
+        val status = lines.indexOfFirst { line -> settledRefundMarkers.any { line.contains(it) } }
+        if (status < 0) return lines
+        var skipValue = false
+        return lines.filterIndexed { index, line ->
+            if (index <= status) return@filterIndexed true
+            if (skipValue && !line.startsWith("-") && WeChatPaymentParser.amountLineNoiseRegex.matches(line)) {
+                return@filterIndexed false
+            }
+            val benefit = refundBenefitRow.matches(line)
+            skipValue = benefit && line.none(Char::isDigit)
+            !benefit
+        }
+    }
+
     private fun parseRefundDetail(
         platform: AutomationPlatform,
         lines: List<String>,
@@ -567,10 +609,16 @@ object MultiPlatformPaymentParser {
         capturedAtEpochMs: Long,
         allowHistoryDetail: Boolean,
     ): WeChatParseOutcome {
-        val sanitizedLines = if (platform.isWallet) lines else stripPrivateAddressLines(lines)
+        val sanitizedLines = if (platform == AutomationPlatform.ALIPAY) refundPaymentLines(lines)
+            else if (platform.isWallet) lines else stripPrivateAddressLines(lines)
         val sanitizedJoined = sanitizedLines.joinToString("\n")
         val extraDiscount = if (platform == AutomationPlatform.ALIPAY) alipayExtraDiscountKeywords else commerceExtraDiscountKeywords
-        val discountIndices = WeChatPaymentParser.discountValueLineIndices(sanitizedLines, extraDiscount, refundActualPaidLabels)
+        val discountIndices = WeChatPaymentParser.discountValueLineIndices(
+            lines = sanitizedLines,
+            extraDiscountKeywords = extraDiscount,
+            customActualPaidLabels = refundActualPaidLabels,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+        )
         val hasPositiveHeader = sanitizedLines.withIndex().any { (idx, line) ->
             idx !in discountIndices &&
                 !WeChatPaymentParser.isDiscountLine(line) &&
@@ -631,7 +679,7 @@ object MultiPlatformPaymentParser {
             completionPool = settledRefundMarkers,
             extraDiscountKeywords = extraDiscount,
         )
-        val merchant = rawMerchant?.let(WeChatPaymentParser::stripRefundMerchantPrefix)
+        val merchant = rawMerchant.value?.let(WeChatPaymentParser::stripRefundMerchantPrefix)
         val strictRefundId = WeChatPaymentParser.extractTradeId(
             sanitizedLines,
             labels = WeChatPaymentParser.strictRefundPrimaryIdLabels,
@@ -731,7 +779,14 @@ object MultiPlatformPaymentParser {
             }
             return parseAlipayOwnCardTransfer(lines, rawNormalizedLines, capturedAtEpochMs, isHistoryDetail)
         }
-        val discountIndices = WeChatPaymentParser.discountValueLineIndices(lines, alipayExtraDiscountKeywords, alipayActualPaidLabels)
+        val alipayAnalysis = WeChatPaymentParser.analyzeDiscountAndPaymentLines(
+            lines = lines,
+            extraDiscountKeywords = alipayExtraDiscountKeywords,
+            customActualPaidLabels = alipayActualPaidLabels,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+            redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
+        )
+        val discountIndices = alipayAnalysis.skipIndices
         val hasPositiveHeader = lines.withIndex().any { (idx, line) ->
             idx !in discountIndices &&
                 !WeChatPaymentParser.isDiscountLine(line) &&
@@ -746,6 +801,13 @@ object MultiPlatformPaymentParser {
                 (WeChatPaymentParser.negativeHeaderAmountRegex.matches(line) ||
                     WeChatPaymentParser.expenseSummaryHeaderRegex.matches(line))
         }
+        val hasExplicitExpensePaid = WeChatPaymentParser.hasExplicitExpensePaidEvidence(
+            lines = lines,
+            extraDiscountKeywords = alipayExtraDiscountKeywords,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+        )
+        val hasExpenseChannelOnly = WeChatPaymentParser.hasExpensePaymentChannelWithoutIncomeMarkers(lines) &&
+            alipayAnalysis.currencyHeaderIndices.isNotEmpty()
 
         if (isHistoryDetail) {
             if (!allowHistoryDetail) {
@@ -761,6 +823,7 @@ object MultiPlatformPaymentParser {
                     customActualPaidLabels = alipayActualPaidLabels,
                     extraDiscountKeywords = alipayExtraDiscountKeywords,
                     extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                    redPacketDiscountKeywords = if (isWithdraw) emptyList() else consumerRedPacketDiscountKeywords,
                 )
                 val xiaohebaoHint = extractXiaohebaoHint(lines) ?: "支付宝小荷包"
                 val channelHint = extractPlatformPaymentMethodHint(lines)
@@ -790,7 +853,7 @@ object MultiPlatformPaymentParser {
                         ) && !hasAlipayUnsettledTransferStatus(joined),
                 )
             }
-            val isIncome = hasPositiveHeader && !hasNegativeHeader
+            val isIncome = hasPositiveHeader && !hasNegativeHeader && !hasExplicitExpensePaid && !hasExpenseChannelOnly
             if (isIncome) {
                 val hasIncomeCompletion = alipayIncomeCompletionMarkers.any { joined.contains(it) } ||
                     (hasPositiveHeader && alipayIncomeSettledAnchors.any { joined.contains(it) })
@@ -801,9 +864,10 @@ object MultiPlatformPaymentParser {
                     lines = lines,
                     allowNegativeExpense = false,
                     allowPositiveIncome = true,
-                    customActualPaidLabels = alipayActualPaidLabels,
-                    extraDiscountKeywords = alipayExtraDiscountKeywords,
+                    customActualPaidLabels = alipayIncomeAmountLabels,
+                    extraDiscountKeywords = emptyList(),
                     extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                    redPacketDiscountKeywords = emptyList(),
                 )
                 val merchant = extractMerchant(
                     lines = lines,
@@ -811,7 +875,8 @@ object MultiPlatformPaymentParser {
                     isHistoryDetail = true,
                     txType = WeChatPaymentParser.TX_TYPE_INCOME,
                     completionPool = alipayIncomeCompletionMarkers,
-                    extraDiscountKeywords = alipayExtraDiscountKeywords,
+                    extraDiscountKeywords = emptyList(),
+                    redPacketDiscountKeywords = emptyList(),
                 )
                 return buildAcceptedDraft(
                     platform = AutomationPlatform.ALIPAY,
@@ -822,7 +887,8 @@ object MultiPlatformPaymentParser {
                     txType = WeChatPaymentParser.TX_TYPE_INCOME,
                     amountMinor = amountMinor,
                     amountStatus = amountStatus,
-                    merchant = merchant,
+                    merchant = merchant.value,
+                    merchantFromNoteFallback = merchant.fromNoteFallback,
                     sceneTag = if (joined.contains("转账")) "转账" else null,
                 )
             }
@@ -840,6 +906,7 @@ object MultiPlatformPaymentParser {
                 customActualPaidLabels = alipayActualPaidLabels,
                 extraDiscountKeywords = alipayExtraDiscountKeywords,
                 extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
             )
             val merchant = extractMerchant(
                 lines = lines,
@@ -849,6 +916,7 @@ object MultiPlatformPaymentParser {
                 completionPool = alipayExpenseCompletionMarkers,
                 fallbackLabels = listOf("收款方全称", "商品说明"),
                 extraDiscountKeywords = alipayExtraDiscountKeywords,
+                redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
             )
             return buildAcceptedDraft(
                 platform = AutomationPlatform.ALIPAY,
@@ -857,9 +925,11 @@ object MultiPlatformPaymentParser {
                 capturedAtEpochMs = capturedAtEpochMs,
                 pageType = WeChatPaymentParser.PAGE_HISTORY_DETAIL,
                 txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
+                discountIndices = discountIndices,
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
-                merchant = merchant,
+                merchant = merchant.value,
+                merchantFromNoteFallback = merchant.fromNoteFallback,
                 sceneTag = if (joined.contains("转账")) "转账" else null,
             )
         }
@@ -874,6 +944,7 @@ object MultiPlatformPaymentParser {
             customActualPaidLabels = alipayActualPaidLabels,
             extraDiscountKeywords = alipayExtraDiscountKeywords,
             extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+            redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
         )
         val merchant = extractMerchant(
             lines = lines,
@@ -882,6 +953,7 @@ object MultiPlatformPaymentParser {
             txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
             completionPool = alipayImmediateCompletionMarkers,
             extraDiscountKeywords = alipayExtraDiscountKeywords,
+            redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
         )
         return buildAcceptedDraft(
             platform = AutomationPlatform.ALIPAY,
@@ -890,9 +962,11 @@ object MultiPlatformPaymentParser {
             capturedAtEpochMs = capturedAtEpochMs,
             pageType = WeChatPaymentParser.PAGE_PAYMENT_SUCCESS,
             txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
+            discountIndices = discountIndices,
             amountMinor = amountMinor,
             amountStatus = amountStatus,
-            merchant = merchant,
+            merchant = merchant.value,
+            merchantFromNoteFallback = merchant.fromNoteFallback,
             sceneTag = if (joined.contains("转账")) "转账" else null,
         )
     }
@@ -915,7 +989,14 @@ object MultiPlatformPaymentParser {
                 it.contains("交易详情") || it.contains("账单明细") || it.contains("支付详情") ||
                 it.contains("支付凭据") || it.contains("支付凭证")
         }
-        val commerceDiscountIndices = WeChatPaymentParser.discountValueLineIndices(sanitizedLines, commerceExtraDiscountKeywords, commerceActualPaidLabels)
+        val commerceAnalysis = WeChatPaymentParser.analyzeDiscountAndPaymentLines(
+            lines = sanitizedLines,
+            extraDiscountKeywords = commerceExtraDiscountKeywords,
+            customActualPaidLabels = commerceActualPaidLabels,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+            redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
+        )
+        val commerceDiscountIndices = commerceAnalysis.skipIndices
         val hasPositiveHeader = sanitizedLines.withIndex().any { (idx, line) ->
             idx !in commerceDiscountIndices &&
                 !WeChatPaymentParser.isDiscountLine(line) &&
@@ -928,6 +1009,13 @@ object MultiPlatformPaymentParser {
                 !isMetadataLine(line) &&
                 WeChatPaymentParser.negativeHeaderAmountRegex.matches(line)
         }
+        val hasExplicitExpensePaid = WeChatPaymentParser.hasExplicitExpensePaidEvidence(
+            lines = sanitizedLines,
+            extraDiscountKeywords = commerceExtraDiscountKeywords,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+        )
+        val hasExpenseChannelOnly = WeChatPaymentParser.hasExpensePaymentChannelWithoutIncomeMarkers(sanitizedLines) &&
+            commerceAnalysis.currencyHeaderIndices.isNotEmpty()
         val hasWalletBillMetadata = joined.contains("交易单号") || joined.contains("支付单号") ||
             joined.contains("支付流水号") || joined.contains("支付机构流水号") || joined.contains("流水号") ||
             joined.contains("商户单号") || joined.contains("商户订单号")
@@ -949,7 +1037,7 @@ object MultiPlatformPaymentParser {
             if (!allowHistoryDetail) {
                 return WeChatParseOutcome.Ignored("history_detail_disabled")
             }
-            val isIncome = hasPositiveHeader && !hasNegativeHeader
+            val isIncome = hasPositiveHeader && !hasNegativeHeader && !hasExplicitExpensePaid && !hasExpenseChannelOnly
             if (isIncome) {
                 val hasIncomeCompletion = alipayIncomeCompletionMarkers.any { joined.contains(it) } || hasPositiveHeader
                 if (!hasIncomeCompletion) return WeChatParseOutcome.Ignored("missing_completion_anchor")
@@ -957,9 +1045,10 @@ object MultiPlatformPaymentParser {
                     lines = sanitizedLines,
                     allowNegativeExpense = false,
                     allowPositiveIncome = true,
-                    customActualPaidLabels = alipayActualPaidLabels,
-                    extraDiscountKeywords = commerceExtraDiscountKeywords,
+                    customActualPaidLabels = alipayIncomeAmountLabels,
+                    extraDiscountKeywords = emptyList(),
                     extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                    redPacketDiscountKeywords = emptyList(),
                 )
                 if (amountStatus == AmountExtractionStatus.MISSING) {
                     return WeChatParseOutcome.Ignored("awaiting_bill_amount")
@@ -970,7 +1059,8 @@ object MultiPlatformPaymentParser {
                     isHistoryDetail = true,
                     txType = WeChatPaymentParser.TX_TYPE_INCOME,
                     completionPool = alipayIncomeCompletionMarkers,
-                    extraDiscountKeywords = commerceExtraDiscountKeywords,
+                    extraDiscountKeywords = emptyList(),
+                    redPacketDiscountKeywords = emptyList(),
                 )
                 return buildAcceptedDraft(
                     platform = platform,
@@ -981,7 +1071,8 @@ object MultiPlatformPaymentParser {
                     txType = WeChatPaymentParser.TX_TYPE_INCOME,
                     amountMinor = amountMinor,
                     amountStatus = amountStatus,
-                    merchant = merchant,
+                    merchant = merchant.value,
+                    merchantFromNoteFallback = merchant.fromNoteFallback,
                     sceneTag = if (joined.contains("转账")) "转账" else null,
                 )
             }
@@ -997,6 +1088,7 @@ object MultiPlatformPaymentParser {
                 customActualPaidLabels = walletBillActualPaidLabels,
                 extraDiscountKeywords = commerceExtraDiscountKeywords,
                 extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
             )
             if (amountStatus == AmountExtractionStatus.MISSING) {
                 return WeChatParseOutcome.Ignored("awaiting_bill_amount")
@@ -1009,6 +1101,7 @@ object MultiPlatformPaymentParser {
                 completionPool = alipayExpenseCompletionMarkers,
                 fallbackLabels = listOf("收款方全称", "商品说明"),
                 extraDiscountKeywords = commerceExtraDiscountKeywords,
+                redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
             )
             return buildAcceptedDraft(
                 platform = platform,
@@ -1017,9 +1110,11 @@ object MultiPlatformPaymentParser {
                 capturedAtEpochMs = snapshot.capturedAtEpochMs,
                 pageType = WeChatPaymentParser.PAGE_HISTORY_DETAIL,
                 txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
+                discountIndices = commerceDiscountIndices,
                 amountMinor = amountMinor,
                 amountStatus = amountStatus,
-                merchant = merchant,
+                merchant = merchant.value,
+                merchantFromNoteFallback = merchant.fromNoteFallback,
                 sceneTag = when {
                     joined.contains("转账") -> "转账"
                     isPaymentVoucher -> "支付凭据"
@@ -1091,7 +1186,6 @@ object MultiPlatformPaymentParser {
                     amountStatus = AmountExtractionStatus.EXACT,
                     merchant = merchant,
                     sceneTag = null,
-                    extractDiscount = false,
                 )
             }
 
@@ -1105,6 +1199,7 @@ object MultiPlatformPaymentParser {
                     customActualPaidLabels = orderTotalLabels,
                     extraDiscountKeywords = commerceExtraDiscountKeywords,
                     extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                    redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
                 )
                 if (extractedStatus == AmountExtractionStatus.EXACT && extractedMinor != null) {
                     finalMinor = extractedMinor
@@ -1133,7 +1228,6 @@ object MultiPlatformPaymentParser {
                 amountStatus = finalStatus,
                 merchant = merchant,
                 sceneTag = null,
-                extractDiscount = false,
             )
         }
 
@@ -1157,6 +1251,7 @@ object MultiPlatformPaymentParser {
             customActualPaidLabels = commerceActualPaidLabels,
             extraDiscountKeywords = commerceExtraDiscountKeywords,
             extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+            redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
         )
         val finalMinor = if (extractedStatus == AmountExtractionStatus.MISSING && snapshot.checkoutAmountHintMinor != null) {
             snapshot.checkoutAmountHintMinor
@@ -1183,9 +1278,11 @@ object MultiPlatformPaymentParser {
             capturedAtEpochMs = snapshot.capturedAtEpochMs,
             pageType = WeChatPaymentParser.PAGE_PAYMENT_SUCCESS,
             txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
+            discountIndices = commerceDiscountIndices,
             amountMinor = finalMinor,
             amountStatus = finalStatus,
-            merchant = merchant,
+            merchant = merchant.value,
+            merchantFromNoteFallback = merchant.fromNoteFallback,
             sceneTag = null,
         )
     }
@@ -1204,6 +1301,7 @@ object MultiPlatformPaymentParser {
     private fun extractOrderDetailStoreCandidate(sanitizedLines: List<String>): String? {
         for (label in commerceMerchantLabels) {
             for (i in sanitizedLines.indices) {
+                if (WeChatPaymentParser.isNoteValue(sanitizedLines, i)) continue
                 val line = sanitizedLines[i]
                 val matched = line == label || line.startsWith("$label:") ||
                     line.startsWith("$label：") || line.startsWith("$label ")
@@ -1219,7 +1317,7 @@ object MultiPlatformPaymentParser {
         if (feeIdx >= 0) {
             for (i in (feeIdx + 1) until minOf(feeIdx + 4, sanitizedLines.size)) {
                 val candidate = sanitizedLines[i]
-                if (!isNonMerchantLine(candidate)) {
+                if (!isPrecededByNonMerchantLabel(sanitizedLines, i) && !isNonMerchantLine(candidate)) {
                     sanitizeMerchant(candidate)?.let { return it }
                 }
             }
@@ -1227,7 +1325,7 @@ object MultiPlatformPaymentParser {
         val favIdx = sanitizedLines.indexOf("收藏")
         if (favIdx > 0) {
             val prev = sanitizedLines[favIdx - 1]
-            if (!isNonMerchantLine(prev)) {
+            if (!isPrecededByNonMerchantLabel(sanitizedLines, favIdx - 1) && !isNonMerchantLine(prev)) {
                 sanitizeMerchant(prev)?.let { return it }
             }
         }
@@ -1249,7 +1347,7 @@ object MultiPlatformPaymentParser {
             completionPool = paidStatuses,
             fallbackLabels = emptyList(),
             extraDiscountKeywords = commerceExtraDiscountKeywords,
-        )
+        ).value
     }
 
     private fun parseAlipayOwnCardTransfer(
@@ -1334,8 +1432,9 @@ object MultiPlatformPaymentParser {
         noteOverride: String? = null,
         paymentChannelHintOverride: String? = null,
         transferToAccountHint: String? = null,
-        extractDiscount: Boolean = true,
+        discountIndices: Set<Int>? = null,
         confirmedInternalTransfer: Boolean = false,
+        merchantFromNoteFallback: Boolean = false,
     ): WeChatParseOutcome.Accepted {
         val tradeId = WeChatPaymentParser.extractTradeId(lines, labels = multiPlatformTradeIdLabels)
         val platformTradeIds = WeChatPaymentParser.extractAllTradeIds(
@@ -1366,8 +1465,8 @@ object MultiPlatformPaymentParser {
         }
         val note = noteOverride ?: extractNote(lines)
         val itemNames = extractItemNames(lines = lines, merchant = merchant, txType = txType)
-        val discountMinor = if (extractDiscount && txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
-            WeChatPaymentParser.extractDiscountMinor(lines)
+        val discountMinor = if (discountIndices != null && txType == WeChatPaymentParser.TX_TYPE_EXPENSE) {
+            WeChatPaymentParser.extractDiscountMinor(lines, discountIndices = discountIndices)
         } else {
             0L
         }
@@ -1407,6 +1506,7 @@ object MultiPlatformPaymentParser {
                 matchedTimeLabel = occurredTime.matchedLabel,
                 confirmedInternalTransfer = confirmedInternalTransfer && amountStatus == AmountExtractionStatus.EXACT &&
                     amountMinor != null && amountMinor > 0 && !WeChatPaymentParser.hasUnresolvedTransferFee(lines),
+                merchantFromNoteFallback = merchantFromNoteFallback,
             ),
         )
     }
@@ -1446,11 +1546,19 @@ object MultiPlatformPaymentParser {
         return false
     }
 
-    private fun extractPlatformPaymentMethodHint(lines: List<String>): String? {
-        WeChatPaymentParser.extractPaymentMethodHint(lines)?.let { return it }
+    private fun extractPlatformPaymentMethodHint(source: List<String>): String? {
+        WeChatPaymentParser.extractPaymentMethodHint(source)?.let { return it }
+        val lines = source.filterIndexed { i, line ->
+            !WeChatPaymentParser.isNoteValue(source, i) && !WeChatPaymentParser.isNoteField(line)
+        }
         if (lines.any { it.contains("已存入余额宝") || it.contains("已退回余额宝") || it.contains("退回余额宝") }) return "余额宝"
         if (lines.any { it.contains("已存入余额") || it.contains("已存入你的余额") || it.contains("已退回余额") || it.contains("退回余额") }) return "支付宝余额"
         return lines.firstOrNull { line -> line in standaloneChannelTokens }
+    }
+
+    private fun isPrecededByNonMerchantLabel(lines: List<String>, index: Int): Boolean {
+        val prev = lines.getOrNull(index - 1)?.trim()?.trimEnd(':', '：') ?: return false
+        return WeChatPaymentParser.isNoteValue(lines, index) || prev in nonMerchantValuePrecedingLabels
     }
 
     private fun extractMerchant(
@@ -1461,19 +1569,25 @@ object MultiPlatformPaymentParser {
         completionPool: List<String>,
         fallbackLabels: List<String> = listOf("商品说明"),
         extraDiscountKeywords: List<String> = emptyList(),
-    ): String? {
-        fun extractByLabels(candidateLabels: List<String>): String? {
+        redPacketDiscountKeywords: List<String> = emptyList(),
+    ): ExtractedMerchant {
+        fun extractByLabelsWithSource(candidateLabels: List<String>): ExtractedMerchant? {
             for (label in candidateLabels) {
                 for (i in lines.indices) {
+                    if (WeChatPaymentParser.isNoteValue(lines, i)) continue
                     val line = lines[i]
                     val matched = line == label || line.startsWith("$label:") ||
                         line.startsWith("$label：") || line.startsWith("$label ")
                     if (matched) {
                         val inline = line.removePrefix(label).trimStart(':', '：', ' ')
-                        sanitizeMerchant(inline)?.let { return it }
+                        sanitizeMerchant(inline)?.let {
+                            return ExtractedMerchant(it, fromNoteFallback = label in noteLabels)
+                        }
                         val next = lines.getOrNull(i + 1)
                         if (next != null) {
-                            sanitizeMerchant(next)?.let { return it }
+                            sanitizeMerchant(next)?.let {
+                                return ExtractedMerchant(it, fromNoteFallback = label in noteLabels)
+                            }
                         }
                     }
                 }
@@ -1481,10 +1595,16 @@ object MultiPlatformPaymentParser {
             return null
         }
 
-        extractByLabels(labels)?.let { return it }
+        extractByLabelsWithSource(labels)?.let { return it }
 
         if (isHistoryDetail) {
-            val discountIndices = WeChatPaymentParser.discountValueLineIndices(lines, extraDiscountKeywords, walletBillActualPaidLabels)
+            val discountIndices = WeChatPaymentParser.discountValueLineIndices(
+                lines = lines,
+                extraDiscountKeywords = extraDiscountKeywords,
+                customActualPaidLabels = walletBillActualPaidLabels,
+                extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+                redPacketDiscountKeywords = redPacketDiscountKeywords,
+            )
             val isIncomeOrRefund = txType == WeChatPaymentParser.TX_TYPE_INCOME || txType == WeChatPaymentParser.TX_TYPE_REFUND
             val headerIdx = lines.withIndex().firstOrNull { (idx, line) ->
                 idx !in discountIndices &&
@@ -1506,25 +1626,28 @@ object MultiPlatformPaymentParser {
             if (headerIdx > 0) {
                 for (idx in (headerIdx - 1) downTo 0) {
                     val line = lines[idx]
+                    if (isPrecededByNonMerchantLabel(lines, idx)) continue
                     if (isNonMerchantLine(line)) continue
-                    sanitizeMerchant(line)?.let { return it }
+                    sanitizeMerchant(line)?.let { return ExtractedMerchant(it, fromNoteFallback = false) }
                 }
             }
         }
 
-        extractByLabels(fallbackLabels)?.let { return it }
+        extractByLabelsWithSource(fallbackLabels)?.let { return it }
 
         val anchorIdx = lines.indexOfFirst { line -> completionPool.any { marker -> line.contains(marker) } }
-        val ordered = if (anchorIdx >= 0) {
-            lines.drop(anchorIdx + 1) + lines.take(anchorIdx)
+        val orderedIndices = if (anchorIdx >= 0) {
+            ((anchorIdx + 1) until lines.size) + (0 until anchorIdx)
         } else {
-            lines
+            lines.indices.toList()
         }
-        for (line in ordered) {
+        for (idx in orderedIndices) {
+            val line = lines[idx]
+            if (isPrecededByNonMerchantLabel(lines, idx)) continue
             if (isNonMerchantLine(line)) continue
-            sanitizeMerchant(line)?.let { return it }
+            sanitizeMerchant(line)?.let { return ExtractedMerchant(it, fromNoteFallback = false) }
         }
-        return null
+        return ExtractedMerchant(null, fromNoteFallback = false)
     }
 
     private fun extractNote(
@@ -1622,6 +1745,7 @@ object MultiPlatformPaymentParser {
         }
         for (label in itemOrderLabels) {
             for (i in lines.indices) {
+                if (WeChatPaymentParser.isNoteValue(lines, i)) continue
                 val line = lines[i]
                 // Skip "订单详情" when it is the very top page title of an order detail page rather than an item block header.
                 if (label == "订单详情" && i == 0 && lines.any { it == "商品费用" || it == "订单信息" }) continue
@@ -1662,7 +1786,7 @@ object MultiPlatformPaymentParser {
         val text = WeChatPaymentParser.maskSensitiveCards(raw).trim()
         if (text.length !in 2..64) return null
         if (text in genericNonMerchantWords) return null
-        if (multiPlatformMetadataPrefixes.any { text.startsWith(it) }) return null
+        if (WeChatPaymentParser.isNoteField(text) || multiPlatformMetadataPrefixes.any { text.startsWith(it) }) return null
         if (orderDetailStatusNoiseRegex.matches(text)) return null
         if (maskedPhoneOrContactRegex.containsMatchIn(text)) return null
         if (isWebViewImageNoise(text)) return null

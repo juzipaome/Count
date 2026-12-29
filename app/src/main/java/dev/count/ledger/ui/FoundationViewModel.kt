@@ -687,6 +687,23 @@ class FoundationViewModel(
                      icon: String?, sort: Int, done: () -> Unit) = action(done) {
         repository.saveCategory(original, name, direction, parent, icon, sort)
     }
+
+    fun confirmSuggestedCategory(
+        name: String,
+        direction: String,
+        parentId: Long?,
+        icon: String? = null,
+        onSavedId: (Long) -> Unit,
+        done: () -> Unit = {},
+    ) {
+        var savedId: Long? = null
+        action(onSuccess = {
+            savedId?.let(onSavedId)
+            done()
+        }) {
+            savedId = repository.findOrCreateCategory(name, direction, parentId, icon)
+        }
+    }
     fun archive(value: Account, done: () -> Unit) = action(done) { repository.setAccountArchived(value, !value.archived) }
     fun archive(value: Category, done: () -> Unit) = action(done) { repository.setCategoryArchived(value, !value.archived) }
     fun toggleHidden(hidden: Boolean) = action { repository.setAmountsHidden(hidden) }
@@ -944,7 +961,9 @@ class FoundationViewModel(
         repository.recognition.dismissDraft(taskId, version)
     }
     fun resolveSuspectedDuplicateDraft(taskId: String, done: () -> Unit = {}) = action(done) {
-        repository.recognition.resolveSuspectedDuplicateAsSame(taskId)
+        check(repository.recognition.resolveSuspectedDuplicateAsSame(taskId)) {
+            "候选账单已变化，未合并，请重新核对"
+        }
     }
     fun dismissAutomationDraftBatch(items: List<Pair<String, Long>>, done: () -> Unit = {}) = action(done) {
         repository.recognition.dismissDraftBatch(items)

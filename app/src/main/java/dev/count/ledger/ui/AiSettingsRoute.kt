@@ -87,6 +87,7 @@ internal fun AiSettingsRoute(showMessage: (String) -> Unit, onAudit: () -> Unit,
         onClear = { runAction("已清除密钥并关闭 AI") { service.save(current.config, "", false, clear = true) } },
         monthly = current.monthly,
         onMonthly = { value -> runAction("已保存") { service.setMonthly(value) } },
+        needsNoteScopeConsent = current.needsNoteScopeConsent,
         onReview = onReview, onAudit = onAudit,
         onTest = { runAction("连接成功") { service.test() } },
     )

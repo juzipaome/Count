@@ -22,8 +22,10 @@ data class AutomationDraftAlert(
     val matchedAccountName: String? = null,
     val matchedCategoryId: Long? = null,
     val matchedCategoryName: String? = null,
+    val suggestedNewCategoryLabel: String? = null,
     val accountSuggestedByMemory: Boolean = false,
     val isSuspectedDuplicate: Boolean = false,
+    val canResolveSame: Boolean = isSuspectedDuplicate,
     val advisoryNotice: String? = null,
     val confirmedDestination: String? = null,
     val confirmedDestinationId: Long? = null,
@@ -144,6 +146,10 @@ data class AutomationDraftAlert(
                 transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE ||
                     transactionType == WeChatPaymentParser.TX_TYPE_INCOME
             }
+        val categoryHint = categoryName ?: suggestedNewCategoryLabel?.trim()?.takeIf {
+            it.isNotEmpty() && (transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE ||
+                transactionType == WeChatPaymentParser.TX_TYPE_INCOME)
+        }?.let { "建议新建「$it」" }
         val receiptLabel = receiptShortLabel(transactionType)
         return when {
             canQuickConfirm && confirmedDestination != null -> "$accountName → $confirmedDestination"
@@ -156,10 +162,10 @@ data class AutomationDraftAlert(
                     receiptLabel != null ->
                         "${platform.shortName}$receiptLabel · $accountName"
                     else ->
-                        listOfNotNull(platform.shortName, accountName, categoryName, "待核对").joinToString(" · ")
+                        listOfNotNull(platform.shortName, accountName, categoryHint, "待核对").joinToString(" · ")
                 }
             else ->
-                listOfNotNull(badgeTitle(), categoryName, "确认前不入账").joinToString(" · ")
+                listOfNotNull(badgeTitle(), categoryHint, "确认前不入账").joinToString(" · ")
         }
     }
 
@@ -215,11 +221,17 @@ data class AutomationDraftAlert(
             receiptLabel != null -> "${platform.shortName}$receiptLabel"
             else -> platform.shortName
         }
+        val hasNewCategorySuggestion = matchedCategoryName.isNullOrBlank() &&
+            !suggestedNewCategoryLabel.isNullOrBlank() &&
+            (transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE ||
+                transactionType == WeChatPaymentParser.TX_TYPE_INCOME)
         return when {
             isSuspectedDuplicate -> "$platformLabel · 疑似重复 · 请核对"
             canQuickConfirm && confirmedDestination != null -> "$accountName → $confirmedDestination"
             canQuickConfirm && accountName != null -> "$platformLabel · $accountName"
+            accountName != null && hasNewCategorySuggestion -> "$platformLabel · $accountName · 建议新建分类"
             accountName != null -> "$platformLabel · $accountName · 需核对"
+            hasNewCategorySuggestion -> "$platformLabel · 建议新建分类 · 需核对"
             transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER || receiptLabel != null ->
                 "$platformLabel · 未匹配账户 · 需核对"
             else -> "$platformLabel · 未匹配账户 · 确认前不入账"

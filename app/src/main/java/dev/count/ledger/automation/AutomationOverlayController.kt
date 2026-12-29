@@ -782,7 +782,7 @@ class AutomationOverlayController(private val appContext: Context) {
 
     private fun refreshPrimaryButton(binding: OverlaySheetBinding) {
         if (binding.isConfirming) return
-        binding.laterBtn.text = if (binding.alert.isSuspectedDuplicate) "是同一笔" else "忽略"
+        binding.laterBtn.text = if (binding.alert.canResolveSame) "是同一笔" else "忽略"
         binding.primaryBtn.apply {
             isEnabled = true
             alpha = 1f
@@ -844,7 +844,7 @@ class AutomationOverlayController(private val appContext: Context) {
         }
         binding.laterBtn.setOnClickListener {
             if (binding.isDismissing || binding.isConfirming) return@setOnClickListener
-            if (binding.alert.isSuspectedDuplicate) {
+            if (binding.alert.canResolveSame) {
                 performResolveSameDraft(binding)
             } else {
                 performIgnoreDraft(binding)

@@ -825,6 +825,16 @@ internal fun AutomationDraftsPage(
                                 if (payload?.amountMinor == null) {
                                     add((if (payload?.amountStatus == AmountExtractionStatus.AMBIGUOUS) "多金额歧义" else "需补金额") to true)
                                 }
+                                if (payload?.categoryId == null) {
+                                    val suggested = payload?.suggestedNewCategory?.takeIf { it.direction == txType }
+                                    if (suggested != null) {
+                                        val parentName = suggested.parentId?.let { pid ->
+                                            state.categories.firstOrNull { it.id == pid && !it.archived }?.name
+                                        }
+                                        val label = if (parentName != null) "$parentName / ${suggested.name}" else suggested.name
+                                        add("AI 建议新建「$label」" to false)
+                                    }
+                                }
                                 val channelHint = payload?.paymentChannelHint?.trim()?.takeIf { it.isNotEmpty() }
                                 val redundantChannel = channelHint != null && matchedAccountName != null && (
                                     matchedAccountName.contains(channelHint, ignoreCase = true) ||
@@ -843,7 +853,7 @@ internal fun AutomationDraftsPage(
                                 categoryIconKey != null -> categoryIconKey
                                 else -> platformIconKey(platform)
                             }
-                            val showResolveSame = hasAdvisory && onResolveSameDraft != null
+                            val showResolveSame = payload?.canResolveSame == true && onResolveSameDraft != null
                             val rowRevealWidthPx = if (showResolveSame) revealWidthPx * 2f else revealWidthPx
                             val cleanTitle = payload?.note?.takeIf { it.isNotBlank() }
                                 ?: dev.count.ledger.automation.AutomationNoteSynthesizer.cleanSpecificMerchant(payload?.merchant)

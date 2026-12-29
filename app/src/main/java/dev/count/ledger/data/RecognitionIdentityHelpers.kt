@@ -43,7 +43,7 @@ internal object RecognitionIdentityHelpers {
         PeerSceneFamily(
             family = "GROUP_AA",
             generics = setOf("微信群收款", "群收款"),
-            prefixes = listOf("微信群收款-", "群收款-"),
+            prefixes = listOf("微信群收款-转给", "群收款-转给", "微信群收款-", "群收款-"),
         ),
         PeerSceneFamily(
             family = "QR_PAY",
@@ -97,6 +97,39 @@ internal object RecognitionIdentityHelpers {
     fun sameObservedPartyAndType(payload: AutomationDraftPayload, next: WeChatParsedDraft): Boolean =
         (payload.observedTransactionType?.ifBlank { null } ?: payload.transactionType) == next.transactionType &&
             areExactSecondMerchantsCompatible(payload.observedMerchant, next.merchant)
+
+    // A paid share summary and a numbered WeChat bill carry complementary evidence.
+    fun groupCollectionPair(
+        first: AutomationDraftPayload, firstCapture: Long,
+        second: AutomationDraftPayload, secondCapture: Long,
+    ): Boolean {
+        val firstIsCard = first.syntheticDedupKey != null && first.tradeId.isNullOrBlank()
+        val card = if (firstIsCard) first else second
+        val bill = if (firstIsCard) second else first
+        val amount = card.observedAmountMinor ?: return false
+        val peer = card.observedMerchant?.removePrefix("群收款-") ?: return false
+        if (peer.isBlank() || peer == "对方" || peer.contains('*') || peer.contains('|') ||
+            (bill.syntheticDedupKey != null && bill.syntheticDedupKey != card.syntheticDedupKey) ||
+            (bill.observedMerchant != "群收款-转给$peer" &&
+                (bill.syntheticDedupKey == null || bill.observedMerchant != card.observedMerchant)) ||
+            card.timeEvidenced || card.observedOccurredAt != null || !card.tradeId.isNullOrBlank() ||
+            card.platformTradeIds.isNotEmpty() || card.merchantOrderNos.isNotEmpty() ||
+            card.scopedPlatformTradeIds.isNotEmpty() || card.scopedMerchantOrderNos.isNotEmpty()
+        ) return false
+        val key = card.syntheticDedupKey?.split('|', limit = 4) ?: return false
+        if (key.size != 4 || key[0] != "GROUP_AA:$peer" || (key[1].toLongOrNull() ?: 0L) < amount ||
+            key[2].toLongOrNull() != amount || amount <= 0L
+        ) return false
+        val paidAt = bill.observedOccurredAt ?: return false
+        return bill.timeEvidenced && bill.hasExactObservedTimeSeconds && bill.observedTimeLabel == "支付时间" &&
+            paidAt <= minOf(firstCapture, secondCapture) && bill.platformTradeIds.singleOrNull() == bill.tradeId &&
+            !bill.tradeId.isNullOrBlank() && !bill.paymentChannelHint.isNullOrBlank() &&
+            !WeChatAccountMatcher.channelsConflict(card.paymentChannelHint, null, bill.paymentChannelHint, null, AutomationPlatform.WECHAT) &&
+            listOf(card, bill).all {
+                it.sceneTag == "群收款" && it.transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE &&
+                    it.observedAmountMinor == amount && it.amountMinor == amount && it.amountStatus == AmountExtractionStatus.EXACT
+            }
+    }
 
     // The caller resolved a live owner by namespace, identity kind and ID.
     // Only a verified platform primary (not a merchant alias) outranks display names.

@@ -1,6 +1,8 @@
 package dev.count.ledger
 
 import dev.count.ledger.automation.AmountExtractionStatus
+import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.automation.MultiPlatformPaymentParser
 import dev.count.ledger.automation.WeChatCaptureSnapshot
 import dev.count.ledger.automation.WeChatParseOutcome
 import dev.count.ledger.automation.WeChatPaymentParser
@@ -13,6 +15,86 @@ import org.junit.Test
 
 class PaymentAuditTest {
     private val parser = WeChatPaymentParser
+
+    @Test fun alipayRefundExcludesReturnedBenefitsFromCashAndMerchant() {
+        fun refund(header: String, vararg rows: String) = MultiPlatformPaymentParser.parse(
+            WeChatCaptureSnapshot(
+                packageName = AutomationPlatform.ALIPAY.primaryPackage, capturedAtEpochMs = 1798500000000L,
+                lines = listOf("账单详情", "全部账单", "示例餐馆", header, "退款成功", "关联记录", "查看原账单") +
+                    rows + listOf("创建时间", "2026-12-29 17:29:28", "退款方式", "支付宝小荷包", "商品说明", "退款-在 示例餐馆 消费扫码付款"),
+            ), allowHistoryDetail = true,
+        )
+        for (header in listOf("4.49", "+4.49", "¥4.49")) {
+            for (rows in listOf(listOf("红包", "+0.01"), listOf("红包 +¥0.01"), listOf("红包已退回", "+0.01"),
+                listOf("红包", "+0.01", "优惠券", "+1.00"), listOf("平台红包", "+4.49"))) {
+                val draft = (refund(header, *rows.toTypedArray()) as WeChatParseOutcome.Accepted).draft
+                assertEquals("REFUND", draft.transactionType)
+                assertEquals(449L, draft.amountMinor)
+                assertEquals(AmountExtractionStatus.EXACT, draft.amountStatus)
+                assertEquals("示例餐馆", draft.merchant)
+                assertFalse(draft.timeEvidenced)
+            }
+        }
+        assertTrue(refund("", "红包", "+0.01") is WeChatParseOutcome.Ignored)
+    }
+
+    private fun alipay(vararg fields: String) = (MultiPlatformPaymentParser.parse(
+        WeChatCaptureSnapshot(
+            packageName = AutomationPlatform.ALIPAY.primaryPackage,
+            capturedAtEpochMs = 1798500000000L,
+            lines = listOf("账单详情", "示例餐馆") + fields + listOf("支付时间", "2026-12-29 21:00:00", "付款方式", "余额宝"),
+        ),
+        allowHistoryDetail = true,
+    ) as WeChatParseOutcome.Accepted).draft
+
+    @Test fun noteValuesCannotSupplyTradeIdsOrPaymentChannels() {
+        val draft = alipay("-38.00", "交易成功", "付款备注", "交易单号：12345678900001")
+        assertNull(draft.tradeId)
+        assertTrue(draft.platformTradeIds.isEmpty())
+        val payment = alipay("-38.00", "交易成功", "付款备注", "付款方式：私人文字")
+        assertEquals("余额宝", payment.paymentChannelHint)
+    }
+
+    @Test fun redPacketDiscountCannotBecomeThePayment() {
+        assertNull(alipay("已付款", "平台红包", "0.18").amountMinor)
+        for (label in listOf("支付宝红包", "平台红包", "网上消费红包", "双十二夜宵红包")) {
+            for (header in listOf("¥38.00", "-38.00", "实付 ¥38.00")) {
+                val draft = alipay(header, "交易成功", label, "-0.18")
+                assertEquals("$header / $label", 3800L, draft.amountMinor)
+                assertEquals(AmountExtractionStatus.EXACT, draft.amountStatus)
+                assertEquals(18L, draft.discountMinor)
+            }
+            val beforeStatus = alipay("¥38.00", label, "-0.18", "交易成功")
+            assertEquals(3800L, beforeStatus.amountMinor)
+            assertEquals(18L, beforeStatus.discountMinor)
+            for (value in listOf("-0.18", "¥0.18", "0.18")) {
+                assertNull(alipay("交易成功", label, value).amountMinor)
+            }
+            assertNull(alipay("订单金额", "¥99.00", "交易成功", label, "-0.18").amountMinor)
+            assertNull(alipay("商品描述", "99.00", "交易成功", label, "-0.18").amountMinor)
+            assertNull(alipay("付款备注", "¥99.00", "交易成功", label, "-0.18").amountMinor)
+        }
+        assertNull(alipay("交易成功", "支付宝红包 -¥0.18").amountMinor)
+        assertEquals(3800L, alipay("¥38.00", "交易成功", "支付宝红包 -¥0.18").amountMinor)
+        assertEquals(3800L, alipay("¥38.00", "交易成功", "活动红包 -¥0.18").amountMinor)
+    }
+
+    @Test fun redPacketTitleDoesNotTurnThePaidHeaderIntoADiscount() {
+        for (title in listOf("活动红包", "平台红包", "普通红包")) {
+            val draft = alipay("商品描述", "99.00", title, "-38.00", "交易成功")
+            assertEquals(3800L, draft.amountMinor)
+            assertEquals(0L, draft.discountMinor)
+        }
+        val equalAmounts = alipay("-3.00", "交易成功", "平台红包", "-3.00")
+        assertEquals(300L, equalAmounts.amountMinor)
+        assertEquals(300L, equalAmounts.discountMinor)
+        val repeated = alipay("未知标签", "¥99.00", "平台红包", "-38.00", "-38.00", "交易成功")
+        assertEquals(3800L, repeated.amountMinor)
+        assertEquals(0L, repeated.discountMinor)
+        val income = alipay("支付宝红包", "+100.00", "交易成功")
+        assertEquals("INCOME", income.transactionType)
+        assertEquals(10000L, income.amountMinor)
+    }
 
     @Test fun neverTruncateAmountsAtSeparators() {
         fun extract(vararg lines: String) = parser.extractAmount(
