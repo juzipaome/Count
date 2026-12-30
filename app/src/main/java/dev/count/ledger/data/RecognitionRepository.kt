@@ -2783,6 +2783,11 @@ class RecognitionRepository(
                 else -> updatedPayload.noteSuggestedByMemory
             },
             tagNames = cleanTags,
+            // A stale editor snapshot must not undo a prefill that arrived while the editor was open.
+            amountMinor = if (existingTaskPayload?.aiAmountReview != null && DraftFieldKeys.AMOUNT !in normalizedEditedFields)
+                existingTaskPayload.amountMinor else updatedPayload.amountMinor,
+            amountOptions = existingTaskPayload?.amountOptions.orEmpty(),
+            aiAmountReview = existingTaskPayload?.aiAmountReview,
             timeEvidenced = existingTaskPayload?.timeEvidenced ?: updatedPayload.timeEvidenced,
             observedAmountMinor = resolvedObservedAmount,
             observedMerchant = if (existingTaskPayload != null) {
@@ -3364,6 +3369,8 @@ class RecognitionRepository(
         val confirmedPayload = payload.copy(
             operationKey = finalOpKey,
             transactionType = txType,
+            aiAmountReview = null,
+            amountOptions = emptyList(),
             location = savedTx.billLocation().normalized(),
             paymentLocationAttempted = existingTaskPayload?.paymentLocationAttempted == true,
             amountMinor = amountMinor,
@@ -3762,7 +3769,7 @@ class RecognitionRepository(
 
         if (!alert.canQuickConfirm || account == null || account.archived) {
             persistSelectionsBeforeReview()
-            val reason = if (supportsCategory && effectiveCategoryId == null) {
+            val reason = payload.aiAmountReview ?: if (supportsCategory && effectiveCategoryId == null) {
                 "请选择分类"
             } else {
                 "草稿信息未完整或账户不可用，请核对后入账"
@@ -3821,6 +3828,7 @@ class RecognitionRepository(
         config: AiConfig,
         transfer: TransferEvidence? = null,
         allowDescription: Boolean = false,
+        allowAmounts: Boolean = false,
     ): Pair<Long, AiDraft>? {
         val task = dao.taskById(taskId)?.takeIf { it.state == STATE_NEEDS_REVIEW } ?: return null
         val payload = AutomationDraftPayload.fromJsonOrNull(task.parsedJson) ?: return null
@@ -3840,6 +3848,7 @@ class RecognitionRepository(
             accounts = accounts,
             transfer = transfer,
             allowDescription = allowDescription,
+            allowAmounts = allowAmounts,
         ) ?: return null
         return task.version to draft
     }
@@ -3851,6 +3860,7 @@ class RecognitionRepository(
         answer: String,
         onSupplemented: () -> Unit = {},
         allowDescription: Boolean = false,
+        allowAmounts: Boolean = false,
         active: () -> Boolean,
     ): AutomationDraftAlert? = ingestMutex.withLock {
         database.withTransaction {
@@ -3869,7 +3879,7 @@ class RecognitionRepository(
             } else if (task.version < version) {
                 return@withTransaction null
             }
-            val fresh = prepareAiDraft(taskId, config, request.transfer, allowDescription) ?: return@withTransaction null
+            val fresh = prepareAiDraft(taskId, config, request.transfer, allowDescription, allowAmounts) ?: return@withTransaction null
             if (!request.sameCandidates(fresh.second)) return@withTransaction null
             val previous = AutomationDraftPayload.fromJsonOrNull(task.parsedJson) ?: return@withTransaction null
             val next = request.applyTo(previous, answer) ?: return@withTransaction null
@@ -3895,7 +3905,7 @@ class RecognitionRepository(
                 it.identityKind == IDENTITY_TRADE_ID && it.transactionId == id
             }
         ) return false
-        val note = request.applyTo(previous, answer)?.note?.takeIf { it != previous.note } ?: return false
+        val note = request.applyTo(previous, answer, savedNoteOnly = true)?.note?.takeIf { it != previous.note } ?: return false
         val tx = database.ledger().originalTransaction(id)?.checked() ?: return false
         if (tx.isDeleted || tx.source != "AUTOMATION" || tx.type != TX_EXPENSE || tx.note != previous.note ||
             tx.version != task.baseTransactionVersion || tx.settlementMinor != previous.amountMinor || !active()
@@ -3949,6 +3959,7 @@ class RecognitionRepository(
             isSuspectedDuplicate = !payload.advisoryNotice.isNullOrBlank(),
             canResolveSame = payload.canResolveSame,
             advisoryNotice = payload.advisoryNotice,
+            aiAmountReview = payload.aiAmountReview,
         )
     }
 
@@ -4139,6 +4150,7 @@ class RecognitionRepository(
             currentPayload.note != merged.note ||
             currentPayload.items != merged.items ||
             currentPayload.advisoryNotice != merged.advisoryNotice ||
+            currentPayload.amountOptions != merged.amountOptions ||
             currentPayload.sceneTag != merged.sceneTag
         if (!alertChanged) return null
         val matchedName = merged.accountId?.let { id ->

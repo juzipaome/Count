@@ -146,6 +146,165 @@ class AuditRegressionTest {
         assertEquals(check.taskId, database.recognition().findIdentity("WECHAT", "TRADE_ID", "12345678900001")?.taskId)
     }
 
+    private fun alipayPage(vararg lines: String) = WeChatCaptureSnapshot(
+        packageName = AutomationPlatform.ALIPAY.primaryPackage, capturedAtEpochMs = at,
+        lines = listOf("账单详情", "全部账单", "示例餐馆") + lines,
+    )
+
+    @Test fun refundAiSeesOnlyApprovedOptionsAndCanOnlySuggestObservedAmounts() {
+        val parsed = (MultiPlatformPaymentParser.parse(alipayPage(
+            "4.49", "退款成功", "关联记录", "查看原账单", "红包", "+0.01", "创建时间", "2026-05-10 10:00:00",
+            "退款方式", "支付宝小荷包", "剩余可用额度", "¥999.00", "退款说明", "退款金额：¥888.00",
+            "商品说明", "退款-在 示例餐馆 消费扫码付款",
+        )) as WeChatParseOutcome.Accepted).draft
+        assertEquals(449L, parsed.amountMinor)
+        val draft = AutomationDraftPayload.fromParsed("refund", parsed, 480)
+        assertEquals(draft.amountOptions, AutomationDraftPayload.fromJsonOrNull(draft.toJson())?.amountOptions)
+        fun prepare(p: AutomationDraftPayload, allowed: Boolean, config: AiConfig = AiConfig()) =
+            AiDraft.prepare(config, AutomationPlatform.ALIPAY, p, emptyList(), emptyList(), allowAmounts = allowed)
+        assertNull(prepare(draft, false))
+        assertNull(prepare(draft, true, AiConfig(amounts = false)))
+        val request = requireNotNull(prepare(draft, true))
+        assertEquals("退款成功", request.body.getString("status"))
+        assertFalse(request.body.has("type"))
+        assertEquals(2, request.body.getJSONObject("amounts").length())
+        assertFalse(request.body.toString().contains("999.00"))
+        assertFalse(request.body.toString().contains("888.00"))
+        val cash = request.body.getJSONObject("amounts").getJSONObject("1")
+        val benefit = request.body.getJSONObject("amounts").getJSONObject("2")
+        assertEquals("4.49", cash.getString("value"))
+        assertTrue(cash.isNull("label"))
+        assertEquals("退款成功", cash.getString("after"))
+        assertTrue(cash.getInt("line") < benefit.getInt("line"))
+        assertEquals("+0.01", benefit.getString("value"))
+        assertEquals("红包", benefit.getString("label"))
+        val localRefund = draft.copy(amountMinor = 1L, observedAmountMinor = 1L)
+        val refundRequest = requireNotNull(prepare(localRefund, true))
+        assertEquals(request.body.toString(), refundRequest.body.toString())
+        val fixed = requireNotNull(refundRequest.applyTo(localRefund, """{"kind":3,"amount":1}"""))
+        assertEquals(449L, fixed.amountMinor)
+        assertEquals(1L, fixed.observedAmountMinor)
+        val wrong = localRefund.copy(transactionType = "INCOME")
+        val independent = requireNotNull(prepare(wrong, true))
+        assertEquals(request.body.toString(), independent.body.toString())
+        val corrected = requireNotNull(independent.applyTo(wrong, """{"kind":3,"amount":1}"""))
+        assertEquals(449L, corrected.amountMinor)
+        assertEquals(1L, corrected.observedAmountMinor)
+        assertEquals("INCOME", corrected.transactionType)
+        assertTrue(corrected.aiAmountReview.orEmpty().contains("本地 ¥0.01"))
+        assertTrue(corrected.aiAmountReview.orEmpty().contains("退款"))
+        assertFalse(request.body.toString().contains("支付宝小荷包"))
+        assertFalse(request.body.toString().contains("2026-05-10"))
+        assertNull(request.applyTo(draft, """{"kind":3,"amount":1}"""))
+        for (invalid in listOf("449", "0", "-1", "1.0", "1e0", "false", "{}", "3", "2147483648")) {
+            assertNull(request.applyTo(draft, """{"kind":1,"amount":$invalid}"""))
+        }
+        assertNull(request.applyTo(draft, """{"amount":1,"amount":2}"""))
+        val ambiguous = draft.copy(amountMinor = null, observedAmountMinor = null, amountStatus = dev.count.ledger.automation.AmountExtractionStatus.AMBIGUOUS)
+        val advice = requireNotNull(prepare(ambiguous, true)?.applyTo(ambiguous, """{"amount":1,"kind":3}"""))
+        assertEquals(449L, advice.amountMinor)
+        assertNull(requireNotNull(AutomationDraftPayload.fromJsonOrNull(advice.toJson())).observedAmountMinor)
+        assertTrue(advice.aiAmountReview.orEmpty().contains("4.49"))
+        assertNull(prepare(draft.copy(editedFields = setOf("amount")), true))
+    }
+
+    @Test fun amountDisagreementBlocksQuickConfirmationWithoutChangingLocalEvidence(): Unit = runBlocking {
+        val account = repo.saveAccount(null, "余额宝", "WALLET", "100.00", "2026-05-01", null, 0)
+        val category = repo.saveCategory(null, "聚餐", "EXPENSE", null, null, 0)
+        repo.setPlatformAutoRecordEnabled(AutomationPlatform.ALIPAY, true)
+        val created = repo.recognition.ingestSnapshot(alipayPage("-38.00", "交易成功", "订单金额", "¥40.00",
+            "优惠券", "-¥2.00", "支付时间", "2026-05-10 10:00:00", "付款方式", "余额宝")) as IngestResult.CreatedDraft
+        val config = AiConfig()
+        val prepared = requireNotNull(repo.recognition.prepareAiDraft(created.taskId, config, allowAmounts = true))
+        val request = prepared.second
+        assertTrue(request.body.has("amounts") && request.body.has("newCategory"))
+        val oldScope = requireNotNull(repo.recognition.prepareAiDraft(created.taskId, config))
+        assertFalse(oldScope.second.body.has("amounts"))
+        assertFalse(request.sameCandidates(oldScope.second))
+        val current = requireNotNull(database.recognition().taskById(created.taskId))
+        val local = requireNotNull(AutomationDraftPayload.fromJsonOrNull(current.parsedJson))
+        val changed = local.copy(amountOptions = local.amountOptions.reversed())
+        val different = requireNotNull(AiDraft.prepare(config, AutomationPlatform.ALIPAY, changed,
+            database.foundation().allCategoriesList(), database.foundation().activeAccounts(), allowAmounts = true))
+        assertFalse(request.sameCandidates(different))
+        val mixed = listOf(dev.count.ledger.data.Category(id = 12, direction = "INCOME", name = "奖金"),
+            dev.count.ledger.data.Category(id = 13, direction = "EXPENSE", name = "餐饮"))
+        fun mixedRequest(p: AutomationDraftPayload) = requireNotNull(
+            AiDraft.prepare(config, AutomationPlatform.ALIPAY, p, mixed, emptyList(), allowAmounts = true))
+        val both = mixedRequest(local)
+        assertEquals(both.body.toString(), mixedRequest(local.copy(transactionType = "INCOME", amountMinor = 200L)).body.toString())
+        assertNull(both.applyTo(local, """{"category":1}"""))
+        assertEquals(13L, both.applyTo(local, """{"category":2}""")?.categoryId)
+        val withItems = local.copy(items = listOf(ExpenseItem("鲜榨橙汁"), ExpenseItem("牛肉面")), note = null)
+        val saved = withItems.copy(amountOptions = emptyList(), note = "原备注", noteAutoGenerated = true)
+        val late = mixedRequest(withItems)
+        val reply = """{"amount":2,"category":2,"note":"鲜榨橙汁"}"""
+        assertNull(late.applyTo(saved, reply))
+        val noted = requireNotNull(late.applyTo(saved, reply, savedNoteOnly = true))
+        assertTrue(noted.note.orEmpty().endsWith("鲜榨橙汁"))
+        assertEquals(saved.copy(note = noted.note), noted)
+        assertNull(late.applyTo(saved, """{"note":"无关商品"}""", savedNoteOnly = true))
+        assertNull(request.applyTo(local, """{"amount":2,"kind":999}"""))
+        assertNull(request.applyTo(local, """{"amount":2,"discount":2}"""))
+        val answer = """{"amount":2,"kind":2,"discount":1}"""
+        assertNull(repo.recognition.applyAiDraft(created.taskId, config, prepared, answer) { true })
+        val alert = requireNotNull(repo.recognition.applyAiDraft(created.taskId, config, prepared, answer, allowAmounts = true) { true })
+        assertFalse(alert.canQuickConfirmWith(account, category))
+        assertFalse(alert.isSuspectedDuplicate)
+        assertTrue(alert.focusContent().contains("40.00"))
+        assertTrue(alert.focusContent().contains("收入"))
+        assertTrue(alert.focusContent().contains("优惠"))
+        val result = repo.recognition.quickConfirmDraft(created.taskId, account, category, hasCategoryOverride = true)
+        assertTrue(result is dev.count.ledger.data.QuickConfirmResult.NeedsReview)
+        val task = requireNotNull(database.recognition().taskById(created.taskId))
+        assertEquals("NEEDS_REVIEW", task.state)
+        val payload = requireNotNull(AutomationDraftPayload.fromJsonOrNull(task.parsedJson))
+        assertEquals("EXPENSE", payload.transactionType)
+        assertEquals(4000L, payload.amountMinor)
+        assertEquals(3800L, payload.observedAmountMinor)
+        assertTrue(payload.aiAmountReview.orEmpty().contains("本地 ¥38.00"))
+        assertEquals(alert.aiAmountReview, payload.aiAmountReview)
+        // The editor may have opened before the AI response arrived.
+        val stale = repo.recognition.updateDraftEdits(task.id, task.version, local)
+        assertEquals(4000L, AutomationDraftPayload.fromJsonOrNull(stale.parsedJson)?.amountMinor)
+        assertEquals(task.id, database.recognition().findLiveTasksByAmountOrOriginal("ALIPAY", "EXPENSE", 3800L).single().id)
+        val edited = repo.recognition.updateDraftEdits(task.id, stale.version,
+            local.copy(amountOptions = emptyList(), amountMinor = 3900L, editedFields = setOf("amount")))
+        val reopened = requireNotNull(AutomationDraftPayload.fromJsonOrNull(edited.parsedJson))
+        assertEquals(alert.aiAmountReview, reopened.aiAmountReview)
+        assertEquals(local.amountOptions, reopened.amountOptions)
+        assertEquals(3900L, reopened.amountMinor)
+        assertEquals(3800L, reopened.observedAmountMinor)
+        assertNull(repo.recognition.applyAiDraft(created.taskId, config, prepared, answer, allowAmounts = true) { true })
+    }
+
+    @Test fun existingNoteConsentDoesNotAuthorizeAmounts(): Unit = runBlocking {
+        var sent = 0
+        val service = AiService(app, name, { repo }, { name }) { _, _, _ ->
+            sent++
+            """{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}"""
+        }
+        val config = AiConfig(baseUrl = "https://ai.example.invalid/v1", model = "test-model")
+        service.save(config, "fixture-key-never-issued", true)
+        val body = JSONObject().put("amounts", JSONObject().put("1", "账单金额 ¥4.49"))
+        app.getSharedPreferences(name, 0).edit().putInt("draft_scope_v", 2).commit()
+        assertTrue(service.noteEvidenceConsented(name))
+        assertFalse(service.amountEvidenceConsented(name))
+        assertTrue(service.state().needsNoteScopeConsent)
+        assertTrue(runCatching { service.request(config, name, body) }.exceptionOrNull() is AiFailure)
+        assertEquals(0, sent)
+        app.getSharedPreferences(name, 0).edit().putInt("draft_scope_v", 3).commit()
+        assertFalse(service.amountEvidenceConsented(name))
+        assertTrue(service.state().needsNoteScopeConsent)
+        service.save(config, "", true)
+        assertTrue(service.amountEvidenceConsented(name))
+        service.request(config, name, body)
+        assertEquals(1, sent)
+        service.save(config.copy(amounts = false), "", true)
+        assertFalse(repo.aiConfig().amounts)
+        assertFalse(service.amountEvidenceConsented(name))
+    }
+
     @Test fun noteConsentCannotBeBypassedThroughMerchantOrItems(): Unit = runBlocking {
         val platform = AutomationPlatform.ALIPAY
         val note = "家人的生日惊喜"

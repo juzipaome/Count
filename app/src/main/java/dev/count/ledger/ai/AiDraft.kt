@@ -7,10 +7,12 @@ import dev.count.ledger.automation.AmountExtractionStatus
 import dev.count.ledger.automation.AutomationDraftPayload
 import dev.count.ledger.automation.AutomationNoteSynthesizer
 import dev.count.ledger.automation.AutomationPlatform
+import dev.count.ledger.automation.PaymentAmount
 import dev.count.ledger.automation.SuggestedNewCategory
 import dev.count.ledger.automation.WeChatAccountMatcher
 import dev.count.ledger.automation.WeChatParsedDraft
 import dev.count.ledger.automation.WeChatPaymentParser
+import dev.count.ledger.core.Money
 import dev.count.ledger.data.Account
 import dev.count.ledger.data.Category
 import dev.count.ledger.data.MemoryRuleMatcher
@@ -106,6 +108,7 @@ internal class AiDraft private constructor(
     private val categoryObjects: List<Category> = emptyList(),
     private val allowNewCategory: Boolean = false,
     private val direction: String = "",
+    private val amountOptions: List<PaymentAmount> = emptyList(),
 ) {
     fun sameCandidates(other: AiDraft) = categories == other.categories && accounts == other.accounts &&
         sources == other.sources && destinations == other.destinations &&
@@ -117,7 +120,7 @@ internal class AiDraft private constructor(
         return raw.takeIf { parsed > 0 && raw == parsed.toString() }
     }
 
-    fun applyTo(payload: AutomationDraftPayload, response: String): AutomationDraftPayload? {
+    fun applyTo(payload: AutomationDraftPayload, response: String, savedNoteOnly: Boolean = false): AutomationDraftPayload? {
         val trimmed = response.trim()
         val json = if (trimmed.startsWith("```") && trimmed.endsWith("```") && trimmed.length >= 6) {
             trimmed.drop(3).dropLast(3).trim().let { if (it.startsWith("json", true)) it.drop(4).trim() else it }
@@ -133,6 +136,7 @@ internal class AiDraft private constructor(
             add("account")
             add("note")
             if (allowNewCategory) add("newCategory")
+            if (amountOptions.isNotEmpty()) addAll(listOf("amount", "discount", "kind"))
         }
         try {
             JsonReader(StringReader(json)).use { reader ->
@@ -192,6 +196,15 @@ internal class AiDraft private constructor(
         } catch (_: Exception) {
             return null
         }
+        val note = safeDraftText(values["note"])?.takeIf { text ->
+            wantNote && text.length <= 48 && text.split('、', '·', '，', ',').all { part ->
+                part.trim().length >= 2 && products.any { it.contains(part.trim(), ignoreCase = true) }
+            }
+        }?.let { if (merchant == null || it.contains(merchant)) it else "$merchant · $it" }
+        if (savedNoteOnly) {
+            // Confirmation discards amount options. A late reply can only supply a validated product note.
+            return note?.let { payload.copy(note = it) }
+        }
         if (transfer != null) {
             val from = values["from"]?.let { sources[it] ?: return null }
             val to = values["to"]?.let { destinations[it] ?: return null }
@@ -205,9 +218,38 @@ internal class AiDraft private constructor(
                     !payload.aiAccount && !payload.aiToAccount &&
                     (from == null || sources.size == 1) && (to == null || destinations.size == 1))
         }
+        if (amountOptions.isNotEmpty()) {
+            val amount = values["amount"]?.let { amountOptions.getOrNull(it.toInt() - 1) ?: return null }
+            val discount = values["discount"]?.let { amountOptions.getOrNull(it.toInt() - 1) ?: return null }
+            val kind = values["kind"]?.let { kinds.getOrNull(it.toInt() - 1) ?: return null }
+            if (amount != null && amount == discount) return null
+            if (payload.editedFields.isNotEmpty() || payload.aiAmountReview != null || payload.amountOptions != amountOptions) return null
+            // The editable draft can change. The observed amount remains the local deduplication evidence.
+            val differences = buildList {
+                if (kind != null && kind.first != payload.transactionType) {
+                    add("AI 判断为${kind.second}，本地为${kinds.first { it.first == direction }.second}")
+                }
+                if (amount != null && (amount.minor != payload.amountMinor || payload.amountStatus != AmountExtractionStatus.EXACT)) {
+                    val local = payload.amountMinor?.let { "本地 ¥${Money.format(it)}" } ?: "本地未确定"
+                    add("AI ¥${Money.format(amount.minor)}，$local")
+                }
+                if (discount != null && discount.minor != payload.discountMinor) {
+                    add("AI 优惠 ¥${Money.format(discount.minor)}，本地优惠 ¥${Money.format(payload.discountMinor)}")
+                }
+            }
+            if (differences.isNotEmpty()) {
+                return payload.copy(
+                    amountMinor = amount?.minor ?: payload.amountMinor,
+                    aiAmountReview = differences.joinToString("。") + "。请核对原账单",
+                )
+            }
+        }
+        if (direction == WeChatPaymentParser.TX_TYPE_REFUND) return null
         val categoryRaw = values["category"]
         val category = if (categories.isEmpty()) null else categoryRaw?.let {
-            it.toIntOrNull()?.let { index -> categories.getOrNull(index - 1) } ?: return null
+            val selected = categoryObjects.getOrNull(it.toInt() - 1) ?: return null
+            if (selected.direction != direction) return null
+            selected.id
         }
         var resolvedCategory = category
         var suggestedNewCat: SuggestedNewCategory? = null
@@ -215,6 +257,7 @@ internal class AiDraft private constructor(
             val resolvedParentId = if (newCategoryParentIndex != null) {
                 val parentCat = newCategoryParentIndex.toIntOrNull()?.let { categoryObjects.getOrNull(it - 1) }
                     ?: return null
+                if (parentCat.direction != direction) return null
                 parentCat.parentId ?: parentCat.id
             } else {
                 null
@@ -237,11 +280,6 @@ internal class AiDraft private constructor(
         val account = if (accounts.isEmpty()) null else accountRaw?.let {
             it.toIntOrNull()?.let { index -> accounts.getOrNull(index - 1) } ?: return null
         }
-        val note = safeDraftText(values["note"])?.takeIf { text ->
-            wantNote && text.length <= 48 && text.split('、', '·', '，', ',').all { part ->
-                part.trim().length >= 2 && products.any { it.contains(part.trim(), ignoreCase = true) }
-            }
-        }
         if (resolvedCategory == null && suggestedNewCat == null && account == null && note == null) return null
         return payload.copy(
             categoryId = resolvedCategory ?: payload.categoryId,
@@ -249,12 +287,14 @@ internal class AiDraft private constructor(
             aiCategory = resolvedCategory != null || payload.aiCategory,
             aiAccount = account != null || payload.aiAccount,
             suggestedNewCategory = if (resolvedCategory != null) null else (suggestedNewCat ?: payload.suggestedNewCategory),
-            note = note?.let { if (merchant == null || it.contains(merchant)) it else "$merchant · $it" } ?: payload.note,
+            note = note ?: payload.note,
             noteAutoGenerated = note != null || payload.noteAutoGenerated,
         ).takeUnless { it == payload }
     }
 
     companion object {
+        private val kinds = listOf("EXPENSE" to "支出", "INCOME" to "收入", "REFUND" to "退款", "TRANSFER" to "本人账户转账")
+
         fun prepare(
             config: AiConfig,
             platform: AutomationPlatform,
@@ -263,10 +303,16 @@ internal class AiDraft private constructor(
             accounts: List<Account>,
             transfer: TransferEvidence? = null,
             allowDescription: Boolean = false,
+            allowAmounts: Boolean = false,
         ): AiDraft? {
-            if (payload.amountStatus != AmountExtractionStatus.EXACT || (payload.amountMinor ?: 0) <= 0 ||
-                !payload.advisoryNotice.isNullOrBlank() || payload.editedFields.isNotEmpty()
-            ) return null
+            if (!payload.advisoryNotice.isNullOrBlank() || payload.editedFields.isNotEmpty() ||
+                payload.aiAmountReview != null) return null
+            val exact = payload.amountStatus == AmountExtractionStatus.EXACT && (payload.amountMinor ?: 0) > 0
+            val options = payload.amountOptions.takeIf { allowAmounts && config.amounts &&
+                payload.transactionType in setOf("EXPENSE", "INCOME", "REFUND") &&
+                it.size in 2..PaymentAmount.MAX_OPTIONS
+            }.orEmpty()
+            if (!exact && options.isEmpty()) return null
             if (payload.transactionType == AutomationDraftPayload.TX_TYPE_TRANSFER) {
                 if (!config.accounts || transfer == null || transfer.amount != payload.amountMinor ||
                     payload.accountId != null && payload.toAccountId != null) return null
@@ -292,7 +338,9 @@ internal class AiDraft private constructor(
                 if (from.isEmpty() && to.isEmpty()) return null
                 return AiDraft(body, emptyList(), emptyList(), emptyList(), null, false, transfer, from, to)
             }
-            if (payload.transactionType !in setOf("EXPENSE", "INCOME")) return null
+            if (options.isEmpty() && payload.transactionType !in setOf("EXPENSE", "INCOME")) return null
+            val status = if (options.isNotEmpty()) PaymentAmount.status(payload.evidenceLines) else null
+            val refund = status?.contains("退款") == true
             // Older drafts can contain a remark in the merchant or after the last product.
             val privateNotes = payload.evidenceLines.filterIndexed { index, _ ->
                 WeChatPaymentParser.isNoteValue(payload.evidenceLines, index)
@@ -306,22 +354,41 @@ internal class AiDraft private constructor(
             val items = payload.items.map { it.name }.takeWhile { !WeChatPaymentParser.isNoteField(it.trim()) }
             val products = AutomationNoteSynthesizer.cleanItemList(items, merchant)
                 .filterNot(::isNoteAlias).mapNotNull(::safeDraftText).take(8)
-            val wantsCategory = config.categories && payload.categoryId == null && payload.suggestedNewCategory == null
-            val description = if (wantsCategory && allowDescription) {
+            val hasContext = merchant != null || products.isNotEmpty()
+            val needsCategory = !refund && config.categories && payload.categoryId == null && payload.suggestedNewCategory == null
+            val description = if (needsCategory && allowDescription) {
                 extractAiDraftDescription(payload, merchant, products)
             } else {
                 null
             }
-            if (merchant == null && products.isEmpty() && description == null) return null
-            val body = JSONObject().put("platform", platform.shortName).put("type", payload.transactionType)
+            val wantsCategory = needsCategory && (hasContext || description != null)
+            if (!hasContext && description == null && options.isEmpty()) return null
+            val body = JSONObject().put("platform", platform.shortName)
                 .put("merchant", merchant).put("products", JSONArray(products))
+            if (options.isEmpty()) body.put("type", payload.transactionType)
             if (description != null) body.put("description", description)
+            if (options.isNotEmpty()) {
+                val amounts = JSONObject()
+                options.forEachIndexed { index, candidate ->
+                    val entry = JSONObject().put("value", candidate.value).put("line", candidate.line)
+                        .put("label", candidate.label ?: JSONObject.NULL)
+                        .put("before", candidate.before).put("after", candidate.after)
+                    amounts.put((index + 1).toString(), entry)
+                }
+                val types = JSONObject()
+                kinds.forEachIndexed { index, kind -> types.put((index + 1).toString(), kind.second) }
+                body.put("amounts", amounts).put("kind", types)
+                status?.let { body.put("status", it) }
+            }
             val categoryIds = mutableListOf<Long>()
             val categoryObjects = mutableListOf<Category>()
             val accountIds = mutableListOf<Long>()
             var allowNewCategory = false
             if (wantsCategory) {
-                val selectable = MemoryRuleMatcher.buildSelectableCategoryIds(categories, payload.transactionType)
+                val directions = if (options.isEmpty()) listOf(payload.transactionType) else listOf("EXPENSE", "INCOME")
+                val selectable = directions.flatMapTo(mutableSetOf()) {
+                    MemoryRuleMatcher.buildSelectableCategoryIds(categories, it)
+                }
                 val parents = categories.associateBy { it.id }
                 val labels = JSONObject()
                 for (category in categories) {
@@ -330,14 +397,16 @@ internal class AiDraft private constructor(
                     val parent = safeLabel(parents[category.parentId]?.name)
                     categoryIds.add(category.id)
                     categoryObjects.add(category)
-                    labels.put(categoryIds.size.toString(), if (parent == null) name else "$parent / $name")
+                    val path = if (parent == null) name else "$parent / $name"
+                    val prefix = if (options.isEmpty()) "" else if (category.direction == "INCOME") "收入 / " else "支出 / "
+                    labels.put(categoryIds.size.toString(), prefix + path)
                 }
                 if (categoryIds.isNotEmpty()) body.put("category", labels)
                 body.put("newCategory", "仅当现有category均不合适且证据明确时填{\"name\":\"2到12字分类名\",\"parent\":已有大类编号或null}")
                 allowNewCategory = true
             }
             val hint = safeLabel(payload.paymentChannelHint)?.takeUnless(::isNoteAlias)
-            if (config.accounts && payload.accountId == null && hint != null) {
+            if (!refund && config.accounts && payload.accountId == null && hint != null) {
                 val labels = JSONObject()
                 for (account in accounts) {
                     if (account.archived || account.nature != "ASSET" || accountIds.size >= 24) continue
@@ -347,8 +416,9 @@ internal class AiDraft private constructor(
                 }
                 if (accountIds.isNotEmpty()) body.put("account", labels).put("payment", hint)
             }
-            val wantNote = config.notes && products.size >= 2 && (payload.noteAutoGenerated || payload.note.isNullOrBlank())
-            if (!wantsCategory && accountIds.isEmpty() && (!wantNote || config.economy)) return null
+            val wantNote = !refund && config.notes && products.size >= 2 && (payload.noteAutoGenerated || payload.note.isNullOrBlank())
+            if (!wantsCategory && accountIds.isEmpty() && (!wantNote || config.economy) &&
+                (options.isEmpty() || config.economy && exact && !refund)) return null
             if (wantNote) body.put("note", "从商品原文选最多三个短名称，用顿号分隔")
             return AiDraft(
                 body = body,
@@ -360,6 +430,7 @@ internal class AiDraft private constructor(
                 categoryObjects = categoryObjects,
                 allowNewCategory = allowNewCategory,
                 direction = payload.transactionType,
+                amountOptions = options,
             )
         }
     }

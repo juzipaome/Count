@@ -160,7 +160,7 @@ object MultiPlatformPaymentParser {
         "实付合计", "合计实付", "实付总额", "实际支付", "实际付款",
         "实付款", "实付金额", "支付金额", "付款金额", "共付", "合计", "总计", "共计",
     )
-    private val commerceActualPaidLabels = orderTotalLabels + listOf("实付", "京东支付")
+    internal val commerceActualPaidLabels = orderTotalLabels + listOf("实付", "京东支付")
     private val walletBillActualPaidLabels = commerceActualPaidLabels + "交易金额"
     private val alipayActualPaidLabels = listOf(
         "实付款", "实付金额", "实际付款", "实际支付", "付款金额", "支付金额", "转账金额", "实付",
@@ -172,7 +172,7 @@ object MultiPlatformPaymentParser {
         "抵扣", "返现", "免单", "最高", "有机会", "抽奖",
         "开通", "送您", "现金余额", "补贴金", "京豆", "奖励",
     )
-    private val consumerRedPacketDiscountKeywords = listOf(
+    internal val consumerRedPacketDiscountKeywords = listOf(
         "消费红包", "通用红包", "实体店红包", "线下红包", "门店红包", "到店红包",
         "扫码红包", "碰一下红包", "天天红包", "超级红包", "平台红包", "店铺红包",
         "商家红包", "淘宝红包", "天猫红包", "专项红包", "限时红包", "立减红包",
@@ -302,36 +302,33 @@ object MultiPlatformPaymentParser {
         snapshot: WeChatCaptureSnapshot,
         allowHistoryDetail: Boolean = true,
     ): WeChatParseOutcome {
-        val result = parseSnapshot(snapshot, allowHistoryDetail)
-        if (result !is WeChatParseOutcome.Accepted) return result
-        val draft = result.draft
-        // Merchant/external labels can precede 交易号 or 流水号 in the fallback list.
-        // Never replace a refund ID with its original payment or guess between IDs.
-        if (draft.transactionType == WeChatPaymentParser.TX_TYPE_REFUND) return result
-        val single = draft.platformTradeIds.singleOrNull() ?: return result
-        return if (draft.tradeId == single) result else result.copy(draft = draft.copy(tradeId = single))
-    }
-
-    private fun parseSnapshot(snapshot: WeChatCaptureSnapshot, allowHistoryDetail: Boolean): WeChatParseOutcome {
         val platform = AutomationPlatform.fromPackage(snapshot.packageName)
             ?: return WeChatParseOutcome.Ignored("unsupported_package")
-        if (platform == AutomationPlatform.WECHAT) {
-            return WeChatPaymentParser.parse(snapshot, allowHistoryDetail = allowHistoryDetail)
-        }
+        val healed = WeChatPaymentParser.healAndMaskLines(snapshot.lines)
+        val lines = if (platform.isWallet) healed else truncateRecommendationSection(healed)
+        val result = parseSnapshot(snapshot, allowHistoryDetail, platform, lines)
+        if (result !is WeChatParseOutcome.Accepted) return result
+        // Only accepted payment pages qualify. The AI sees the lines before local amount filtering.
+        val options = PaymentAmount.collect(lines)
+        val draft = result.draft
+        // Never replace a refund ID with the original payment ID.
+        val primary = if (draft.transactionType == WeChatPaymentParser.TX_TYPE_REFUND) draft.tradeId
+            else draft.platformTradeIds.singleOrNull() ?: draft.tradeId
+        return result.copy(draft = draft.copy(tradeId = primary, amountOptions = options))
+    }
 
+    private fun parseSnapshot(
+        snapshot: WeChatCaptureSnapshot,
+        allowHistoryDetail: Boolean,
+        platform: AutomationPlatform,
+        healedLines: List<String>,
+    ): WeChatParseOutcome {
+        if (platform == AutomationPlatform.WECHAT) {
+            return WeChatPaymentParser.parseNormalized(snapshot, allowHistoryDetail, healedLines)
+        }
         val rawNormalizedLines = snapshot.lines
             .map(WeChatPaymentParser::normalizeLineWithoutMasking)
             .filter { it.isNotEmpty() }
-        val healedAll = WeChatPaymentParser.healAndMaskLines(snapshot.lines)
-        if (healedAll.isEmpty()) {
-            return WeChatParseOutcome.Ignored("empty_snapshot")
-        }
-
-        val healedLines = if (!platform.isWallet) {
-            truncateRecommendationSection(healedAll)
-        } else {
-            healedAll
-        }
         if (healedLines.isEmpty()) {
             return WeChatParseOutcome.Ignored("empty_snapshot")
         }
@@ -404,7 +401,7 @@ object MultiPlatformPaymentParser {
                 allowHistoryDetail = allowHistoryDetail,
                 isRefundedOriginalExpense = isRefundedOriginalExpense,
             )
-            AutomationPlatform.WECHAT -> WeChatPaymentParser.parse(snapshot, allowHistoryDetail = allowHistoryDetail)
+            AutomationPlatform.WECHAT -> WeChatPaymentParser.parseNormalized(snapshot, allowHistoryDetail, healedLines)
         }
     }
 

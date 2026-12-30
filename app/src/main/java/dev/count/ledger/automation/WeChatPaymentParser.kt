@@ -68,6 +68,7 @@ data class WeChatParsedDraft(
     val matchedTimeLabel: String? = null,
     val confirmedInternalTransfer: Boolean = false,
     val merchantFromNoteFallback: Boolean = false,
+    val amountOptions: List<PaymentAmount> = emptyList(),
 )
 
 sealed interface WeChatParseOutcome {
@@ -108,7 +109,7 @@ object WeChatPaymentParser {
     private val splitIntDotRegex = Regex("""^[+-]?\s*¥?\s*\d+\.$""")
     private val splitFractionRegex = Regex("""^\d{1,2}(?:元)?$""")
     private const val GROUPED_INTEGER = """\d{1,3}(?:[,，]\d{3})+"""
-    private const val MONEY_VALUE = """(?:$GROUPED_INTEGER|\d+)(?:\.\d{1,2})?"""
+    internal const val MONEY_VALUE = """(?:$GROUPED_INTEGER|\d+)(?:\.\d{1,2})?"""
     private val groupedNumberLine = Regex("""^[+-]?\s*¥?\s*$GROUPED_INTEGER(?:\.\d{0,2})?\s*元?$""")
     internal val currencyAmountRegex = Regex("""([+-])?\s*¥\s*($MONEY_VALUE)(?![\d.]|[,，]\d)""")
     internal val yuanAmountRegex = Regex("""(?<![\d.,，])([+-])?\s*($MONEY_VALUE)\s*元""")
@@ -255,7 +256,7 @@ object WeChatPaymentParser {
     private val discountOrNonPaidLabels = listOf(
         "优惠", "立减", "折扣", "满减", "共计省", "合计省", "已省", "立省", "共省", "可省", "提现券", "红包抵扣", "券抵扣", "代金券",
         "支付奖励", "现金返现",
-        "零钱余额", "可用余额", "账户余额", "原价", "订单金额", "商品金额", "商品总额", "总价", "服务费", "手续费",
+        "零钱余额", "可用余额", "账户余额", "可用额度", "剩余额度", "信用额度", "原价", "订单金额", "商品金额", "商品总额", "总价", "服务费", "手续费",
     )
     private val p2pRedPacketMarkers = listOf(
         "的红包", "微信红包", "普通红包", "拼手气红包", "群红包",
@@ -311,7 +312,7 @@ object WeChatPaymentParser {
     )
     private val noteLabels = listOf("付款备注", "转账说明", "收款备注")
     internal val walletFreeTextLabels = noteLabels + listOf(
-        "备注", "支付说明", "商品说明", "商品描述", "交易备注", "订单备注", "买家留言", "留言", "标签和备注", "理由",
+        "备注", "支付说明", "退款说明", "退款原因", "商品说明", "商品描述", "交易备注", "订单备注", "买家留言", "留言", "标签和备注", "理由",
     )
     internal fun isNoteValue(lines: List<String>, index: Int): Boolean =
         lines.getOrNull(index - 1)?.trim()?.trimEnd(':', '：', '=', ' ') in walletFreeTextLabels
@@ -363,13 +364,18 @@ object WeChatPaymentParser {
     fun parse(
         snapshot: WeChatCaptureSnapshot,
         allowHistoryDetail: Boolean = true,
+    ): WeChatParseOutcome = parseNormalized(snapshot, allowHistoryDetail, healAndMaskLines(snapshot.lines))
+
+    internal fun parseNormalized(
+        snapshot: WeChatCaptureSnapshot,
+        allowHistoryDetail: Boolean,
+        healedLines: List<String>,
     ): WeChatParseOutcome {
         if (snapshot.packageName != WECHAT_PACKAGE) {
             return WeChatParseOutcome.Ignored("non_wechat_package")
         }
 
         val rawNormalizedLines = snapshot.lines.map(::normalizeLineWithoutMasking).filter { it.isNotEmpty() }
-        val healedLines = healAndMaskLines(snapshot.lines)
         if (healedLines.isEmpty()) {
             return WeChatParseOutcome.Ignored("empty_snapshot")
         }
@@ -1341,8 +1347,10 @@ object WeChatPaymentParser {
         fun isMetadata(line: String): Boolean =
             isNonAmountMetadataLine(line) || extraMetadataPrefixes.any { line.startsWith(it) }
 
+        // Keep field boundaries so a label cannot reach across a hidden remark to the next amount.
+        val fields = lines.mapIndexed { i, line -> if (isNoteValue(lines, i) || isNoteField(line)) "" else line }
         val analysis = analyzeDiscountAndPaymentLines(
-            lines = lines,
+            lines = fields,
             extraDiscountKeywords = extraDiscountKeywords,
             customActualPaidLabels = customActualPaidLabels,
             extraMetadataPrefixes = extraMetadataPrefixes,
@@ -1350,8 +1358,8 @@ object WeChatPaymentParser {
         )
         val discountValueIndices = analysis.skipIndices
 
-        for (i in lines.indices) {
-            val line = lines[i]
+        for (i in fields.indices) {
+            val line = fields[i]
             val matchedLabel = customActualPaidLabels.firstOrNull { line.startsWith(it) }
             if (matchedLabel != null) {
                 val remainder = line.removePrefix(matchedLabel).trimStart(':', '：', ' ')
@@ -1369,7 +1377,7 @@ object WeChatPaymentParser {
                 parseAmountCandidatesInLine(remainder, allowNegativeExpense, allowPositiveIncome).singleOrNull()?.let { minor ->
                     if (minor > 0L) return minor to AmountExtractionStatus.EXACT
                 }
-                val nextLine = lines.getOrNull(i + 1)
+                val nextLine = fields.getOrNull(i + 1)
                 if (nextLine != null && !isNonPaid(nextLine)) {
                     parseAmountCandidatesInLine(nextLine, allowNegativeExpense, allowPositiveIncome).singleOrNull()?.let { minor ->
                         if (minor > 0L) return minor to AmountExtractionStatus.EXACT
@@ -1379,7 +1387,7 @@ object WeChatPaymentParser {
         }
 
         if (allowNegativeExpense || !allowPositiveIncome) {
-            val headerExpenseCandidates = lines.withIndex()
+            val headerExpenseCandidates = fields.withIndex()
                 .asSequence()
                 .filter { (idx, line) ->
                     idx !in discountValueIndices &&
@@ -1405,7 +1413,7 @@ object WeChatPaymentParser {
         }
 
         if (allowPositiveIncome) {
-            val headerPosCandidates = lines.withIndex()
+            val headerPosCandidates = fields.withIndex()
                 .asSequence()
                 .filter { (idx, line) ->
                     idx !in discountValueIndices &&
@@ -1432,14 +1440,14 @@ object WeChatPaymentParser {
         val candidates = ArrayList<Long>()
         var hasExcludedAmount = false
         var hasReliableAmount = false
-        val hasRedPacket = (allowNegativeExpense || !allowPositiveIncome) && lines.any { it.contains("红包") }
-        for ((idx, line) in lines.withIndex()) {
+        val hasRedPacket = (allowNegativeExpense || !allowPositiveIncome) && fields.any { it.contains("红包") }
+        for ((idx, line) in fields.withIndex()) {
             if (idx in discountValueIndices || isNonPaid(line) || isMetadata(line)) continue
             val parsed = parseAmountCandidatesInLine(line, allowNegativeExpense, allowPositiveIncome)
             if (parsed.isEmpty()) continue
             val inlineRedPacket = line.contains("红包") && p2pRedPacketMarkers.none { line.contains(it) } &&
                 !line.trimStart().startsWith("+")
-            val descriptionValue = idx > 0 && isDescriptiveFieldLabel(lines[idx - 1], customActualPaidLabels)
+            val descriptionValue = idx > 0 && isDescriptiveFieldLabel(fields[idx - 1], customActualPaidLabels)
             if (hasRedPacket && (inlineRedPacket || descriptionValue)) {
                 hasExcludedAmount = true
                 continue
@@ -1453,7 +1461,7 @@ object WeChatPaymentParser {
             0 -> null to AmountExtractionStatus.MISSING
             1 -> positiveDistinct.single() to AmountExtractionStatus.EXACT
             else -> {
-                val discountMinor = extractDiscountMinor(lines, extraDiscountKeywords, discountValueIndices)
+                val discountMinor = extractDiscountMinor(fields, extraDiscountKeywords, discountValueIndices)
                 if (discountMinor > 0L) {
                     val paidFromDiscountPair = positiveDistinct.filter { paid ->
                         paid <= Long.MAX_VALUE - discountMinor && (paid + discountMinor) in positiveDistinct

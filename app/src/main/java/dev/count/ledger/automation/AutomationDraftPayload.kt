@@ -80,6 +80,8 @@ data class AutomationDraftPayload(
     val sceneTag: String? = null,
     val syntheticDedupKey: String? = null,
     val evidenceLines: List<String> = emptyList(),
+    val amountOptions: List<PaymentAmount> = emptyList(),
+    val aiAmountReview: String? = null,
     val advisoryNotice: String? = null,
     val groupCandidateId: String? = null,
     val editedFields: Set<String> = emptySet(),
@@ -353,6 +355,8 @@ data class AutomationDraftPayload(
         if (!sceneTag.isNullOrBlank()) propString("scene_tag", sceneTag)
         if (!syntheticDedupKey.isNullOrBlank()) propString("synthetic_dedup_key", syntheticDedupKey)
         if (evidenceLines.isNotEmpty()) propStringArray("evidence_lines", evidenceLines)
+        if (amountOptions.isNotEmpty()) propStringArray("amount_options", amountOptions.map { it.encode() })
+        aiAmountReview?.let { propString("ai_amount_review", it) }
         if (!advisoryNotice.isNullOrBlank()) propString("advisory_notice", advisoryNotice)
         groupCandidateId?.let { propString("group_candidate_id", it) }
         if (editedFields.isNotEmpty()) propStringArray("edited_fields", editedFields.sorted())
@@ -438,17 +442,16 @@ data class AutomationDraftPayload(
         val upperExistingNs = existingNamespace?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
         val upperIncomingNs = incomingNamespace?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
         val isCrossPlatform = upperExistingNs != null && upperIncomingNs != null && upperExistingNs != upperIncomingNs
-        val baseOriginalForDiscount = observedAmountMinor ?: amountMinor
+        val baseOriginalForDiscount = observedAmountMinor ?: amountMinor.takeIf { aiAmountReview == null && DraftFieldKeys.AMOUNT !in editedFields }
         val isIntrinsicDiscountSettlement = transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE &&
             discountMinor <= 0L &&
             parsed.discountMinor > 0L &&
             parsed.amountMinor != null &&
             baseOriginalForDiscount != null &&
             runCatching { Math.addExact(parsed.amountMinor, parsed.discountMinor) }.getOrNull() == baseOriginalForDiscount
-        val canRefineDiscountAmount = (allowDiscountAmountRefinement || isIntrinsicDiscountSettlement) &&
-            DraftFieldKeys.AMOUNT !in editedFields &&
-            parsed.amountMinor != null &&
-            parsed.amountStatus == AmountExtractionStatus.EXACT
+        val refineObservedAmount = (allowDiscountAmountRefinement || isIntrinsicDiscountSettlement) &&
+            parsed.amountMinor != null && parsed.amountStatus == AmountExtractionStatus.EXACT
+        val canRefineDiscountAmount = refineObservedAmount && aiAmountReview == null && DraftFieldKeys.AMOUNT !in editedFields
         val nextAmount = if (canRefineDiscountAmount) {
             parsed.amountMinor
         } else if (DraftFieldKeys.AMOUNT in editedFields || amountMinor != null) {
@@ -589,7 +592,7 @@ data class AutomationDraftPayload(
             evidenceLines
         }
         val nextAdvisory = advisoryNotice ?: advisoryNoticeUpdate
-        val nextObservedAmount = if (canRefineDiscountAmount) {
+        val nextObservedAmount = if (refineObservedAmount) {
             parsed.amountMinor
         } else {
             observedAmountMinor ?: parsed.amountMinor
@@ -679,6 +682,7 @@ data class AutomationDraftPayload(
             sceneTag = nextSceneTag,
             syntheticDedupKey = nextSyntheticDedupKey,
             evidenceLines = nextEvidence,
+            amountOptions = parsed.amountOptions.takeIf { it.isNotEmpty() && !isCrossPlatform } ?: amountOptions,
             advisoryNotice = nextAdvisory,
             observedAmountMinor = nextObservedAmount,
             observedMerchant = nextObservedMerchant,
@@ -791,6 +795,7 @@ data class AutomationDraftPayload(
                 sceneTag = parsed.sceneTag,
                 syntheticDedupKey = parsed.syntheticDedupKey,
                 evidenceLines = parsed.evidenceLines,
+                amountOptions = parsed.amountOptions,
                 advisoryNotice = advisoryNotice,
                 observedAmountMinor = parsed.amountMinor,
                 observedMerchant = parsed.merchant,
@@ -892,7 +897,7 @@ data class AutomationDraftPayload(
                 val occurredAt = optLong("occurred_at") ?: 0L
                 val timeEvidenced = optBool("time_evidenced", false)
                 val observedAmountMinor = optLong("observed_amount_minor")
-                    ?: amountMinor.takeIf { DraftFieldKeys.AMOUNT !in edited }
+                    ?: amountMinor.takeIf { DraftFieldKeys.AMOUNT !in edited && !root.containsKey("ai_amount_review") }
                 val observedMerchant = optString("observed_merchant")
                     ?: merchant?.takeIf { DraftFieldKeys.MERCHANT !in edited }
                 val observedOccurredAt = optLong("observed_occurred_at")
@@ -994,6 +999,9 @@ data class AutomationDraftPayload(
                     sceneTag = optString("scene_tag"),
                     syntheticDedupKey = optString("synthetic_dedup_key"),
                     evidenceLines = evidence,
+                    amountOptions = stringArrayField("amount_options").takeIf { it.size <= PaymentAmount.MAX_OPTIONS }
+                        ?.mapNotNull(PaymentAmount::read).orEmpty(),
+                    aiAmountReview = optString("ai_amount_review")?.takeIf { it.isNotBlank() },
                     advisoryNotice = optString("advisory_notice"),
                     groupCandidateId = optString("group_candidate_id"),
                     editedFields = edited,

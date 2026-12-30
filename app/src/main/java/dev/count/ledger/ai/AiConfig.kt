@@ -13,6 +13,7 @@ data class AiConfig(
     val wifiOnly: Boolean = false,
     val dailyLimit: Int = 30,
     val economy: Boolean = false,
+    val amounts: Boolean = true,
 ) {
     fun checked(): AiConfig {
         val base = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
@@ -32,6 +33,7 @@ data class AiConfig(
     internal fun asJson() = JSONObject().put("url", baseUrl).put("model", model)
         .put("analysis", analysisModel).put("categories", categories).put("accounts", accounts)
         .put("notes", notes).put("wifi", wifiOnly).put("limit", dailyLimit).put("economy", economy)
+        .apply { if (!amounts) put("amounts", false) }
 
     companion object {
         fun read(json: JSONObject?): AiConfig {
@@ -39,7 +41,8 @@ data class AiConfig(
             return runCatching {
                 AiConfig(json.getString("url"), json.getString("model"), json.optString("analysis"),
                     json.getBoolean("categories"), json.getBoolean("accounts"), json.getBoolean("notes"),
-                    json.getBoolean("wifi"), json.getInt("limit"), json.getBoolean("economy")).checked()
+                    json.getBoolean("wifi"), json.getInt("limit"), json.getBoolean("economy"),
+                    json.optBoolean("amounts", true)).checked()
             }.getOrDefault(AiConfig())
         }
     }

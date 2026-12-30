@@ -105,8 +105,8 @@ internal fun AiSettingsPage(
             if (enabled && needsNoteScopeConsent) {
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
                 BasicComponent(
-                    title = "确认新增分类数据范围",
-                    summary = "新版支持发送经脱敏的有效备注（如商品说明）辅助分类，确认前不会发送备注。点击确认",
+                    title = "确认智能记账数据范围",
+                    summary = "确认后，AI 可按设置使用脱敏备注和带有行序的候选金额。金额有分歧时预填 AI 选择，须你核对",
                     enabled = !busy,
                     insideMargin = rowPadding,
                     onClick = { pending = PendingAiSettings(initial, "") },
@@ -194,7 +194,9 @@ internal fun AiSettingsPage(
     CountGlassDialog(
         show = pendingSettings != null,
         title = if (enabled) "确认 AI 设置" else "启用 AI 服务",
-        summary = "请求将直接发送至 $address。智能记账在需要分类时会自动发送商户、商品、经脱敏的有效备注（如商品说明）、平台和可选分类，无合适分类时可建议新建（需你确认后创建）。账户不明确时可能发送付款方式、转出或转入渠道、银行尾四位及候选账户名称。服务商可能按用量收费。",
+        summary = "请求将直接发送至 $address。智能记账在需要分类时会自动发送商户、商品、经脱敏的有效备注（如商品说明）、平台和可选分类，无合适分类时可建议新建（需你确认后创建）。账户不明确时可能发送付款方式、转出或转入渠道、银行尾四位及候选账户名称。" +
+            (if (pendingSettings?.config?.amounts == true) "金额核对已开启，复杂账单会发送候选金额、页面行序、原有标签和相邻状态。需要分类时会提供收支两类候选。金额不一致时优先预填 AI 选择，并显示本地金额，须核对后入账。" else "") +
+            "服务商可能按用量收费。",
         onDismissRequest = { pending = null },
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
@@ -332,6 +334,11 @@ private fun AiSettingsForm(
                 SwitchPreference(
                     title = "账户辅助", summary = "补全收支账户和本人转账的转出、转入账户", checked = draft.accounts, enabled = !busy, insideMargin = rowPadding,
                     onCheckedChange = { draft = draft.copy(accounts = it) },
+                )
+                SwitchPreference(
+                    title = "金额核对", summary = "AI 独立判断收支、实付、优惠和退款，有分歧时优先预填 AI 金额，需核对后入账",
+                    checked = draft.amounts, enabled = !busy, insideMargin = rowPadding,
+                    onCheckedChange = { draft = draft.copy(amounts = it) },
                 )
                 SwitchPreference(
                     title = "备注整理", checked = draft.notes, enabled = !busy, insideMargin = rowPadding,
