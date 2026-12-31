@@ -548,7 +548,7 @@ class MemoryRuleRepository(
         }
         return rows.mapNotNull { row ->
             val payload = AutomationDraftPayload.fromJsonOrNull(row.parsedJson)
-            val merchantLabel = sequenceOf(row.merchant, payload?.merchant, payload?.observedMerchant)
+            val merchantLabel = sequenceOf(row.merchant, payload?.merchant, payload?.observedMerchantForLearning)
                 .filterNotNull().firstOrNull(MemoryRuleMatcher::isEligibleAutoLearnMerchant)?.trim()
             val merchant = MemoryRuleMatcher.merchantKey(merchantLabel)
             val merchantCutoff = merchantCutoffs?.optLong(merchant.orEmpty()) ?: 0L

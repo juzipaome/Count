@@ -82,6 +82,7 @@ data class AutomationDraftPayload(
     val evidenceLines: List<String> = emptyList(),
     val amountOptions: List<PaymentAmount> = emptyList(),
     val aiAmountReview: String? = null,
+    val aiRejectedMerchant: String? = null,
     val advisoryNotice: String? = null,
     val groupCandidateId: String? = null,
     val editedFields: Set<String> = emptySet(),
@@ -127,6 +128,23 @@ data class AutomationDraftPayload(
 ) {
     internal fun locationForBill(at: Long = occurredAt): BillLocation? =
         location?.takeIf { locationMeasuredAt == null || isNearBillTime(locationMeasuredAt, at) }
+
+    // Retain local identity evidence without teaching a rejected label to merchant rules.
+    val observedMerchantForLearning: String?
+        get() = observedMerchant.takeUnless { aiRejectedMerchant != null }
+
+    val aiReviewTitle: String?
+        get() = when {
+            aiRejectedMerchant != null && aiAmountReview != null -> "AI 商户和金额待核对"
+            aiRejectedMerchant != null -> "AI 商户待核对"
+            aiAmountReview != null -> "AI 金额待核对"
+            else -> null
+        }
+
+    val aiReviewNotice: String?
+        get() = aiRejectedMerchant?.let {
+            listOfNotNull("AI 认为「$it」可能是页面提示，请核对商户", aiAmountReview).joinToString("。")
+        } ?: aiAmountReview
 
     val canResolveSame: Boolean
         get() = !advisoryNotice.isNullOrBlank() &&
@@ -357,6 +375,7 @@ data class AutomationDraftPayload(
         if (evidenceLines.isNotEmpty()) propStringArray("evidence_lines", evidenceLines)
         if (amountOptions.isNotEmpty()) propStringArray("amount_options", amountOptions.map { it.encode() })
         aiAmountReview?.let { propString("ai_amount_review", it) }
+        aiRejectedMerchant?.let { propString("ai_rejected_merchant", it) }
         if (!advisoryNotice.isNullOrBlank()) propString("advisory_notice", advisoryNotice)
         groupCandidateId?.let { propString("group_candidate_id", it) }
         if (editedFields.isNotEmpty()) propStringArray("edited_fields", editedFields.sorted())
@@ -492,15 +511,18 @@ data class AutomationDraftPayload(
             else -> null
         }
         val incomingMerchant = parsed.merchant?.trim()?.takeIf { it.isNotEmpty() }
+        val rejectedAgain = aiRejectedMerchant != null && (parsed.merchantFromNoteFallback ||
+            isGenericPlatformMerchant(incomingMerchant) ||
+            AutomationNoteSynthesizer.cleanSpecificMerchant(incomingMerchant) == aiRejectedMerchant)
         val existingMerchant = merchant?.trim()?.takeIf { it.isNotEmpty() }
-        val canUpgradeGenericMerchant = preferMoreSpecificMerchant &&
-            DraftFieldKeys.MERCHANT !in editedFields &&
-            incomingMerchant != null &&
-            incomingMerchant !in genericPlatformMerchants &&
-            (existingMerchant == null || existingMerchant in genericPlatformMerchants)
+        val canUpgradeGenericMerchant = DraftFieldKeys.MERCHANT !in editedFields &&
+            incomingMerchant != null && !isGenericPlatformMerchant(incomingMerchant) &&
+            !rejectedAgain && (aiRejectedMerchant != null ||
+                existingMerchant?.let(WeChatPaymentParser::isPaymentSettingNotice) == true ||
+                preferMoreSpecificMerchant && (existingMerchant == null || existingMerchant in genericPlatformMerchants))
         val nextMerchant = when {
             canUpgradeGenericMerchant -> parsed.merchant
-            DraftFieldKeys.MERCHANT in editedFields || !merchant.isNullOrBlank() -> merchant
+            rejectedAgain || DraftFieldKeys.MERCHANT in editedFields || !merchant.isNullOrBlank() -> merchant
             else -> parsed.merchant
         }
         val nextMerchantFromNoteFallback = when {
@@ -670,6 +692,7 @@ data class AutomationDraftPayload(
                         nextToAccountId == toAccountId && (matchedAccountId == null || matchedAccountId == accountId) &&
                         (matchedToAccountId == null || matchedToAccountId == toAccountId))),
             merchant = nextMerchant,
+            aiRejectedMerchant = aiRejectedMerchant.takeUnless { canUpgradeGenericMerchant },
             merchantFromNoteFallback = nextMerchantFromNoteFallback,
             note = nextNote,
             items = nextItems,
@@ -743,7 +766,7 @@ data class AutomationDraftPayload(
         )
 
         internal fun isGenericPlatformMerchant(name: String?): Boolean =
-            name?.trim()?.takeIf { it.isNotEmpty() } in genericPlatformMerchants
+            name != null && (name.trim() in genericPlatformMerchants || WeChatPaymentParser.isPaymentSettingNotice(name))
 
         fun fromParsed(
             operationKey: String,
@@ -1002,6 +1025,7 @@ data class AutomationDraftPayload(
                     amountOptions = stringArrayField("amount_options").takeIf { it.size <= PaymentAmount.MAX_OPTIONS }
                         ?.mapNotNull(PaymentAmount::read).orEmpty(),
                     aiAmountReview = optString("ai_amount_review")?.takeIf { it.isNotBlank() },
+                    aiRejectedMerchant = optString("ai_rejected_merchant")?.takeIf { it.isNotBlank() },
                     advisoryNotice = optString("advisory_notice"),
                     groupCandidateId = optString("group_candidate_id"),
                     editedFields = edited,

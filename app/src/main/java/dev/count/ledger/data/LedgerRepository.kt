@@ -1929,7 +1929,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
         memoryRules.learnFromAutomationTransactionInTransaction(
             direction = direction,
             merchant = merchant,
-            fallbackObservedMerchant = payload?.observedMerchant,
+            fallbackObservedMerchant = payload?.observedMerchantForLearning,
             categoryId = categoryId,
             note = nextCleanNote,
             noteWasEdited = nextCleanNote != prevCleanNote,

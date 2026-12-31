@@ -2039,10 +2039,19 @@ object WeChatPaymentParser {
         return null
     }
 
+    private const val PAYMENT_SETTING = "(?:指纹|面容|人脸|刷脸|生物识别|小额免密|免密)(?:支付|付款|识别|验证)?"
+    private const val SETTING_ACTION = "(?:开启|开通|启用|关闭|停用)"
+    private val paymentSettingNotice = Regex(
+        "(?:您|你)?(?:(?:已成功|已|立即|去)?$SETTING_ACTION$PAYMENT_SETTING|" +
+            "$PAYMENT_SETTING(?:已(?:成功)?$SETTING_ACTION|${SETTING_ACTION}成功))[！!。]?",
+    )
+
+    internal fun isPaymentSettingNotice(text: String): Boolean = paymentSettingNotice.matches(text.trim())
+
     private fun sanitizeMerchantCandidate(raw: String): String? {
         val text = maskSensitiveCards(raw).trim()
         if (text.length !in 2..64) return null
-        if (text in genericNonMerchantTexts) return null
+        if (text in genericNonMerchantTexts || isPaymentSettingNotice(text)) return null
         if (isNonAmountMetadataLine(text)) return null
         if (text.contains(",支出") ||
             text.contains(",收入") ||

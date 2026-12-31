@@ -1684,7 +1684,7 @@ object MultiPlatformPaymentParser {
             val cleaned = WeChatPaymentParser.maskSensitiveCards(raw).trim()
             if (cleaned.length !in 2..100) return null
             if (cleaned == merchant) return null
-            if (cleaned in genericNonMerchantWords || isMetadataLine(cleaned)) return null
+            if (cleaned in genericNonMerchantWords || isMetadataLine(cleaned) || WeChatPaymentParser.isPaymentSettingNotice(cleaned)) return null
             if (WeChatPaymentParser.amountLineNoiseRegex.matches(cleaned) ||
                 WeChatPaymentParser.expenseSummaryHeaderRegex.matches(cleaned) ||
                 WeChatPaymentParser.incomeSummaryHeaderRegex.matches(cleaned) ||
@@ -1782,7 +1782,7 @@ object MultiPlatformPaymentParser {
     private fun sanitizeMerchant(raw: String): String? {
         val text = WeChatPaymentParser.maskSensitiveCards(raw).trim()
         if (text.length !in 2..64) return null
-        if (text in genericNonMerchantWords) return null
+        if (text in genericNonMerchantWords || WeChatPaymentParser.isPaymentSettingNotice(text)) return null
         if (WeChatPaymentParser.isNoteField(text) || multiPlatformMetadataPrefixes.any { text.startsWith(it) }) return null
         if (orderDetailStatusNoiseRegex.matches(text)) return null
         if (maskedPhoneOrContactRegex.containsMatchIn(text)) return null

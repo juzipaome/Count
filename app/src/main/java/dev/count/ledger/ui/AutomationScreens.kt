@@ -822,8 +822,9 @@ internal fun AutomationDraftsPage(
                                     if (payload?.markReimbursement == true) add("待报销" to false)
                                     if (payload?.markAa == true) add("待 AA" to false)
                                 }
-                                if (payload?.aiAmountReview != null) {
-                                    add("AI 金额待核对" to true)
+                                val aiReviewTitle = payload?.aiReviewTitle
+                                if (aiReviewTitle != null) {
+                                    add(aiReviewTitle to true)
                                 } else if (payload?.amountMinor == null) {
                                     add((if (payload?.amountStatus == AmountExtractionStatus.AMBIGUOUS) "多金额歧义" else "需补金额") to true)
                                 }

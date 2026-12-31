@@ -165,6 +165,41 @@ class AuditRegressionTest {
         assertEquals(check.taskId, database.recognition().findIdentity("WECHAT", "TRADE_ID", "12345678900001")?.taskId)
     }
 
+    @Test fun meituanBiometricPopupDoesNotBlockWalletBackfill(): Unit = runBlocking {
+        repo.setPlatformAutoRecordEnabled(AutomationPlatform.MEITUAN, true)
+        repo.setWeChatHistoryDetailEnabled(true)
+        val pkg = AutomationPlatform.MEITUAN.primaryPackage
+        val cashier = WeChatCaptureSnapshot(pkg, at + 7000L, "com.meituan.android.hybridcashier.HybridCashierActivity",
+            listOf("支付成功", "¥21.20", "支付方式", "中国工商银行储蓄卡(****)", "完成"))
+        val first = repo.recognition.ingestSnapshot(cashier) as IngestResult.CreatedDraft
+        val popup = cashier.copy(capturedAtEpochMs = at + 8000L, checkoutAmountHintMinor = 2120L,
+            lines = cashier.lines + "指纹支付已开启")
+        val repeated = repo.recognition.ingestSnapshot(popup) as IngestResult.MergedDuplicate
+        assertEquals(first.taskId, repeated.taskId)
+        suspend fun current() = requireNotNull(AutomationDraftPayload.fromJsonOrNull(
+            requireNotNull(database.recognition().taskById(first.taskId)).parsedJson))
+        assertNull(current().merchant)
+        assertNull(current().observedMerchant)
+        val ordered = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            .format(Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()))
+        val detail = WeChatCaptureSnapshot(pkg, at + 31000L, "com.sankuai.eh.framework.EHContainerActivity",
+            listOf("返回", "账单详情", "全部账单", "示例汤店（东门店）", "-21.20", "支付成功", "bbf-icon", "1",
+                "笔返利待领取", "支付方式", "中国工商银行储蓄卡(1234)", "下单时间", ordered, "下单平台", "美团App",
+                "消费场景", "外卖", "优惠推荐", "提升实名等级，保障财产安全", "交易单号", "12345678901234567890123456789012",
+                "复制", "更多", "订单详情", "查看原订单", "早餐套餐", "1件", "餐具", "1件", "剩余1件商品", "常见问题",
+                "更多", "在哪里可以找到全部账单？", "对该账单发起投诉"))
+        for (page in listOf(detail, detail.copy(capturedAtEpochMs = at + 58000L))) {
+            val result = repo.recognition.ingestSnapshot(page)
+            assertTrue(result.toString(), result is IngestResult.MergedDuplicate)
+            assertEquals(first.taskId, (result as IngestResult.MergedDuplicate).taskId)
+        }
+        assertEquals(1, repo.recognition.pendingTasks.first().size)
+        assertEquals("示例汤店（东门店）", current().merchant)
+        assertEquals(current().merchant, current().observedMerchant)
+        assertTrue(current().note.orEmpty().contains("示例汤店"))
+        assertEquals(2120L, current().amountMinor)
+    }
+
     private fun alipayPage(vararg lines: String) = WeChatCaptureSnapshot(
         packageName = AutomationPlatform.ALIPAY.primaryPackage, capturedAtEpochMs = at,
         lines = listOf("账单详情", "全部账单", "示例餐馆") + lines,
@@ -227,6 +262,78 @@ class AuditRegressionTest {
         assertNull(prepare(draft.copy(editedFields = setOf("amount")), true))
     }
 
+    @Test fun rejectedMerchantIsNotLearnedWhenTheUserConfirmsWithoutAReplacement(): Unit = runBlocking {
+        repo.setPlatformAutoRecordEnabled(AutomationPlatform.MEITUAN, true)
+        repo.setAutomationMemoryEnabled(true)
+        val account = repo.saveAccount(null, "余额", "WALLET", "100.00", "2026-05-01", null, 0)
+        val category = repo.saveCategory(null, "餐饮", "EXPENSE", null, null, 0)
+        val notice = "本次付款受到安全保护"
+        val page = WeChatCaptureSnapshot(AutomationPlatform.MEITUAN.primaryPackage, at,
+            "com.meituan.android.hybridcashier.HybridCashierActivity", listOf("支付成功", notice, "¥21.20"))
+        val first = repo.recognition.ingestSnapshot(page) as IngestResult.CreatedDraft
+        val config = AiConfig()
+        val prepared = requireNotNull(repo.recognition.prepareAiDraft(first.taskId, config))
+        requireNotNull(repo.recognition.applyAiDraft(first.taskId, config, prepared,
+            """{"merchantValid":false,"category":1}""") { true })
+        suspend fun task() = requireNotNull(database.recognition().taskById(first.taskId))
+        val reviewed = requireNotNull(AutomationDraftPayload.fromJsonOrNull(task().parsedJson))
+        assertNull(reviewed.categoryId)
+        assertNull(reviewed.observedMerchantForLearning)
+        repo.recognition.confirmDraft(first.taskId, task().version, reviewed.copy(accountId = account, categoryId = category))
+        val saved = requireNotNull(AutomationDraftPayload.fromJsonOrNull(task().parsedJson))
+        assertEquals(notice, saved.observedMerchant)
+        assertNull(saved.observedMerchantForLearning)
+        assertTrue(database.memoryRules().allClassificationRules().none { it.matchPattern == notice })
+    }
+
+    @Test fun merchantVerdictOnlyRejectsTheUneditedCandidateAndPreservesLocalIdentity(): Unit = runBlocking {
+        repo.setPlatformAutoRecordEnabled(AutomationPlatform.MEITUAN, true)
+        val account = repo.saveAccount(null, "余额", "WALLET", "100.00", "2026-05-01", null, 0)
+        val category = repo.saveCategory(null, "餐饮", "EXPENSE", null, null, 0)
+        val notice = "本次付款受到安全保护"
+        val page = WeChatCaptureSnapshot(AutomationPlatform.MEITUAN.primaryPackage, at,
+            "com.meituan.android.hybridcashier.HybridCashierActivity", listOf("支付成功", notice, "¥21.20"))
+        val first = repo.recognition.ingestSnapshot(page) as IngestResult.CreatedDraft
+        val config = AiConfig()
+        val prepared = requireNotNull(repo.recognition.prepareAiDraft(first.taskId, config))
+        val request = prepared.second
+        assertEquals(notice, request.body.getString("merchant"))
+        suspend fun task() = requireNotNull(database.recognition().taskById(first.taskId))
+        suspend fun payload() = requireNotNull(AutomationDraftPayload.fromJsonOrNull(task().parsedJson))
+        val local = payload()
+        assertEquals(notice, local.merchant)
+        val reject = """{"merchantValid":false}"""
+        for (invalid in listOf("""{"merchantValid":true}""", """{"merchantValid":null}""",
+            """{"merchantValid":"false"}""", """{"merchantValid":0}""", """{"merchantValid":false,"merchantValid":true}""",
+            """{"merchant":"编造的店铺"}""")) assertNull(request.applyTo(local, invalid))
+        assertNull(request.applyTo(local.copy(merchant = "新商户"), reject))
+        assertNull(request.applyTo(local.copy(editedFields = setOf("merchant")), reject))
+        assertEquals("我的备注", request.applyTo(local.copy(note = "我的备注", noteAutoGenerated = false), reject)?.note)
+        val result = requireNotNull(repo.recognition.applyAiDraft(first.taskId, config, prepared, reject) { true })
+        assertFalse(result.canQuickConfirmWith(account, category))
+        assertTrue(result.focusContent().contains(notice))
+        assertNull(payload().merchant)
+        assertNull(payload().note)
+        assertEquals(notice, payload().observedMerchant)
+        assertEquals(notice, payload().aiRejectedMerchant)
+        assertEquals(2120L, payload().amountMinor)
+        val repeated = (MultiPlatformPaymentParser.parse(page) as WeChatParseOutcome.Accepted).draft
+        val merged = payload().mergeDuplicateObservation(repeated)
+        assertNull(merged.merchant)
+        assertNull(merged.note)
+        val enriched = merged.mergeDuplicateObservation(repeated.copy(merchant = "示例面馆", itemNames = listOf("牛肉面")))
+        assertEquals("示例面馆", enriched.merchant)
+        assertNull(enriched.aiRejectedMerchant)
+        assertEquals("示例面馆 · 牛肉面", enriched.note)
+        repo.recognition.updateDraftEdits(first.taskId, task().version, local)
+        assertNull(payload().merchant)
+        assertNull(payload().note)
+        val changed = payload().copy(merchant = "手填店名", editedFields = setOf("merchant"))
+        repo.recognition.updateDraftEdits(first.taskId, task().version, changed)
+        assertNull(repo.recognition.applyAiDraft(first.taskId, config, prepared, reject) { true })
+        assertEquals("手填店名", payload().merchant)
+    }
+
     @Test fun amountDisagreementBlocksQuickConfirmationWithoutChangingLocalEvidence(): Unit = runBlocking {
         val account = repo.saveAccount(null, "余额宝", "WALLET", "100.00", "2026-05-01", null, 0)
         val category = repo.saveCategory(null, "聚餐", "EXPENSE", null, null, 0)
@@ -265,6 +372,11 @@ class AuditRegressionTest {
         assertNull(late.applyTo(saved, """{"note":"无关商品"}""", savedNoteOnly = true))
         assertNull(request.applyTo(local, """{"amount":2,"kind":999}"""))
         assertNull(request.applyTo(local, """{"amount":2,"discount":2}"""))
+        val combined = requireNotNull(request.applyTo(local, """{"amount":2,"merchantValid":false}"""))
+        assertEquals(4000L, combined.amountMinor)
+        assertNull(combined.merchant)
+        assertTrue(combined.aiReviewNotice.orEmpty().contains("示例餐馆"))
+        assertTrue(combined.aiReviewNotice.orEmpty().contains("38.00"))
         val answer = """{"amount":2,"kind":2,"discount":1}"""
         assertNull(repo.recognition.applyAiDraft(created.taskId, config, prepared, answer) { true })
         val alert = requireNotNull(repo.recognition.applyAiDraft(created.taskId, config, prepared, answer, allowAmounts = true) { true })
@@ -282,7 +394,7 @@ class AuditRegressionTest {
         assertEquals(4000L, payload.amountMinor)
         assertEquals(3800L, payload.observedAmountMinor)
         assertTrue(payload.aiAmountReview.orEmpty().contains("本地 ¥38.00"))
-        assertEquals(alert.aiAmountReview, payload.aiAmountReview)
+        assertEquals(alert.aiReviewNotice, payload.aiAmountReview)
         // The editor may have opened before the AI response arrived.
         val stale = repo.recognition.updateDraftEdits(task.id, task.version, local)
         assertEquals(4000L, AutomationDraftPayload.fromJsonOrNull(stale.parsedJson)?.amountMinor)
@@ -290,7 +402,7 @@ class AuditRegressionTest {
         val edited = repo.recognition.updateDraftEdits(task.id, stale.version,
             local.copy(amountOptions = emptyList(), amountMinor = 3900L, editedFields = setOf("amount")))
         val reopened = requireNotNull(AutomationDraftPayload.fromJsonOrNull(edited.parsedJson))
-        assertEquals(alert.aiAmountReview, reopened.aiAmountReview)
+        assertEquals(alert.aiReviewNotice, reopened.aiAmountReview)
         assertEquals(local.amountOptions, reopened.amountOptions)
         assertEquals(3900L, reopened.amountMinor)
         assertEquals(3800L, reopened.observedAmountMinor)

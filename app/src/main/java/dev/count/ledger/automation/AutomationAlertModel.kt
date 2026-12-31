@@ -30,7 +30,7 @@ data class AutomationDraftAlert(
     val confirmedDestination: String? = null,
     val confirmedDestinationId: Long? = null,
     val taskVersion: Long = 1L,
-    val aiAmountReview: String? = null,
+    val aiReviewNotice: String? = null,
 ) {
     private val platform: AutomationPlatform
         get() = AutomationPlatform.fromPackage(sourcePackage) ?: AutomationPlatform.WECHAT
@@ -45,7 +45,7 @@ data class AutomationDraftAlert(
             !matchedAccountName.isNullOrBlank()
 
     fun canQuickConfirmWith(accountId: Long?, categoryId: Long?): Boolean =
-        !isSuspectedDuplicate && aiAmountReview == null &&
+        !isSuspectedDuplicate && aiReviewNotice == null &&
             amountMinor != null &&
             amountMinor > 0L &&
             amountStatus == AmountExtractionStatus.EXACT &&
@@ -114,7 +114,7 @@ data class AutomationDraftAlert(
 
     fun bigIslandRightText(): String = when {
         isSuspectedDuplicate -> "疑似重复"
-        aiAmountReview != null -> "待核对"
+        aiReviewNotice != null -> "待核对"
         amountMinor != null && amountMinor > 0L -> signedAmountText()
         amountStatus == AmountExtractionStatus.AMBIGUOUS -> "待核对"
         else -> "待补全"
@@ -138,7 +138,7 @@ data class AutomationDraftAlert(
     }
 
     fun focusContent(): String {
-        aiAmountReview?.let { return it }
+        aiReviewNotice?.let { return it }
         if (isSuspectedDuplicate) {
             return advisoryNotice?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "${platform.shortName} · 疑似与已有记录重复，请核对是否为同一笔"
@@ -181,7 +181,7 @@ data class AutomationDraftAlert(
     }
 
     fun amountSemanticRole(): AlertAmountRole = when {
-        isSuspectedDuplicate || aiAmountReview != null || amountMinor == null || amountMinor <= 0L -> AlertAmountRole.NEEDS_REVIEW
+        isSuspectedDuplicate || aiReviewNotice != null || amountMinor == null || amountMinor <= 0L -> AlertAmountRole.NEEDS_REVIEW
         transactionType == WeChatPaymentParser.TX_TYPE_INCOME -> AlertAmountRole.INCOME
         transactionType == WeChatPaymentParser.TX_TYPE_EXPENSE -> AlertAmountRole.EXPENSE
         else -> AlertAmountRole.REFUND
@@ -230,7 +230,7 @@ data class AutomationDraftAlert(
                 transactionType == WeChatPaymentParser.TX_TYPE_INCOME)
         return when {
             isSuspectedDuplicate -> "$platformLabel · 疑似重复 · 请核对"
-            aiAmountReview != null -> "$platformLabel · 金额待核对"
+            aiReviewNotice != null -> "$platformLabel · AI 待核对"
             canQuickConfirm && confirmedDestination != null -> "$accountName → $confirmedDestination"
             canQuickConfirm && accountName != null -> "$platformLabel · $accountName"
             accountName != null && hasNewCategorySuggestion -> "$platformLabel · $accountName · 建议新建分类"
@@ -253,7 +253,7 @@ data class AutomationDraftAlert(
     }
 
     fun overlayHeaderHint(): String = when {
-        aiAmountReview != null -> aiAmountReview
+        aiReviewNotice != null -> aiReviewNotice
         isSuspectedDuplicate ->
             advisoryNotice?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "${platform.shortName} · 疑似重复 · 请确认是否为同一笔"
