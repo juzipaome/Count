@@ -17,6 +17,8 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.reflect.KProperty
 import kotlinx.coroutines.flow.drop
 
@@ -89,3 +91,8 @@ internal fun rememberNoteOrigin(
     }
     return automatic
 }
+
+@Composable
+internal fun countTextFieldColors() = TextFieldDefaults.textFieldColors(
+    labelColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+)

@@ -82,7 +82,7 @@ import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Date
-import top.yukonga.miuix.kmp.icon.symbol.Sort1
+import top.yukonga.miuix.kmp.icon.symbol.Sort
 import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -273,8 +273,8 @@ internal fun CalendarScreen(
         modifier = Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
-            .testTag("账单日历列表"),
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .testTag("账单日历列表"), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(extraBottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {
@@ -540,7 +540,7 @@ internal fun CalendarScreen(
                         inline = true,
                     ) {
                         Icon(
-                            imageVector = MiuixIcons.Symbol.Sort1.toImageVector(),
+                            imageVector = MiuixIcons.Symbol.Sort.toImageVector(),
                             contentDescription = "排序方式",
                             modifier = Modifier.size(20.dp),
                             tint = MiuixTheme.colorScheme.onSurfaceVariantActions,

@@ -13,9 +13,10 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -70,8 +71,8 @@ internal fun AiSettingsPage(
     onMonthly: (Boolean) -> Unit,
     needsNoteScopeConsent: Boolean = false,
 ) {
-    var sheet by remember { mutableStateOf<AiSettingsSheet?>(null) }
-    var showSheet by remember { mutableStateOf(false) }
+    var sheet by rememberSaveable { mutableStateOf<AiSettingsSheet?>(null) }
+    var showSheet by rememberSaveable { mutableStateOf(false) }
     var pending by remember { mutableStateOf<PendingAiSettings?>(null) }
     var showPrivacy by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -83,8 +84,8 @@ internal fun AiSettingsPage(
     }
 
     Column(
-        Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
-            .verticalScroll(rememberScrollState()).padding(secondaryContentPadding()),
+        Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .verticalScroll(rememberScrollState().trackPageScroll(), overscrollEffect = null).padding(secondaryContentPadding()),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {
         Card {
@@ -169,22 +170,18 @@ internal fun AiSettingsPage(
     }
 
     sheet?.let { activeSheet ->
-        CountGlassBottomSheet(
+        AiSettingsForm(
+            activeSheet, initial, enabled, hasKey, busy || !showSheet || pending != null,
             show = showSheet,
-            title = activeSheet.title,
-            onDismissRequest = { showSheet = false },
-            onDismissFinished = { if (!showSheet) sheet = null },
-        ) {
-            key(activeSheet) {
-                AiSettingsForm(activeSheet, initial, enabled, hasKey, busy || !showSheet || pending != null) { config, apiKey ->
-                    if (!showSheet || pending != null) return@AiSettingsForm
-                    if (enabled) {
-                        pending = PendingAiSettings(config, apiKey)
-                    } else {
-                        showSheet = false
-                        onSave(config, apiKey, false)
-                    }
-                }
+            dismiss = { showSheet = false },
+            dismissed = { if (!showSheet) sheet = null },
+        ) { config, apiKey ->
+            if (!showSheet || pending != null) return@AiSettingsForm
+            if (enabled) {
+                pending = PendingAiSettings(config, apiKey)
+            } else {
+                showSheet = false
+                onSave(config, apiKey, false)
             }
         }
     }
@@ -255,139 +252,153 @@ private fun AiSettingsForm(
     enabled: Boolean,
     hasKey: Boolean,
     busy: Boolean,
+    show: Boolean,
+    dismiss: () -> Unit,
+    dismissed: () -> Unit,
     onSave: (AiConfig, String) -> Unit,
 ) {
-    var draft by remember(initial) { mutableStateOf(initial) }
-    var service by remember(initial) { mutableStateOf(AiService.forAddress(initial.baseUrl)) }
-    val baseUrl = remember(initial) { TextFieldState(initial.baseUrl) }
-    val model = remember(initial) { TextFieldState(initial.model) }
-    val analysisModel = remember(initial) { TextFieldState(initial.analysisModel) }
-    val apiKey = remember { TextFieldState() }
-    val limit = remember(initial) { TextFieldState(initial.dailyLimit.toString()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val focusManager = LocalFocusManager.current
-    val rowPadding = CountUiDefaults.RowPadding
-
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+    var draft by rememberSaveable(initial, stateSaver = Saver<AiConfig, String>(
+        save = { it.asJson().toString() },
+        restore = { AiConfig.read(org.json.JSONObject(it)) },
+    )) { mutableStateOf(initial) }
+    var service by rememberSaveable(initial) { mutableStateOf(AiService.forAddress(initial.baseUrl)) }
+    val baseUrl = rememberDraftText(initial) { initial.baseUrl }
+    val model = rememberDraftText(initial) { initial.model }
+    val analysisModel = rememberDraftText(initial) { initial.analysisModel }
+    val limit = rememberDraftText(initial) { initial.dailyLimit.toString() }
+    CountGlassBottomSheet(
+        show = show, title = sheet.title, onDismissRequest = dismiss, onDismissFinished = dismissed,
     ) {
-        if (sheet == AiSettingsSheet.Service) {
-            GlassDropdownPreference(
-                title = "服务商",
-                items = AiService.entries.map { it.label },
-                selectedIndex = service.ordinal,
+        val apiKey = remember { TextFieldState() }
+        var error by remember { mutableStateOf<String?>(null) }
+        val focusManager = LocalFocusManager.current
+        val rowPadding = CountUiDefaults.RowPadding
+
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
+        ) {
+            if (sheet == AiSettingsSheet.Service) {
+                GlassDropdownPreference(
+                    title = "服务商",
+                    items = AiService.entries.map { it.label },
+                    selectedIndex = service.ordinal,
+                    enabled = !busy,
+                    backdrop = LocalCountBackdrop.current,
+                    insideMargin = rowPadding,
+                    onSelectedIndexChange = { index ->
+                        val selected = AiService.entries[index]
+                        if (service != selected) {
+                            service = selected
+                            baseUrl.resetText(selected.baseUrl)
+                            model.resetText(selected.model)
+                            analysisModel.clearAndForget()
+                            apiKey.clearAndForget()
+                            error = null
+                        }
+                    },
+                )
+                if (error != null) OnTextChanged(baseUrl) { error = null }
+                TextField(
+                    colors = countTextFieldColors(),
+                    state = baseUrl,
+                    label = "HTTPS 服务地址",
+                    enabled = !busy,
+                    readOnly = service != AiService.Custom,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error != null) OnTextChanged(apiKey) { error = null }
+                CountPasswordField(
+                    state = apiKey,
+                    label = if (hasKey && baseUrl.text.contentEquals(initial.baseUrl)) "API 密钥（留空保留）" else "API 密钥",
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error != null) OnTextChanged(model) { error = null }
+                TextField(
+                    colors = countTextFieldColors(),
+                    state = model,
+                    label = "默认模型",
+                    enabled = !busy,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error != null) OnTextChanged(analysisModel) { error = null }
+                TextField(
+                    colors = countTextFieldColors(),
+                    state = analysisModel,
+                    label = "账单分析模型（选填）",
+                    enabled = !busy,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Card {
+                    SwitchPreference(
+                        title = "分类建议", summary = "无合适分类时可建议新建，需你确认后创建", checked = draft.categories, enabled = !busy, insideMargin = rowPadding,
+                        onCheckedChange = { draft = draft.copy(categories = it) },
+                    )
+                    SwitchPreference(
+                        title = "账户辅助", summary = "补全收支账户和本人转账的转出、转入账户", checked = draft.accounts, enabled = !busy, insideMargin = rowPadding,
+                        onCheckedChange = { draft = draft.copy(accounts = it) },
+                    )
+                    SwitchPreference(
+                        title = "金额核对", summary = "AI 独立判断收支、实付、优惠和退款，有分歧时优先预填 AI 金额，需核对后入账",
+                        checked = draft.amounts, enabled = !busy, insideMargin = rowPadding,
+                        onCheckedChange = { draft = draft.copy(amounts = it) },
+                    )
+                    SwitchPreference(
+                        title = "备注整理", checked = draft.notes, enabled = !busy, insideMargin = rowPadding,
+                        onCheckedChange = { draft = draft.copy(notes = it) },
+                    )
+                }
+                Card {
+                    SwitchPreference(
+                        title = "仅 WLAN", checked = draft.wifiOnly, enabled = !busy, insideMargin = rowPadding,
+                        onCheckedChange = { draft = draft.copy(wifiOnly = it) },
+                    )
+                    SwitchPreference(
+                        title = "省用量模式", checked = draft.economy, enabled = !busy, insideMargin = rowPadding,
+                        onCheckedChange = { draft = draft.copy(economy = it) },
+                    )
+                }
+                if (error != null) OnTextChanged(limit) { error = null }
+                TextField(
+                    colors = countTextFieldColors(),
+                    state = limit,
+                    label = "每日自动请求上限（1–1000）",
+                    enabled = !busy,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            error?.let { Text(it, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error) }
+            TextButton(
+                text = "保存设置",
                 enabled = !busy,
-                backdrop = LocalCountBackdrop.current,
-                insideMargin = rowPadding,
-                onSelectedIndexChange = { index ->
-                    val selected = AiService.entries[index]
-                    if (service != selected) {
-                        service = selected
-                        baseUrl.resetText(selected.baseUrl)
-                        model.resetText(selected.model)
-                        analysisModel.clearAndForget()
-                        apiKey.clearAndForget()
-                        error = null
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    focusManager.clearFocus()
+                    val key = apiKey.text.toString().trim()
+                    try {
+                        val config = draft.copy(
+                            baseUrl = baseUrl.text.toString(),
+                            model = model.text.toString().trim(),
+                            analysisModel = analysisModel.text.toString().trim(),
+                            dailyLimit = limit.text.toString().toIntOrNull() ?: 0,
+                        ).checked()
+                        require(!enabled || key.isNotEmpty() || (hasKey && config.baseUrl == initial.baseUrl)) {
+                            "继续启用 AI 需要为此服务填写 API 密钥"
+                        }
+                        onSave(config, key)
+                    } catch (invalid: IllegalArgumentException) {
+                        error = invalid.message ?: "请检查 AI 设置"
                     }
                 },
             )
-            if (error != null) OnTextChanged(baseUrl) { error = null }
-            TextField(
-                state = baseUrl,
-                label = "HTTPS 服务地址",
-                enabled = !busy,
-                readOnly = service != AiService.Custom,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (error != null) OnTextChanged(apiKey) { error = null }
-            CountPasswordField(
-                state = apiKey,
-                label = if (hasKey && baseUrl.text.contentEquals(initial.baseUrl)) "API 密钥（留空保留）" else "API 密钥",
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (error != null) OnTextChanged(model) { error = null }
-            TextField(
-                state = model,
-                label = "默认模型",
-                enabled = !busy,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (error != null) OnTextChanged(analysisModel) { error = null }
-            TextField(
-                state = analysisModel,
-                label = "账单分析模型（选填）",
-                enabled = !busy,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            Card {
-                SwitchPreference(
-                    title = "分类建议", summary = "无合适分类时可建议新建，需你确认后创建", checked = draft.categories, enabled = !busy, insideMargin = rowPadding,
-                    onCheckedChange = { draft = draft.copy(categories = it) },
-                )
-                SwitchPreference(
-                    title = "账户辅助", summary = "补全收支账户和本人转账的转出、转入账户", checked = draft.accounts, enabled = !busy, insideMargin = rowPadding,
-                    onCheckedChange = { draft = draft.copy(accounts = it) },
-                )
-                SwitchPreference(
-                    title = "金额核对", summary = "AI 独立判断收支、实付、优惠和退款，有分歧时优先预填 AI 金额，需核对后入账",
-                    checked = draft.amounts, enabled = !busy, insideMargin = rowPadding,
-                    onCheckedChange = { draft = draft.copy(amounts = it) },
-                )
-                SwitchPreference(
-                    title = "备注整理", checked = draft.notes, enabled = !busy, insideMargin = rowPadding,
-                    onCheckedChange = { draft = draft.copy(notes = it) },
-                )
-            }
-            Card {
-                SwitchPreference(
-                    title = "仅 WLAN", checked = draft.wifiOnly, enabled = !busy, insideMargin = rowPadding,
-                    onCheckedChange = { draft = draft.copy(wifiOnly = it) },
-                )
-                SwitchPreference(
-                    title = "省用量模式", checked = draft.economy, enabled = !busy, insideMargin = rowPadding,
-                    onCheckedChange = { draft = draft.copy(economy = it) },
-                )
-            }
-            if (error != null) OnTextChanged(limit) { error = null }
-            TextField(
-                state = limit,
-                label = "每日自动请求上限（1–1000）",
-                enabled = !busy,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
-        error?.let { Text(it, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error) }
-        TextButton(
-            text = "保存设置",
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                focusManager.clearFocus()
-                val key = apiKey.text.toString().trim()
-                try {
-                    val config = draft.copy(
-                        baseUrl = baseUrl.text.toString(),
-                        model = model.text.toString().trim(),
-                        analysisModel = analysisModel.text.toString().trim(),
-                        dailyLimit = limit.text.toString().toIntOrNull() ?: 0,
-                    ).checked()
-                    require(!enabled || key.isNotEmpty() || (hasKey && config.baseUrl == initial.baseUrl)) {
-                        "继续启用 AI 需要为此服务填写 API 密钥"
-                    }
-                    onSave(config, key)
-                } catch (invalid: IllegalArgumentException) {
-                    error = invalid.message ?: "请检查 AI 设置"
-                }
-            },
-        )
     }
 }

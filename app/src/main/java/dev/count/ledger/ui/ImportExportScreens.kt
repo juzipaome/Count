@@ -3,7 +3,6 @@ package dev.count.ledger.ui
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.input.TextFieldState
@@ -174,7 +173,7 @@ internal fun ImportExportScreen(
         }
     }
 
-    BackHandler(enabled = activePlan != null) {
+    PageBackHandler(CountRoute.ImportExport, activePlan != null || working) {
         if (!working) {
             model.clearActiveImportPlan()
         }
@@ -527,8 +526,8 @@ private fun ImportExportHubContent(
         modifier = Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
-            .verticalScroll(rememberScrollState())
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .verticalScroll(rememberScrollState().trackPageScroll(), overscrollEffect = null)
             .padding(secondaryContentPadding()),
     ) {
         if (working) {
@@ -734,8 +733,8 @@ private fun ImportPrecheckContent(
             modifier = Modifier
                 .weight(1f)
                 .scrollEndHaptic()
-                .overScrollVertical()
-                .testTag("导入预检列表"),
+                .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+                .testTag("导入预检列表"), state = rememberPageListState(), overscrollEffect = null,
             contentPadding = PaddingValues(
                 start = CountUiDefaults.PagePadding,
                 end = CountUiDefaults.PagePadding,

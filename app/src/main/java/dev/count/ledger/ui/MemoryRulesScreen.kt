@@ -1,7 +1,5 @@
 package dev.count.ledger.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,7 +56,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
-import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close
 import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -119,27 +117,29 @@ internal fun MemoryRulesRoute(
     val fixedRulesListState = rememberLazyListState()
     val legacyRulesListState = rememberLazyListState()
 
-    var showRuleSheet by remember { mutableStateOf(false) }
-    var editingRule by remember { mutableStateOf<ClassificationRule?>(null) }
-    var ruleDirection by remember { mutableStateOf("EXPENSE") }
-    var ruleMatchType by remember { mutableStateOf(ClassificationRule.MATCH_CONTAINS) }
-    val rulePatternField = remember { TextFieldState() }
+    var showRuleSheet by rememberSaveable { mutableStateOf(false) }
+    var editingRuleId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingRule = allRules.firstOrNull { it.id == editingRuleId }
+    var ruleDirection by rememberSaveable { mutableStateOf("EXPENSE") }
+    var ruleMatchType by rememberSaveable { mutableStateOf(ClassificationRule.MATCH_CONTAINS) }
+    val rulePatternField = rememberDraftText()
     var rulePattern by rulePatternField
-    var rulePlatformKey by remember { mutableStateOf("ALL") }
-    var ruleCategoryId by remember { mutableStateOf<Long?>(null) }
-    val ruleRecommendedNoteField = remember { TextFieldState() }
+    var rulePlatformKey by rememberSaveable { mutableStateOf("ALL") }
+    var ruleCategoryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val ruleRecommendedNoteField = rememberDraftText()
     var ruleRecommendedNote by ruleRecommendedNoteField
-    var ruleSheetError by remember { mutableStateOf<String?>(null) }
+    var ruleSheetError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var showPrefSheet by remember { mutableStateOf(false) }
-    var editingPref by remember { mutableStateOf<CategoryAccountPreference?>(null) }
-    var prefDirection by remember { mutableStateOf("EXPENSE") }
-    var prefCategoryId by remember { mutableStateOf<Long?>(null) }
-    var prefAccountId by remember { mutableStateOf("") }
-    var prefSheetError by remember { mutableStateOf<String?>(null) }
+    var showPrefSheet by rememberSaveable { mutableStateOf(false) }
+    var editingPrefId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingPref = allPrefs.firstOrNull { it.categoryId == editingPrefId }
+    var prefDirection by rememberSaveable { mutableStateOf("EXPENSE") }
+    var prefCategoryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var prefAccountId by rememberSaveable { mutableStateOf("") }
+    var prefSheetError by rememberSaveable { mutableStateOf<String?>(null) }
 
     var pendingClearMode by remember { mutableStateOf<ClearMemoryMode?>(null) }
-    BackHandler(habitPage != HabitPage.FIXED && !showRuleSheet && !showPrefSheet && pendingForget == null) { back() }
+    PageBackHandler(CountRoute.AutomationMemory, habitPage != HabitPage.FIXED && !showRuleSheet && !showPrefSheet && pendingForget == null) { back() }
 
     var ruleSearch by rememberSaveable(rulesAreLegacy) { mutableStateOf("") }
     var ruleSearchExpanded by remember(rulesAreLegacy) { mutableStateOf(false) }
@@ -161,7 +161,7 @@ internal fun MemoryRulesRoute(
         if (direction == "INCOME") selectableIncomeCategories else selectableExpenseCategories
 
     fun openNewRuleSheet() {
-        editingRule = null
+        editingRuleId = null
         ruleDirection = "EXPENSE"
         ruleMatchType = ClassificationRule.MATCH_CONTAINS
         rulePattern = ""
@@ -173,7 +173,7 @@ internal fun MemoryRulesRoute(
     }
 
     fun openEditRuleSheet(rule: ClassificationRule) {
-        editingRule = rule
+        editingRuleId = rule.id
         ruleDirection = rule.direction
         ruleMatchType = rule.matchType
         rulePattern = rule.matchPattern
@@ -207,7 +207,7 @@ internal fun MemoryRulesRoute(
     }
 
     fun openNewPrefSheet() {
-        editingPref = null
+        editingPrefId = null
         prefDirection = "EXPENSE"
         prefCategoryId = null
         prefAccountId = state.accounts.firstOrNull { !it.archived && it.nature == "ASSET" }?.id?.toString().orEmpty()
@@ -217,7 +217,7 @@ internal fun MemoryRulesRoute(
 
     fun openEditPrefSheet(pref: CategoryAccountPreference) {
         val catDirection = categoriesById[pref.categoryId]?.direction ?: "EXPENSE"
-        editingPref = pref
+        editingPrefId = pref.categoryId
         prefDirection = catDirection
         prefCategoryId = pref.categoryId
         prefAccountId = pref.accountId.toString()
@@ -438,12 +438,12 @@ internal fun MemoryRulesRoute(
                 label = "搜索商户、关键词、分类、备注或账户",
             )
             LazyColumn(
-                state = if (rulesAreLegacy) legacyRulesListState else fixedRulesListState,
+                state = (if (rulesAreLegacy) legacyRulesListState else fixedRulesListState).trackPageScroll(),
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical()
-                    .testTag("记账习惯列表"),
+                    .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+                    .testTag("记账习惯列表"), overscrollEffect = null,
                 contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + countBottomPadding()),
                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
             ) {
@@ -505,7 +505,7 @@ internal fun MemoryRulesRoute(
                                             modifier = Modifier.testTag("删除分类规则-${rule.id}"),
                                         ) {
                                             Icon(
-                                                MiuixIcons.Symbol.Close1.toImageVector(),
+                                                MiuixIcons.Symbol.Close.toImageVector(),
                                                 contentDescription = "删除规则",
                                                 tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                                 modifier = Modifier.size(18.dp),
@@ -574,7 +574,7 @@ internal fun MemoryRulesRoute(
                                             modifier = Modifier.testTag("删除常用账户-${pref.categoryId}"),
                                         ) {
                                             Icon(
-                                                MiuixIcons.Symbol.Close1.toImageVector(),
+                                                MiuixIcons.Symbol.Close.toImageVector(),
                                                 contentDescription = "删除常用账户",
                                                 tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                                 modifier = Modifier.size(18.dp),
@@ -594,7 +594,7 @@ internal fun MemoryRulesRoute(
 
     CountGlassBottomSheet(
         show = showRuleSheet,
-        title = if (editingRule == null) "新增商户/关键词规则" else "编辑商户/关键词规则",
+        title = if (editingRuleId == null) "新增商户/关键词规则" else "编辑商户/关键词规则",
         onDismissRequest = { showRuleSheet = false },
     ) {
         val selectableCategories = selectableCategoriesFor(ruleDirection)
@@ -679,7 +679,7 @@ internal fun MemoryRulesRoute(
                         else -> {
                             ruleSheetError = null
                             model.saveManualClassificationRule(
-                                editingId = editingRule?.id,
+                                editingId = editingRuleId,
                                 direction = ruleDirection,
                                 sourcePlatform = rulePlatformKey.takeIf { it != "ALL" },
                                 matchType = ruleMatchType,
@@ -715,7 +715,7 @@ internal fun MemoryRulesRoute(
 
     CountGlassBottomSheet(
         show = showPrefSheet,
-        title = if (editingPref == null) "新增常用账户记忆" else "编辑常用账户记忆",
+        title = if (editingPrefId == null) "新增常用账户记忆" else "编辑常用账户记忆",
         onDismissRequest = { showPrefSheet = false },
     ) {
         val selectableCategories = selectableCategoriesFor(prefDirection)
@@ -735,7 +735,7 @@ internal fun MemoryRulesRoute(
                 .padding(horizontal = CountUiDefaults.CardInset, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
         ) {
-            if (editingPref == null) {
+            if (editingPrefId == null) {
                 ChoiceField(
                     label = "收支方向",
                     value = prefDirection,
@@ -854,10 +854,11 @@ internal fun MemoryRulesRoute(
         }
     }
 
-    pendingClearMode?.let { clearMode ->
+    RetainedDialog(pendingClearMode) { clearMode, finished ->
         val includeManual = clearMode == ClearMemoryMode.ALL
         CountGlassDialog(
-            show = true,
+            show = pendingClearMode != null,
+            onDismissFinished = finished,
             title = if (includeManual) "清空全部记忆规则" else "清空自动学习规则",
             summary = if (includeManual) {
                 "清除固定偏好与自动学习结果。账单和排除的商户会保留。"
@@ -875,10 +876,11 @@ internal fun MemoryRulesRoute(
                 Spacer(Modifier.width(20.dp))
                 CountDialogButton(
                     text = if (includeManual) "清空全部" else "清空自动学习",
-                    enabled = !busy,
+                    enabled = pendingClearMode != null && !busy,
                     role = GlassDialogButtonRole.Destructive,
                     modifier = Modifier.weight(1f),
                     onClick = {
+                        if (pendingClearMode != clearMode) return@CountDialogButton
                         pendingClearMode = null
                         model.clearMemoryRules(includeManual = includeManual) {
                             learnedHabits = null
@@ -928,7 +930,7 @@ private fun HabitLearningContent(
         )
     }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().imePadding(),
+        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current).imePadding(), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = PaddingValues(bottom = CountUiDefaults.SectionSpacing + countBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
     ) {

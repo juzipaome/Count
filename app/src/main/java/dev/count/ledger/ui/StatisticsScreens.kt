@@ -2094,7 +2094,7 @@ internal fun StatisticsMonthlyTrendDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
             .testTag(
                 when {
                     period.isYear && isExpense -> "全年逐月支出详情列表"
@@ -2102,7 +2102,7 @@ internal fun StatisticsMonthlyTrendDetailScreen(
                     isExpense -> "逐月支出详情列表"
                     else -> "逐月收入详情列表"
                 },
-            ),
+            ), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {
@@ -2281,8 +2281,8 @@ internal fun StatisticsSurplusTrendDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
-            .testTag(if (period.isYear) "全年逐月收支详情列表" else "逐月收支详情列表"),
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .testTag(if (period.isYear) "全年逐月收支详情列表" else "逐月收支详情列表"), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {

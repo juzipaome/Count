@@ -249,6 +249,7 @@ internal fun transactionPrimaryAmountColor(
 @Composable
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
+                            modifier: Modifier = Modifier,
                             showDate: Boolean = false,
                             accountId: Long? = null, onClick: () -> Unit,
                             onLongClick: (() -> Unit)? = null,
@@ -320,7 +321,7 @@ internal fun TransactionRow(entry: LedgerEntrySummary, state: FoundationState,
     } else {
         Color.Transparent
     }
-    val rowModifier = Modifier
+    val rowModifier = modifier
         .then(
             if (!selectionMode && expansionSource) {
                 Modifier.navTransitionSource(
@@ -602,8 +603,8 @@ internal fun TransactionsPage(transactions: List<LedgerEntrySummary>, limit: Int
             if (shouldLoadMore && transactions.size > limit && groups.isNotEmpty()) loadMore()
         }
     }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
-        .testTag(listTag ?: if (account == null) "全部账单列表" else "账户账单列表"),
+    LazyColumn(state = listState.trackPageScroll(), modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+        .testTag(listTag ?: if (account == null) "全部账单列表" else "账户账单列表"), overscrollEffect = null,
         contentPadding = secondaryContentPadding(extraBottom = if (selectionMode) BatchToolbarHeight else 0.dp),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
         topContent?.invoke(this)
@@ -678,7 +679,7 @@ internal fun TransactionDetailPage(detail: TransactionDetail?, loaded: Boolean, 
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onShowMessage("已复制")
     }
-    LazyColumn(modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().testTag("账单详情列表"), contentPadding = secondaryContentPadding(),
+    LazyColumn(modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current).testTag("账单详情列表"), state = rememberPageListState(), overscrollEffect = null, contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing)) {
         if (!loaded && detail == null) item {
             Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }

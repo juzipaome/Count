@@ -51,7 +51,7 @@ internal fun CountPasswordField(
 ) {
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
-    val colors = TextFieldDefaults.textFieldColors()
+    val colors = countTextFieldColors()
     val style = MiuixTheme.textStyles.main
     val contentColor = LocalContentColor.current
     BasicSecureTextField(

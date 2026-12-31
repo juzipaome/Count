@@ -129,7 +129,7 @@ internal fun TrashPage(
         }
     }
     LazyColumn(
-        Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().testTag("回收站列表"),
+        Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current).testTag("回收站列表"), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(extraBottom = if (selectionMode) BatchToolbarHeight else 0.dp),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
     ) {
@@ -144,6 +144,7 @@ internal fun TrashPage(
                     if (index > 0) HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
                     val txId = entry.transaction.id
                     TransactionRow(
+                        modifier = Modifier.dialogTrigger(),
                         entry = entry,
                         state = state,
                         showDate = true,
@@ -196,13 +197,14 @@ internal fun TrashPage(
             }
         }
     }
-    selected?.let { entry ->
+    RetainedDialog(selected) { entry, finished ->
         val accountIds = listOfNotNull(entry.transferFromAccountId, entry.transferToAccountId)
             .ifEmpty { listOfNotNull(entry.singleAccountId) }
         val affected = accountIds.distinct().mapNotNull { id -> state.accounts.firstOrNull { it.id == id } }
         val needingOpening = affected.filter { entry.transaction.occurredAt < it.openingAt }
         CountGlassDialog(
-            show = true,
+            show = selected != null,
+            onDismissFinished = finished,
             title = "恢复账单",
             summary = if (needingOpening.isEmpty()) {
                 "恢复后账单将回到原交易日期，并重新计入账户余额。关联分配会按来源全部候选重新核验；冲突候选不会重复抵扣。"
@@ -227,10 +229,11 @@ internal fun TrashPage(
                     Spacer(Modifier.width(20.dp))
                     CountDialogButton(
                         text = "确认恢复",
-                        enabled = !busy,
+                        enabled = selected != null && !busy,
                         role = GlassDialogButtonRole.Primary,
                         modifier = Modifier.weight(1f),
                         onClick = {
+                            if (selected != entry) return@CountDialogButton
                             try {
                                 check(
                                     affected.size == accountIds.distinct().size &&
@@ -256,12 +259,13 @@ internal fun TrashPage(
             }
         }
     }
-    selectedDelete?.let { entry ->
+    RetainedDialog(selectedDelete) { entry, finished ->
         val receiptSummary = receiptImpact.joinToString("；") { receipt ->
             receipt.receiptDisplayLabel(hidden = false)
         }
         CountGlassDialog(
-            show = true,
+            show = selectedDelete != null,
+            onDismissFinished = finished,
             title = "永久删除账单",
             summary = "删除后不可恢复，仅清除本单及关联候选，不影响已保留的真实到账与当前余额。" +
                 if (impactError) " 关联信息读取失败，请关闭后重试。"
@@ -274,10 +278,11 @@ internal fun TrashPage(
                 Spacer(Modifier.width(20.dp))
                 CountDialogButton(
                     text = "确认永久删除",
-                    enabled = !busy && impactLoaded,
+                    enabled = selectedDelete != null && !busy && impactLoaded,
                     role = GlassDialogButtonRole.Destructive,
                     modifier = Modifier.weight(1f),
                     onClick = {
+                        if (selectedDelete != entry) return@CountDialogButton
                         model.permanentlyDelete(entry.transaction.id, entry.transaction.version) { selectedDelete = null }
                     },
                 )
@@ -662,6 +667,7 @@ internal fun FormText(
     inputTransformation: InputTransformation? = null,
 ) {
     TextField(
+        colors = countTextFieldColors(),
         state = state,
         inputTransformation = inputTransformation,
         label = label,
@@ -945,7 +951,7 @@ private fun ChoiceContent(
         } else {
             val initial = filtered.indexOfFirst { it.first == currentValue }.coerceAtLeast(0)
             val listState = rememberLazyListState(initialFirstVisibleItemIndex = initial)
-            LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表"),
+            LazyColumn(Modifier.heightIn(max = 360.dp).scrollEndHaptic().overScrollVertical().testTag("选项列表"), overscrollEffect = null,
                 state = listState) {
                 items(filtered, key = { it.first }) { item ->
                     BasicComponent(

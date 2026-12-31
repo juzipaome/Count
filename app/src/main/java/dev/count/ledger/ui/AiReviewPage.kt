@@ -83,7 +83,7 @@ internal fun AiReviewPage(model: AiReviewModel, onTask: (String) -> Unit = {},
     val allSelected = suggestions.isNotEmpty() && selected.size == suggestions.size
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
     ) {

@@ -178,8 +178,8 @@ internal fun RecordingForm(
                 .padding(bottom = actionInset)
                 .clipToBounds()
                 .scrollEndHaptic()
-                .overScrollVertical(isEnabled = { scroll.maxValue > 0 })
-                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current, isEnabled = { scroll.maxValue > 0 })
+                .verticalScroll(scroll.trackPageScroll(), enabled = scroll.maxValue > 0, overscrollEffect = null)
                 .testTag("记账表单滚动")
                 .padding(
                     start = CountUiDefaults.PagePadding,

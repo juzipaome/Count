@@ -1694,6 +1694,7 @@ internal fun ExpenseEditor(
         ) {
             if (newCategoryError != null) OnTextChanged(newCategoryNameField) { newCategoryError = null }
             TextField(
+                colors = countTextFieldColors(),
                 state = newCategoryNameField,
                 label = "分类名称",
                 enabled = !busy,

@@ -140,7 +140,7 @@ internal fun IconPickerField(
                         .padding(horizontal = CountUiDefaults.ListSpacing)
                         .scrollEndHaptic()
                         .overScrollVertical()
-                        .testTag("选项列表"),
+                        .testTag("选项列表"), overscrollEffect = null,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

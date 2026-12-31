@@ -71,7 +71,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
-import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close
 import top.yukonga.miuix.kmp.icon.symbol.Filter
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.symbol.toImageVector
@@ -424,7 +424,7 @@ private fun SearchHistoryChip(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    MiuixIcons.Symbol.Close1.toImageVector(),
+                    MiuixIcons.Symbol.Close.toImageVector(),
                     contentDescription = "删除历史 $text",
                     tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.size(12.dp),
@@ -462,7 +462,7 @@ private fun ActiveFilterChip(
             )
             Spacer(Modifier.width(4.dp))
             Icon(
-                MiuixIcons.Symbol.Close1.toImageVector(),
+                MiuixIcons.Symbol.Close.toImageVector(),
                 contentDescription = "移除筛选 $label",
                 tint = MiuixTheme.colorScheme.primary,
                 modifier = Modifier.size(12.dp),
@@ -774,6 +774,7 @@ internal fun TransactionFilterSheet(
                                 ) {
                                     if (error != null) OnTextChanged(minAmountInput) { error = null }
                                     TextField(
+                                        colors = countTextFieldColors(),
                                         state = minAmountInput,
                                         label = "最小金额",
                                         useLabelAsPlaceholder = true,
@@ -784,6 +785,7 @@ internal fun TransactionFilterSheet(
                                     Text("—", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                     if (error != null) OnTextChanged(maxAmountInput) { error = null }
                                     TextField(
+                                        colors = countTextFieldColors(),
                                         state = maxAmountInput,
                                         label = "最大金额",
                                         useLabelAsPlaceholder = true,

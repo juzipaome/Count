@@ -87,10 +87,10 @@ internal fun RecurringPage(
         if (selected.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = CountUiDefaults.PagePadding),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(enabled = !busy, onClick = { confirmBatch(true) }, modifier = Modifier.weight(1f)) {
+                Button(enabled = !busy, onClick = { confirmBatch(true) }, modifier = Modifier.weight(1f).dialogTrigger()) {
                     Text("跳过 ${selected.size} 期")
                 }
-                Button(enabled = !busy, onClick = { confirmBatch(false) }, modifier = Modifier.weight(1f)) {
+                Button(enabled = !busy, onClick = { confirmBatch(false) }, modifier = Modifier.weight(1f).dialogTrigger()) {
                     Text("补记 ${selected.size} 期")
                 }
             }
@@ -135,7 +135,7 @@ internal fun RecurringPage(
                                 modifier = Modifier.weight(1f), onClick = {
                                     model.saveRecurringRule(rule.copy(status = if (next == null) "ACTIVE" else "PAUSED"))
                                 })
-                            TextButton(text = "停用", enabled = !busy, modifier = Modifier.weight(1f),
+                            TextButton(text = "停用", enabled = !busy, modifier = Modifier.weight(1f).dialogTrigger(),
                                 onClick = { stopping = rule })
                         }
                     }
@@ -160,7 +160,7 @@ internal fun RecurringPage(
                         onClick = if (!busy && pending) ({ review(occurrence) }) else null,
                         endActions = {
                             if (occurrence.state == "MISSED") {
-                                Checkbox(state = ToggleableState(occurrence in selected),
+                                Checkbox(state = ToggleableState(occurrence in selected), enabled = !busy,
                                     modifier = Modifier.semantics { contentDescription = "选择 $date $direction ${Money.formatDisplay(row.amountMinor)}" },
                                     onClick = {
                                         if (!busy) selected = if (occurrence in selected) selected - occurrence else selected + occurrence
@@ -177,13 +177,14 @@ internal fun RecurringPage(
         }
     }
     RecurringPromptDialog(prompt, busy) { prompt = null }
-    stopping?.let { rule ->
-        CountGlassDialog(true, "停用周期规则？", "停用后不能恢复，历史记录会保留。", { stopping = null }) {
+    RetainedDialog(stopping) { rule, finished ->
+        CountGlassDialog(stopping != null, "停用周期规则？", "停用后不能恢复，历史记录会保留。", { stopping = null }, finished) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 CountDialogButton("取消", { stopping = null }, Modifier.weight(1f))
                 CountDialogButton("停用", {
+                    if (stopping != rule) return@CountDialogButton
                     model.saveRecurringRule(rule.copy(status = "STOPPED")) { stopping = null }
-                }, Modifier.weight(1f), enabled = !busy, role = GlassDialogButtonRole.Primary)
+                }, Modifier.weight(1f), enabled = stopping != null && !busy, role = GlassDialogButtonRole.Primary)
             }
         }
     }
@@ -293,12 +294,13 @@ internal data class RecurringPrompt(
 
 @Composable
 internal fun RecurringPromptDialog(prompt: RecurringPrompt?, busy: Boolean, close: () -> Unit) {
-    if (prompt == null) return
-    CountGlassDialog(true, prompt.title, prompt.message, close) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            CountDialogButton("取消", close, Modifier.weight(1f))
-            CountDialogButton(prompt.label, { close(); prompt.confirm() }, Modifier.weight(1f),
-                enabled = !busy, role = GlassDialogButtonRole.Primary)
+    RetainedDialog(prompt) { displayed, finished ->
+        CountGlassDialog(prompt != null, displayed.title, displayed.message, close, finished) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                CountDialogButton("取消", close, Modifier.weight(1f))
+                CountDialogButton(displayed.label, { if (prompt != null) { close(); prompt.confirm() } }, Modifier.weight(1f),
+                    enabled = prompt != null && !busy, role = GlassDialogButtonRole.Primary)
+            }
         }
     }
 }
@@ -386,7 +388,7 @@ internal fun RecurringReviewPage(
                 if (beforeFrom) FormText(openingAmountField, "${account.name} $date 开始前的余额", KeyboardType.Decimal)
                 if (beforeTo) FormText(toOpeningAmountField, "${to.name} $date 开始前的余额", KeyboardType.Decimal)
             }
-            TextButton(text = "跳过本期", enabled = !busy && !saved, modifier = Modifier.fillMaxWidth(), onClick = {
+            TextButton(text = "跳过本期", enabled = !busy && !saved, modifier = Modifier.fillMaxWidth().dialogTrigger(), onClick = {
                 if (saved) return@TextButton
                 prompt = RecurringPrompt("跳过后本期不会再生成，其他期次不受影响。", {
                     if (!saved) model.resolveRecurring(selected, true, done = finishSaved)

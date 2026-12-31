@@ -45,7 +45,7 @@ val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     file(releaseStorePath).isFile
 
-val miuixVersion = "0.9.5-rc06"
+val miuixVersion = "0.9.5-rc08"
 
 android {
     namespace = "dev.count.ledger"

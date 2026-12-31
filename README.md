@@ -49,7 +49,7 @@
 | 维度 | 选型与基线 |
 | --- | --- |
 | **语言与架构** | Kotlin `2.4.21` · ViewModel + StateFlow · Repository + Room 事务 |
-| **UI 与导航** | Jetpack Compose（BOM `2026.09.00`）· Miuix `0.9.5-rc06`（OS4 Glass + Preference + Symbol Icons + `miuix-nav` 类型化路由与展开动效） |
+| **UI 与导航** | Jetpack Compose（BOM `2026.09.00`）· Miuix `0.9.5-rc08`（OS4 Glass + Preference + Symbol Icons + `miuix-nav` 类型化路由与展开动效） |
 | **数据存储** | Room（Schema 1–16 及逐版本显式 SQL 迁移）· 整数分精确金额（`ExactBalance` / `Money`） |
 | **构建配置** | `minSdk 30` · `targetSdk 36` · `compileSdk 37.2` · AGP `9.4.1` · Gradle `9.7.1` · JVM `21` |
 

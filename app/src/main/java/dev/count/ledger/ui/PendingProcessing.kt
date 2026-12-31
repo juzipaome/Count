@@ -206,7 +206,7 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
     var selecting by rememberSaveable { mutableStateOf<String?>(null) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     PendingBatchSheet(selecting, loadOptions, onDismiss = { selecting = null }, onBatch = onBatch, busy = busy, onClose = onClose)
-    LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+    LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(), verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
         if (expenses.isEmpty()) item {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -384,7 +384,7 @@ internal fun PendingExpensesPage(expenses: List<ReceiptExpenseOption>, state: Fo
 
 @Composable
 internal fun PendingReceiptsPage(receipts: List<BusinessTransaction>, state: FoundationState, open: (Long) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+    LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(), verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
         if (receipts.isEmpty()) item {
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
@@ -420,8 +420,8 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
     var confirmRemove by remember(tx.id) { mutableStateOf(false) }
     var saved by remember(tx.id, tx.version) { mutableStateOf(false) }
     val categories = remember(state.categories) { filterSelectableCategories(state.categories, "INCOME") }
-    Column(Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical()
-        .verticalScroll(rememberScrollState()).navigationBarsPadding()
+    Column(Modifier.fillMaxSize().imePadding().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+        .verticalScroll(rememberScrollState().trackPageScroll(), overscrollEffect = null).navigationBarsPadding()
         .padding(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding, top = countTopPadding() + 16.dp),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
         Text("可归类 ${Money.formatDisplay(available)}",

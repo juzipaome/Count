@@ -241,7 +241,7 @@ internal fun CategoryPickerField(
                             .heightIn(min = 180.dp, max = 340.dp)
                             .scrollEndHaptic()
                             .overScrollVertical()
-                            .testTag("选项列表"),
+                            .testTag("选项列表"), overscrollEffect = null,
                     ) {
                         items(matched, key = { it.first.id }) { (cat, display) ->
                             val isChosen = selectedId == cat.id
@@ -299,7 +299,7 @@ internal fun CategoryPickerField(
                             .padding(horizontal = 8.dp)
                             .scrollEndHaptic()
                             .overScrollVertical()
-                            .testTag("一级分类列表"),
+                            .testTag("一级分类列表"), overscrollEffect = null,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (allowUncategorized) {
@@ -410,7 +410,7 @@ internal fun CategoryPickerField(
                             .fillMaxHeight()
                             .scrollEndHaptic()
                             .overScrollVertical()
-                            .testTag("选项列表"),
+                            .testTag("选项列表"), overscrollEffect = null,
                     ) {
                         if (activeBranch != null) {
                             item(key = activeBranch.root.id) {

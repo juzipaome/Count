@@ -99,7 +99,7 @@ internal fun AllocationManagerPage(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical().testTag("分配列表"),
+        Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current).testTag("分配列表"), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {

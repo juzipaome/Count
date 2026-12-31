@@ -296,8 +296,8 @@ internal fun AutomationSettingsPage(
         Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
-            .verticalScroll(rememberScrollState())
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .verticalScroll(rememberScrollState().trackPageScroll(), overscrollEffect = null)
             .padding(secondaryContentPadding()),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
     ) {
@@ -740,8 +740,8 @@ internal fun AutomationDraftsPage(
         modifier = Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
-            .testTag("自动记账草稿列表"),
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .testTag("自动记账草稿列表"), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(extraBottom = if (selectionMode) BatchToolbarHeight else 0.dp),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
     ) {

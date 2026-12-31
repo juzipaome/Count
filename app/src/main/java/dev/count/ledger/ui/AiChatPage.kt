@@ -1,6 +1,5 @@
 package dev.count.ledger.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -314,6 +313,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
     }
     val answer = local
     fun closeLocal() { local = null; error = ""; question.clearAndForget() }
+    PageBackHandler(CountRoute.AiChat(original), answer != null) { if (!busy) closeLocal() }
     val answering = pendingPrompt != null
     val ready = data != null && !busy
     // Keep the last line above the keyboard, without moving a reader browsing earlier turns.
@@ -384,8 +384,8 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
             LocalLedgerResults(answer, busy, error, open, close = ::closeLocal, confirm = { batch = it })
         } else Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().scrollEndHaptic().overScrollVertical(),
-                state = list,
+                Modifier.weight(1f).fillMaxWidth().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current), overscrollEffect = null,
+                state = list.trackPageScroll(),
                 contentPadding = PaddingValues(start = CountUiDefaults.PagePadding, end = CountUiDefaults.PagePadding,
                     top = countTopPadding() + CountUiDefaults.SectionSpacing, bottom = CountUiDefaults.SectionSpacing),
                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing),
@@ -453,7 +453,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
         }
     }
     CountGlassDialog(show = rename, title = "重命名对话", onDismissRequest = { rename = false }) {
-        TextField(state = name, inputTransformation = keepTextPrefix(40), label = "对话名称",
+        TextField(state = name, colors = countTextFieldColors(), inputTransformation = keepTextPrefix(40), label = "对话名称",
             lineLimits = TextFieldLineLimits.SingleLine,
             modifier = Modifier.fillMaxWidth().padding(bottom = CountUiDefaults.FormSpacing))
         Row(horizontalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
@@ -539,7 +539,6 @@ private fun LocalLedgerResults(
     result: LocalAnswer, busy: Boolean, error: String, open: (Long) -> Unit,
     close: () -> Unit, confirm: (List<LocalMatch>) -> Unit,
 ) {
-    BackHandler(enabled = !busy) { close() }
     val eligible = remember(result) { result.matches.filter { it.change != null } }
     val selected = remember(result) { mutableStateMapOf<Long, Boolean>() }
     val padding = CountUiDefaults.RowPadding

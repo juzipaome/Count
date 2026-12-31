@@ -102,14 +102,15 @@ internal fun WebDavBackupScreen(
     var showPlaintextConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showClearConfigDialog by rememberSaveable { mutableStateOf(false) }
 
-    var remoteFiles by remember { mutableStateOf<List<WebDavRemoteFile>>(emptyList()) }
-    var remoteListLoaded by remember { mutableStateOf(false) }
-    var remoteListLoading by remember { mutableStateOf(false) }
-    var remoteListError by remember { mutableStateOf<String?>(null) }
+    val revision = config.configRevision
+    var remoteFiles by remember(revision) { mutableStateOf<List<WebDavRemoteFile>>(emptyList()) }
+    var remoteListLoaded by remember(revision) { mutableStateOf(false) }
+    var remoteListLoading by remember(revision) { mutableStateOf(false) }
+    var remoteListError by remember(revision) { mutableStateOf<String?>(null) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
     var refreshSeq by remember { mutableIntStateOf(0) }
 
-    var pendingDeleteFile by remember { mutableStateOf<WebDavRemoteFile?>(null) }
+    var pendingDeleteFile by remember(revision) { mutableStateOf<WebDavRemoteFile?>(null) }
     var pendingRestore by remember { mutableStateOf<BackupInspection?>(null) }
     val restorePassword = remember { TextFieldState() }
     var restoreDialogError by remember { mutableStateOf<String?>(null) }
@@ -169,14 +170,15 @@ internal fun WebDavBackupScreen(
             return
         }
         refreshJob?.cancel()
-        val expectedRevision = current.configRevision
+        remoteFiles = emptyList()
+        pendingDeleteFile = null
         val seq = ++refreshSeq
         remoteListLoading = true
         remoteListError = null
         refreshJob = scope.launch {
             try {
-                val files = webDavManager.listRemoteBackups()
-                if (uiAttached.get() && refreshSeq == seq && prefs.currentConfig().configRevision == expectedRevision) {
+                val files = webDavManager.listRemoteBackups(revision)
+                if (uiAttached.get() && refreshSeq == seq && prefs.currentConfig().configRevision == revision) {
                     remoteFiles = files
                     remoteListLoaded = true
                 }
@@ -184,7 +186,7 @@ internal fun WebDavBackupScreen(
                 throw cancelled
             } catch (error: Exception) {
                 val msg = error.message ?: "读取远端备份列表失败"
-                if (uiAttached.get() && refreshSeq == seq && prefs.currentConfig().configRevision == expectedRevision) {
+                if (uiAttached.get() && refreshSeq == seq && prefs.currentConfig().configRevision == revision) {
                     remoteListError = msg
                     remoteListLoaded = true
                     if (showToastOnError) {
@@ -200,7 +202,7 @@ internal fun WebDavBackupScreen(
         }
     }
 
-    LaunchedEffect(config.isConfigured, config.serverUrl, config.remoteDir) {
+    LaunchedEffect(revision) {
         if (config.isConfigured) {
             refreshRemoteList(showToastOnError = false)
         } else {
@@ -280,8 +282,8 @@ internal fun WebDavBackupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .scrollEndHaptic()
-                .overScrollVertical()
-                .verticalScroll(rememberScrollState())
+                .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+                .verticalScroll(rememberScrollState().trackPageScroll(), overscrollEffect = null)
                 .padding(secondaryContentPadding()),
         ) {
             if (working) {
@@ -506,7 +508,7 @@ internal fun WebDavBackupScreen(
                             },
                             onClick = {
                                 runTask("正在下载并校验远端备份…") {
-                                    val inspection = webDavManager.downloadAndInspectRemoteBackup(remote.fileName)
+                                    val inspection = webDavManager.downloadAndInspectRemoteBackup(remote.fileName, revision)
                                     if (!uiAttached.get()) {
                                         inspection.cleanup()
                                         return@runTask
@@ -526,14 +528,26 @@ internal fun WebDavBackupScreen(
         }
     }
 
-    CountGlassBottomSheet(
-        show = showConfigSheet,
-        title = "配置 WebDAV 服务器",
-        onDismissRequest = { if (!working) showConfigSheet = false },
-    ) {
-        key(configSheetSession) {
+    key(configSheetSession) {
+        // Keep drafts on the page, outside the transient sheet, so
+        // background auto-backup updates to config do not wipe in-progress user input.
+        var preset by rememberSaveable {
+            mutableStateOf(
+                if (config.isConfigured) WebDavPreset.detect(config.serverUrl) else WebDavPreset.Nutstore,
+            )
+        }
+        val serverUrl = rememberDraftText { if (config.isConfigured) config.serverUrl else WebDavPreset.Nutstore.defaultUrl }
+        val remoteDir = rememberDraftText { config.remoteDir }
+        val username = rememberDraftText { config.username }
+        CountGlassBottomSheet(
+            show = showConfigSheet,
+            title = "配置 WebDAV 服务器",
+            onDismissRequest = { if (!working) showConfigSheet = false },
+        ) {
             WebDavConnectionForm(
                 initial = config,
+                preset = preset, setPreset = { preset = it },
+                serverUrl = serverUrl, remoteDir = remoteDir, username = username,
                 busy = working,
                 onTest = { url, dir, user, pwd ->
                     val normalizedPreview = runCatching {
@@ -562,7 +576,6 @@ internal fun WebDavBackupScreen(
                         }
                         showConfigSheet = false
                         onShowMessage("已保存 WebDAV 服务器配置")
-                        refreshRemoteList(showToastOnError = false)
                     }
                 },
             )
@@ -751,7 +764,7 @@ internal fun WebDavBackupScreen(
                     val file = pendingDeleteFile ?: return@CountDialogButton
                     pendingDeleteFile = null
                     runTask("正在删除远端备份…") {
-                        webDavManager.deleteRemoteBackup(file.fileName)
+                        webDavManager.deleteRemoteBackup(file.fileName, revision)
                         onShowMessage("已删除远端备份：${file.fileName}")
                         refreshRemoteList(showToastOnError = false)
                     }
@@ -837,26 +850,15 @@ internal fun WebDavBackupScreen(
 @Composable
 private fun WebDavConnectionForm(
     initial: WebDavConfig,
+    preset: WebDavPreset,
+    setPreset: (WebDavPreset) -> Unit,
+    serverUrl: TextFieldState,
+    remoteDir: TextFieldState,
+    username: TextFieldState,
     busy: Boolean,
     onTest: suspend (url: String, dir: String, user: String, pwd: String?) -> dev.count.ledger.backup.WebDavTestResult,
     onSave: (url: String, dir: String, user: String, pwd: String?, clearPwd: Boolean) -> Unit,
 ) {
-    // Outer key(configSheetSession) resets this form on reopen; avoid remember(initial) so
-    // background auto-backup updates to config do not wipe in-progress user input.
-    var preset by remember {
-        mutableStateOf(
-            if (initial.isConfigured) WebDavPreset.detect(initial.serverUrl) else WebDavPreset.Nutstore,
-        )
-    }
-    val serverUrl = remember {
-        TextFieldState(if (initial.isConfigured) initial.serverUrl else WebDavPreset.Nutstore.defaultUrl)
-    }
-    val remoteDir = remember {
-        TextFieldState(initial.remoteDir)
-    }
-    val username = remember {
-        TextFieldState(initial.username)
-    }
     val password = remember { TextFieldState() }
     var testing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -887,7 +889,7 @@ private fun WebDavConnectionForm(
             onSelectedIndexChange = { index ->
                 val selected = WebDavPreset.entries[index]
                 if (preset != selected) {
-                    preset = selected
+                    setPreset(selected)
                     if (selected.defaultUrl.isNotEmpty()) {
                         serverUrl.resetText(selected.defaultUrl)
                     } else if (serverUrl.text.toString() == WebDavPreset.Nutstore.defaultUrl) {
@@ -900,6 +902,7 @@ private fun WebDavConnectionForm(
         )
         if (error != null || testNotice != null) OnTextChanged(serverUrl) { error = null; testNotice = null }
         TextField(
+            colors = countTextFieldColors(),
             state = serverUrl,
             label = "服务器地址",
             enabled = !formBusy,
@@ -918,6 +921,7 @@ private fun WebDavConnectionForm(
         )
         if (error != null || testNotice != null) OnTextChanged(remoteDir) { error = null; testNotice = null }
         TextField(
+            colors = countTextFieldColors(),
             state = remoteDir,
             label = "远端目录（选填）",
             enabled = !formBusy,
@@ -926,6 +930,7 @@ private fun WebDavConnectionForm(
         )
         if (error != null || testNotice != null) OnTextChanged(username) { error = null; testNotice = null }
         TextField(
+            colors = countTextFieldColors(),
             state = username,
             label = if (isPrivateHttpPreview) "用户名（私网免密可留空）" else "用户名 / 邮箱",
             enabled = !formBusy,

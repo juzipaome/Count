@@ -60,7 +60,7 @@ internal fun RecordingAmountField(
                     calculation?.result != null -> MiuixTheme.colorScheme.primary
                     calculation != null && state.text.last() !in amountOperators -> MiuixTheme.colorScheme.error
                     !warning.isNullOrBlank() -> MiuixTheme.colorScheme.error
-                    else -> MiuixTheme.colorScheme.onSecondaryContainer
+                    else -> countTextFieldColors().labelColor
                 },
             ),
             enabled = enabled,

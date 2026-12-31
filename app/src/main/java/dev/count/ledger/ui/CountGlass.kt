@@ -1,6 +1,28 @@
 package dev.count.ledger.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -149,22 +171,120 @@ internal fun CountGlassBottomSheet(
     }
 }
 
+internal val LocalPageScrollState = staticCompositionLocalOf<MutableState<ScrollableState?>?> { null }
+
+@Composable
+internal fun <T : ScrollableState> T.trackPageScroll(): T {
+    val owner = LocalPageScrollState.current
+    DisposableEffect(owner, this) {
+        owner?.value = this@trackPageScroll
+        onDispose { if (owner?.value === this@trackPageScroll) owner.value = null }
+    }
+    return this
+}
+
+@Composable
+internal fun rememberPageListState() = rememberLazyListState().trackPageScroll()
+
+internal val LocalCountOverscroll = staticCompositionLocalOf<((Float) -> Unit)?> { null }
+internal val LocalCountDialogFocus = staticCompositionLocalOf<CountDialogFocus?> { null }
+
+// Keep the root popup host outside the page focus group (Miuix DialogFocus example).
+internal class CountDialogFocus {
+    private val page = FocusRequester()
+    private var depth by mutableIntStateOf(0)
+    private var restore = false
+    private var trigger: FocusRequester? = null
+
+    @Composable
+    fun Modifier.triggerModifier(): Modifier {
+        val target = remember { FocusRequester() }
+        DisposableEffect(target) {
+            onDispose { if (trigger === target) trigger = null }
+        }
+        return focusRequester(target).onFocusChanged {
+            if (it.isFocused) trigger = target
+            else if (depth == 0 && trigger === target) trigger = null
+        }
+    }
+
+    @Composable
+    fun Modifier.dialogBackground(): Modifier {
+        val blocked = depth > 0
+        LaunchedEffect(blocked) {
+            if (!blocked && restore) {
+                withFrameNanos { }
+                if (depth == 0 && trigger?.requestFocus() != true && !page.restoreFocusedChild()) {
+                    page.requestFocus()
+                }
+                restore = false
+            }
+        }
+        return focusRequester(page).focusProperties {
+            onEnter = { if (depth > 0) cancelFocusChange() }
+        }.focusGroup().then(if (blocked) Modifier.clearAndSetSemantics {} else Modifier)
+    }
+
+    fun enter(keyboard: Boolean) {
+        if (depth++ == 0) restore = page.saveFocusedChild() || trigger != null || keyboard
+    }
+
+    fun leave() { depth-- }
+}
+
+@Composable
+internal fun Modifier.dialogTrigger(): Modifier =
+    LocalCountDialogFocus.current?.run { this@dialogTrigger.triggerModifier() } ?: this
+
+// Retain only the presentation during exit. Actions always check the live selection.
+@Composable
+internal fun <T : Any> RetainedDialog(
+    value: T?,
+    content: @Composable (T, () -> Unit) -> Unit,
+) {
+    var retained by remember { mutableStateOf(value) }
+    if (value != null) SideEffect { retained = value }
+    val displayed = value ?: retained ?: return
+    content(displayed) { if (value == null) retained = null }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun CountGlassDialog(
     show: Boolean,
     title: String,
     summary: String? = null,
     onDismissRequest: () -> Unit,
+    onDismissFinished: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val host = LocalCountDialogFocus.current
+    val input = LocalInputModeManager.current
     GlassDialog(
         show = show,
         title = title,
         summary = summary,
         backdrop = LocalCountBackdrop.current,
         onDismissRequest = onDismissRequest,
-        content = content,
-    )
+        onDismissFinished = onDismissFinished,
+    ) {
+        val panel = remember { FocusRequester() }
+        DisposableEffect(host) {
+            host?.enter(input.inputMode == InputMode.Keyboard)
+            onDispose { host?.leave() }
+        }
+        LaunchedEffect(show) { if (show) panel.requestFocus() }
+        val handleEscape: (KeyEvent) -> Boolean = {
+            if (!show) true else if (it.key == Key.Escape) {
+                if (it.type == KeyEventType.KeyDown) onDismissRequest()
+                true
+            } else false
+        }
+        Box(Modifier.focusRequester(panel)
+            .onPreInterceptKeyBeforeSoftKeyboard(handleEscape)
+            .onPreviewKeyEvent(handleEscape)
+            .focusGroup()) { content() }
+    }
 }
 
 @Composable
@@ -231,7 +351,7 @@ internal fun CountGlassMenu(
     LaunchedEffect(enabled) { if (!enabled) show = false }
     val anchor = rememberGlassPopupAnchor()
     val backdrop = LocalCountBackdrop.current
-    val modifier = Modifier.glassPopupAnchor(
+    val modifier = Modifier.dialogTrigger().glassPopupAnchor(
         anchor = anchor,
         cornerRadius = if (inline) IconButtonDefaults.CornerRadius else GlassTopAppBarDefaults.ButtonSize / 2,
         floating = !inline,

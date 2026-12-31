@@ -179,7 +179,7 @@ internal fun ChatComposer(question: TextFieldState, host: String, details: Boole
             modifier = Modifier.fillMaxWidth(),
             inputTransformation = keepTextPrefix(1200),
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-            colors = TextFieldDefaults.textFieldColors(backgroundColor = colors.surfaceContainer),
+            colors = TextFieldDefaults.textFieldColors(backgroundColor = colors.surfaceContainer, labelColor = countTextFieldColors().labelColor),
             cornerRadius = 28.dp, insideMargin = DpSize(18.dp, 16.dp),
             trailingIcon = {
                 IconButton(onClick = if (busy) stop else send, enabled = busy || canSend,

@@ -283,8 +283,8 @@ internal fun BackupSettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .scrollEndHaptic()
-            .overScrollVertical()
-            .verticalScroll(rememberScrollState())
+            .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
+            .verticalScroll(rememberScrollState().trackPageScroll(), overscrollEffect = null)
             .padding(secondaryContentPadding()),
     ) {
         if (working) {

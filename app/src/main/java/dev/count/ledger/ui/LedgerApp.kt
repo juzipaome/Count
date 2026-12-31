@@ -6,6 +6,8 @@ import dev.count.ledger.BuildConfig
 import android.content.Intent
 import androidx.core.content.edit
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import top.yukonga.miuix.kmp.nav.gesture.navSwipeDismiss
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,12 +34,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Back
-import top.yukonga.miuix.kmp.icon.symbol.BankCards
+import top.yukonga.miuix.kmp.icon.symbol.BankCardFill
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.icon.symbol.Hide
-import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
+import top.yukonga.miuix.kmp.icon.symbol.HomeFill
 import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.icon.symbol.Search
@@ -396,10 +398,25 @@ private fun LedgerContent(
                 }
             }
         }
-        val swipeBackDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+        val localBackRoutes = remember { mutableStateMapOf<CountRoute, () -> Unit>() }
+        val localBack = localBackRoutes[currentRoute]
+        val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
             NavSwipeDirection.RightToLeft
         } else {
             NavSwipeDirection.LeftToRight
+        }
+        val swipeBackDirection = if (localBack == null) direction else NavSwipeDirection.None
+        // A local back can leave the route on screen. Keep its drag off NavDisplay's depth driver.
+        val localSwipe = if (localBack == null) Modifier else {
+            var depth by remember(currentRoute) { mutableStateOf(Animatable(1f)) }
+            Modifier.navSwipeDismiss(
+                enabled = true, direction = direction, animatedTop = depth, topIndex = 1,
+                onCommit = {
+                    depth = Animatable(1f)
+                    if (backStack.lastOrNull() == currentRoute) localBack()
+                },
+                onCancel = {},
+            )
         }
         val rootPager = rememberPagerState { rootPages.size }
         val mainPager = rememberMainPagerState(rootPager)
@@ -470,7 +487,10 @@ private fun LedgerContent(
                 clearCreated = { createdQuickAccount = null },
             )
         }
+        val dialogFocus = remember(currentRoute) { CountDialogFocus() }
         CompositionLocalProvider(
+            LocalCountDialogFocus provides dialogFocus,
+            LocalBackRoutes provides localBackRoutes,
             LocalAiStats provides if (aiAvailable) ({ value: AiStatsScope -> navigateTo(CountRoute.AiChat(value)) }) else null,
             LocalCountSnackbarHost provides snackbar,
             LocalQuickAddAccount provides quickAddAccountHost,
@@ -510,7 +530,7 @@ private fun LedgerContent(
                     cornerClipRadius = rememberNavSystemCornerRadius(),
                     backdropColor = MiuixTheme.colorScheme.surface,
                 ),
-                modifier = Modifier.fillMaxSize().recordCountBackdrop(sceneBackdrop).background(backgroundColor).clipToBounds(),
+                modifier = with(dialogFocus) { localSwipe.dialogBackground() }.fillMaxSize().recordCountBackdrop(sceneBackdrop).background(backgroundColor).clipToBounds(),
             ) {
 
                 entry<CountRoute.Home> {
@@ -519,8 +539,8 @@ private fun LedgerContent(
                     val navigationBackdrop = rememberCountBackdrop()
                     val navigationItems = remember {
                         listOf(
-                            GlassNavigationItem(MiuixIcons.Symbol.HomeScreen.toImageVector(), "首页"),
-                            GlassNavigationItem(MiuixIcons.Symbol.BankCards.toImageVector(), "账户"),
+                            GlassNavigationItem(MiuixIcons.Symbol.HomeFill.toImageVector(), "首页"),
+                            GlassNavigationItem(MiuixIcons.Symbol.BankCardFill.toImageVector(), "账户"),
                             GlassNavigationItem(MiuixIcons.Symbol.DigitalStatistics.toImageVector(), "统计"),
                         )
                     }
@@ -628,12 +648,20 @@ private fun LedgerContent(
                             verticalAlignment = Alignment.Top,
                         ) { page ->
                             val scrollBehavior = rootScrollBehaviors[page]
+                            val onOverscroll: (Float) -> Unit = remember(scrollBehavior.state) {
+                                { scrollBehavior.state.overscrollOffset = it }
+                            }
                             val pageBackdrop = rememberCountBackdrop()
                             val isHomeBatch = page == 0 && homeSelection.active
                             Scaffold(
                                 containerColor = MiuixTheme.colorScheme.surface,
                                 topBar = {
                                     GlassTopAppBar(
+                                        isContentScrolled = when (page) {
+                                            0 -> homeScrollState.canScrollBackward
+                                            1 -> accountsListState.canScrollBackward
+                                            else -> statisticsScrollState.canScrollBackward
+                                        },
                                         title = if (isHomeBatch) {
                                             batchSelectionTitle(homeSelection.selectedKeys.size)
                                         } else {
@@ -725,9 +753,9 @@ private fun LedgerContent(
                                     .consumeWindowInsets(pagePadding).clipToBounds()) {
                                     when (page) {
                                         0 -> {
-                                            Column(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
+                                            Column(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = onOverscroll)
                                                 .nestedScroll(scrollBehavior.nestedScrollConnection)
-                                                .verticalScroll(homeScrollState).padding(contentPadding),
+                                                .verticalScroll(homeScrollState, overscrollEffect = null).padding(contentPadding),
                                                 verticalArrangement = Arrangement.spacedBy(CountUiDefaults.SectionSpacing)) {
                                                 HomeOverviewCard(
                                                     month = homeMonth,
@@ -893,8 +921,8 @@ private fun LedgerContent(
                                                         ?: emptySet(),
                                                 )
                                             }
-                                            LazyColumn(state = accountsListState, modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
-                                                .nestedScroll(scrollBehavior.nestedScrollConnection), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
+                                            LazyColumn(state = accountsListState, modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = onOverscroll)
+                                                .nestedScroll(scrollBehavior.nestedScrollConnection), overscrollEffect = null, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing)) {
                                                 item {
                                                     val totals = state.totals
                                                     Card(modifier = Modifier.testTag("资产汇总卡片"), insideMargin = PaddingValues(0.dp)) {
@@ -991,9 +1019,9 @@ private fun LedgerContent(
                                             }
                                         }
                                         2 -> {
-                                            Column(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical()
+                                            Column(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = onOverscroll)
                                                 .nestedScroll(scrollBehavior.nestedScrollConnection)
-                                                .verticalScroll(statisticsScrollState).padding(contentPadding)
+                                                .verticalScroll(statisticsScrollState, overscrollEffect = null).padding(contentPadding)
                                                 .testTag("统计首页滚动")) {
                                                 StatisticsHomeContent(
                                                     period = statisticsPeriod,
@@ -1029,7 +1057,7 @@ private fun LedgerContent(
                         visibleEntries.mapTo(HashSet()) { it.transaction.id }
                     }
                     BindBatchSelectionKeys(batchSelection, visibleEntryKeys, loaded = visibleEntriesLoaded)
-                    BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
+                    PageBackHandler(route, batchSelection.active) { batchSelection.exit() }
                     SecondaryPage(
                         title = when {
                             batchSelection.active -> batchSelectionTitle(batchSelection.selectedKeys.size)
@@ -1141,7 +1169,7 @@ private fun LedgerContent(
                         visibleEntries.mapTo(HashSet()) { it.transaction.id }
                     }
                     BindBatchSelectionKeys(batchSelection, visibleEntryKeys, loaded = visibleEntriesLoaded)
-                    BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
+                    PageBackHandler(route, batchSelection.active) { batchSelection.exit() }
                     SecondaryPage(
                         title = if (batchSelection.active) {
                             batchSelectionTitle(batchSelection.selectedKeys.size)
@@ -1469,7 +1497,7 @@ private fun LedgerContent(
                     val trashSelection = rememberLongBatchSelectionState()
                     val trashKeys = remember(trash) { trash.mapTo(HashSet()) { it.transaction.id } }
                     BindBatchSelectionKeys(trashSelection, trashKeys)
-                    BackHandler(enabled = trashSelection.active) { trashSelection.exit() }
+                    PageBackHandler(CountRoute.Trash, trashSelection.active) { trashSelection.exit() }
                     SecondaryPage(
                         title = if (trashSelection.active) {
                             batchSelectionTitle(trashSelection.selectedKeys.size)
@@ -1629,7 +1657,7 @@ private fun LedgerContent(
                     val draftSelection = rememberStringBatchSelectionState()
                     val draftKeys = remember(pendingAutomationDrafts) { pendingAutomationDrafts.mapTo(HashSet()) { it.id } }
                     BindBatchSelectionKeys(draftSelection, draftKeys)
-                    BackHandler(enabled = draftSelection.active) { draftSelection.exit() }
+                    PageBackHandler(CountRoute.AutomationDrafts, draftSelection.active) { draftSelection.exit() }
                     SecondaryPage(
                         title = if (draftSelection.active) {
                             batchSelectionTitle(draftSelection.selectedKeys.size, emptyLabel = "选择草稿")
@@ -1700,7 +1728,7 @@ private fun LedgerContent(
                         )
                     }
                 }
-                entry<CountRoute.AutomationDraft>(transition = NavTransitions.Expansion, swipeDismiss = swipeBackDirection) { route ->
+                entry<CountRoute.AutomationDraft>(transition = NavTransitions.Expansion, swipeDismiss = NavSwipeDirection.None) { route ->
                     val context = LocalContext.current
                     val app = remember(context) { context.applicationContext as? LedgerApplication }
                     val activeLedgerId = currentLedgerInstanceId.takeIf { it.isNotBlank() } ?: app?.currentLedgerInstanceId
@@ -1745,7 +1773,7 @@ private fun LedgerContent(
                             }
                         }
                     }
-                    BackHandler(enabled = !confirmDismiss) { stashAndBack() }
+                    PageBackHandler(route, !confirmDismiss, stashAndBack)
                     SecondaryPage(
                         title = "核对草稿",
                         recordingSnackbar = true,
@@ -1900,7 +1928,7 @@ private fun LedgerContent(
                     val batchSelection = rememberLongBatchSelectionState(account?.id)
                     val accountEntryKeys = remember(visibleEntries) { visibleEntries.mapTo(HashSet()) { it.transaction.id } }
                     BindBatchSelectionKeys(batchSelection, accountEntryKeys, loaded = history?.loaded == true)
-                    BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
+                    PageBackHandler(route, batchSelection.active) { batchSelection.exit() }
                     val accountTitle = if (account == null) {
                         "账户明细"
                     } else {
@@ -2182,7 +2210,7 @@ private fun LedgerContent(
                     val batchSelection = rememberLongBatchSelectionState(route)
                     val historyEntryKeys = remember(visibleEntries) { visibleEntries.mapTo(HashSet()) { it.transaction.id } }
                     BindBatchSelectionKeys(batchSelection, historyEntryKeys)
-                    BackHandler(enabled = batchSelection.active) { batchSelection.exit() }
+                    PageBackHandler(route, batchSelection.active) { batchSelection.exit() }
                     SecondaryPage(
                         title = if (batchSelection.active) {
                             batchSelectionTitle(batchSelection.selectedKeys.size)
@@ -2705,7 +2733,7 @@ private fun LedgerContent(
                             ) { page ->
                                 val pageDirection = if (page == 0) "EXPENSE" else "INCOME"
                                 val roots = state.categories.filter { it.direction == pageDirection && it.parentId == null }
-                                LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                LazyColumn(Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current), overscrollEffect = null,
                                     verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp + countBottomPadding())) {
                                     if (roots.isEmpty()) item { EmptyMessage("还没有分类", "添加常用分类，也可以直接使用一级分类。") }
                                     roots.forEach { parent ->
@@ -2752,12 +2780,17 @@ internal fun SecondaryPage(title: String, onBack: () -> Unit,
                           content: @Composable () -> Unit) {
     val backdrop = rememberCountBackdrop()
     val backgroundColor = MiuixTheme.colorScheme.surface
+    val pageScroll = remember { mutableStateOf<androidx.compose.foundation.gestures.ScrollableState?>(null) }
     val scrollBehavior = MiuixScrollBehavior()
+    val onOverscroll: (Float) -> Unit = remember(scrollBehavior.state) {
+        { scrollBehavior.state.overscrollOffset = it }
+    }
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = backgroundColor,
         topBar = {
             GlassTopAppBar(title = title,
+                isContentScrolled = pageScroll.value?.canScrollBackward ?: (scrollBehavior.state.contentOffset < -1f),
                 expandable = false,
                 backdrop = backdrop,
                 progressiveBlur = true,
@@ -2787,7 +2820,8 @@ internal fun SecondaryPage(title: String, onBack: () -> Unit,
         Box(Modifier.fillMaxSize().recordCountBackdrop(backdrop).background(backgroundColor)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .consumeWindowInsets(PaddingValues(top = padding.calculateTopPadding())).clipToBounds()) {
-            CompositionLocalProvider(LocalCountPagePadding provides padding) { content() }
+            CompositionLocalProvider(LocalCountPagePadding provides padding,
+                LocalPageScrollState provides pageScroll, LocalCountOverscroll provides onOverscroll) { content() }
         }
     }
 }
@@ -2820,4 +2854,21 @@ private fun AccountNameAndBalance(name: String, archived: Boolean, balance: Stri
                 fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End)
         },
     )
+}
+
+// NavDisplay commits an in-page swipe directly, bypassing Android BackHandler.
+private val LocalBackRoutes = staticCompositionLocalOf<MutableMap<CountRoute, () -> Unit>?> { null }
+
+@Composable
+internal fun PageBackHandler(route: CountRoute, enabled: Boolean, onBack: () -> Unit) {
+    val routes = LocalBackRoutes.current
+    if (enabled && routes != null) {
+        val latest by rememberUpdatedState(onBack)
+        DisposableEffect(routes, route) {
+            val handler = { latest() }
+            routes[route] = handler
+            onDispose { routes.remove(route, handler) }
+        }
+    }
+    BackHandler(enabled, onBack)
 }

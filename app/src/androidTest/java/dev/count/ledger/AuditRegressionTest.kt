@@ -63,6 +63,25 @@ class AuditRegressionTest {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("${name}_v1")
     }
 
+    @Test fun webDavRejectsStaleListBeforeAnyRemoteOperation(): Unit = runBlocking {
+        val prefs = dev.count.ledger.backup.WebDavLocalPrefs(app, name)
+        val type = dev.count.ledger.backup.WebDavClient::class.java
+        val client = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+            error("Unexpected transport call: ${method.name}")
+        } as dev.count.ledger.backup.WebDavClient
+        val manager = dev.count.ledger.backup.WebDavBackupManager(
+            app, prefs, app.backupManager, dev.count.ledger.backup.LedgerWriteGate(), client,
+        )
+        val revision = prefs.saveConnection("https://example.invalid", "A", "test", null).configRevision
+        prefs.saveConnection("https://example.invalid", "B", "test", null)
+        val file = "count-auto-20261230-120000-12345678.zip"
+        listOf(
+            runCatching { manager.listRemoteBackups(revision) }.exceptionOrNull(),
+            runCatching { manager.downloadAndInspectRemoteBackup(file, revision) }.exceptionOrNull(),
+            runCatching { manager.deleteRemoteBackup(file, revision) }.exceptionOrNull(),
+        ).forEach { assertEquals("WebDAV 配置已变更，请刷新远端列表", it?.message) }
+    }
+
     private fun groupCard(purpose: String = "活动收款") = WeChatCaptureSnapshot(
         capturedAtEpochMs = at + 121_000,
         rootClassName = "com.tencent.mm.plugin.lite.ui.WxaLiteAppLiteUI",

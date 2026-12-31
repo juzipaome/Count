@@ -335,7 +335,7 @@ internal fun AboutScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .scrollEndHaptic()
-                                    .overScrollVertical()
+                                    .overScrollVertical(onOffsetChanged = { topBarScrollBehavior.state.overscrollOffset = it })
                                     .testTag("关于页面列表"),
                                 overscrollEffect = null,
                                 contentPadding = PaddingValues(top = pagePadding.calculateTopPadding()),
@@ -413,7 +413,7 @@ internal fun AboutScreen(
                                                 ArrowPreference(
                                                     insideMargin = CountUiDefaults.RowPadding,
                                                     title = "隐私与离线边界",
-                                                    summary = "离线优先 · 无通知监听，联网仅用于可选 AI",
+                                                    summary = "离线优先 · 无通知监听，联网功能为可选 AI 和 WebDAV 云备份",
                                                     onClick = { showPrivacySheet = true },
                                                 )
                                             }
@@ -465,12 +465,12 @@ internal fun AboutScreen(
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
                     title = "离线优先 · 禁用通知监听",
-                    summary = "日常记账、识别与备份完全在本地运行，不读取系统通知。应用仅为默认关闭的可选 AI 声明网络权限，启用后仅连接您自配的 HTTPS 服务。",
+                    summary = "日常记账、识别和本地备份均在本机完成，不读取系统通知。AI 和 WebDAV 云备份默认关闭。AI 仅连接您配置的 HTTPS 服务。配置 WebDAV 后，打开云备份页会读取远端目录，手动备份或启用自动上传后会向该服务器发送备份文件。公网要求 HTTPS，局域网和 Tailscale 私网可使用 HTTP。",
                 )
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
                 BasicComponent(
                     insideMargin = CountUiDefaults.RowPadding,
-                    title = "全量数据留存本机",
+                    title = "本地存储与备份加密",
                     summary = "账单、账户、预算、记忆规则与自动化草稿均保存在本地 Room 数据库，支持 AES-256-GCM 本地加密备份。",
                 )
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.CardInset))
@@ -512,11 +512,11 @@ internal fun LicensesScreen(
         )
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
-                state = listState,
+                state = listState.trackPageScroll(),
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollVertical(onOffsetChanged = LocalCountOverscroll.current)
                     .testTag("开源组件列表"),
                 overscrollEffect = null,
                 contentPadding = contentPadding,

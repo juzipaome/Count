@@ -63,7 +63,7 @@ import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbarDefaults
 import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
 import top.yukonga.miuix.kmp.icon.symbol.SelectAll
@@ -186,7 +186,7 @@ internal fun BatchExitIconButton(
         modifier = Modifier.testTag("退出批量管理"),
     ) {
         Icon(
-            MiuixIcons.Symbol.Close1.toImageVector(),
+            MiuixIcons.Symbol.Close.toImageVector(),
             contentDescription = "退出批量管理",
             modifier = Modifier.size(28.dp),
         )

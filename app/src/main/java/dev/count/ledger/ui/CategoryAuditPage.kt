@@ -43,7 +43,7 @@ internal fun CategoryAuditPage(
     val rowPadding = CountUiDefaults.RowPadding
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(onOffsetChanged = LocalCountOverscroll.current), state = rememberPageListState(), overscrollEffect = null,
         contentPadding = secondaryContentPadding(),
         verticalArrangement = Arrangement.spacedBy(CountUiDefaults.ListSpacing),
     ) {

@@ -100,8 +100,9 @@ class WebDavBackupManager internal constructor(
         client.testConnection(target, createMissingDir = createMissingDir)
     }
 
-    suspend fun listRemoteBackups(): List<WebDavRemoteFile> = withContext(Dispatchers.IO) {
+    suspend fun listRemoteBackups(expectedRevision: Long): List<WebDavRemoteFile> = withContext(Dispatchers.IO) {
         val snapshot = prefs.snapshotForOperation()
+        check(snapshot.config.configRevision == expectedRevision) { "WebDAV 配置已变更，请刷新远端列表" }
         val target = requireTarget(snapshot)
         client.listBackups(target)
     }
@@ -253,8 +254,9 @@ class WebDavBackupManager internal constructor(
             }
         }
 
-    suspend fun downloadAndInspectRemoteBackup(fileName: String): BackupInspection = withContext(Dispatchers.IO) {
+    suspend fun downloadAndInspectRemoteBackup(fileName: String, expectedRevision: Long): BackupInspection = withContext(Dispatchers.IO) {
         val snapshot = prefs.snapshotForOperation()
+        check(snapshot.config.configRevision == expectedRevision) { "WebDAV 配置已变更，请刷新远端列表" }
         val target = requireTarget(snapshot)
         inspectFromExternalDownload { stagedFile ->
             client.downloadFile(
@@ -266,8 +268,9 @@ class WebDavBackupManager internal constructor(
         }
     }
 
-    suspend fun deleteRemoteBackup(fileName: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteRemoteBackup(fileName: String, expectedRevision: Long) = withContext(Dispatchers.IO) {
         val snapshot = prefs.snapshotForOperation()
+        check(snapshot.config.configRevision == expectedRevision) { "WebDAV 配置已变更，请刷新远端列表" }
         val target = requireTarget(snapshot)
         client.deleteFile(target, fileName)
     }
