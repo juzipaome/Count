@@ -161,6 +161,7 @@ internal fun TrashPage(
                         trailingAction = if (selectionMode) null else {
                             {
                                 CountGlassMenu(
+                                    menuId = txId,
                                     enabled = !busy,
                                     entry = DropdownEntry(
                                         items = listOf(
@@ -265,6 +266,7 @@ internal fun TrashPage(
         }
         CountGlassDialog(
             show = selectedDelete != null,
+            returnToMenuId = entry.transaction.id,
             onDismissFinished = finished,
             title = "永久删除账单",
             summary = "删除后不可恢复，仅清除本单及关联候选，不影响已保留的真实到账与当前余额。" +

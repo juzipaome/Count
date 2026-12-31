@@ -22,6 +22,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.InputMode
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -189,11 +196,14 @@ internal fun rememberPageListState() = rememberLazyListState().trackPageScroll()
 internal val LocalCountOverscroll = staticCompositionLocalOf<((Float) -> Unit)?> { null }
 internal val LocalCountDialogFocus = staticCompositionLocalOf<CountDialogFocus?> { null }
 
+private val MenuAnchorId = SemanticsPropertyKey<Long>("CountMenuAnchorId")
+
 // Keep the root popup host outside the page focus group (Miuix DialogFocus example).
 internal class CountDialogFocus {
     private val page = FocusRequester()
     private var depth by mutableIntStateOf(0)
     private var restore = false
+    private var returnToMenuId: Long? = null
     private var trigger: FocusRequester? = null
 
     @Composable
@@ -210,6 +220,7 @@ internal class CountDialogFocus {
 
     @Composable
     fun Modifier.dialogBackground(): Modifier {
+        val view = LocalView.current
         val blocked = depth > 0
         LaunchedEffect(blocked) {
             if (!blocked && restore) {
@@ -219,14 +230,28 @@ internal class CountDialogFocus {
                 }
                 restore = false
             }
+            if (!blocked) {
+                val id = returnToMenuId ?: return@LaunchedEffect
+                returnToMenuId = null
+                if (view.context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled != true) return@LaunchedEffect
+                // TalkBack uses virtual node focus, independent of Compose keyboard focus.
+                withFrameNanos { }
+                if (depth != 0) return@LaunchedEffect
+                val anchor = (view as? RootForTest)?.semanticsOwner?.getAllSemanticsNodes(false)
+                    ?.firstOrNull { it.config.getOrNull(MenuAnchorId) == id } ?: return@LaunchedEffect
+                view.accessibilityNodeProvider?.performAction(anchor.id, AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+            }
         }
         return focusRequester(page).focusProperties {
             onEnter = { if (depth > 0) cancelFocusChange() }
         }.focusGroup().then(if (blocked) Modifier.clearAndSetSemantics {} else Modifier)
     }
 
-    fun enter(keyboard: Boolean) {
-        if (depth++ == 0) restore = page.saveFocusedChild() || trigger != null || keyboard
+    fun enter(keyboard: Boolean, menuId: Long?) {
+        if (depth++ == 0) {
+            returnToMenuId = menuId
+            restore = page.saveFocusedChild() || trigger != null || keyboard
+        }
     }
 
     fun leave() { depth-- }
@@ -256,6 +281,7 @@ internal fun CountGlassDialog(
     summary: String? = null,
     onDismissRequest: () -> Unit,
     onDismissFinished: (() -> Unit)? = null,
+    returnToMenuId: Long? = null,
     content: @Composable () -> Unit,
 ) {
     val host = LocalCountDialogFocus.current
@@ -270,7 +296,7 @@ internal fun CountGlassDialog(
     ) {
         val panel = remember { FocusRequester() }
         DisposableEffect(host) {
-            host?.enter(input.inputMode == InputMode.Keyboard)
+            host?.enter(input.inputMode == InputMode.Keyboard, returnToMenuId)
             onDispose { host?.leave() }
         }
         LaunchedEffect(show) { if (show) panel.requestFocus() }
@@ -344,6 +370,7 @@ internal fun CountGlassMenu(
     entry: DropdownEntry,
     enabled: Boolean = true,
     inline: Boolean = false,
+    menuId: Long? = null,
     content: @Composable () -> Unit,
 ) {
     // Adapted from Miuix v0.9.5-beta01 MainPage.kt. Apache-2.0, compose-miuix-ui contributors.
@@ -351,7 +378,8 @@ internal fun CountGlassMenu(
     LaunchedEffect(enabled) { if (!enabled) show = false }
     val anchor = rememberGlassPopupAnchor()
     val backdrop = LocalCountBackdrop.current
-    val modifier = Modifier.dialogTrigger().glassPopupAnchor(
+    val anchorModifier = if (menuId == null) Modifier else Modifier.semantics { this[MenuAnchorId] = menuId }
+    val modifier = anchorModifier.dialogTrigger().glassPopupAnchor(
         anchor = anchor,
         cornerRadius = if (inline) IconButtonDefaults.CornerRadius else GlassTopAppBarDefaults.ButtonSize / 2,
         floating = !inline,
