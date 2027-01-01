@@ -445,6 +445,7 @@ internal fun BudgetEditor(original: BudgetPlan?, periods: BudgetPeriodsReport, t
                     categories = selectableCategories,
                     allCategories = state.categories,
                     allowUncategorized = false,
+                    allowParentWithChildren = true,
                 ) { category = it?.toString().orEmpty() }
             }
             ChoiceField("预算周期", cycle, listOf("MONTH" to "每月", "CUSTOM" to "自定义"), modifier = Modifier.testTag("预算周期")) { cycle = it }

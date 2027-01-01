@@ -255,11 +255,15 @@ class FoundationRepository(private val database: LedgerDatabase) {
             val category = requireNotNull(dao.category(categoryId)) { "分类不存在" }
             require(category.direction == direction && !category.archived &&
                 (category.parentId == null || dao.category(category.parentId)?.archived == false)) { "请选择启用的分类" }
+            require(category.parentId != null || !dao.hasActiveChildCategories(category.id)) {
+                "该分类下有二级分类，请固定具体的二级分类"
+            }
             val iterator = ids.iterator()
             while (iterator.hasNext()) {
                 val pinned = dao.category(iterator.next())
                 if (pinned == null || pinned.archived ||
-                    (pinned.parentId != null && dao.category(pinned.parentId)?.archived != false)) iterator.remove()
+                    (pinned.parentId != null && dao.category(pinned.parentId)?.archived != false) ||
+                    (pinned.parentId == null && dao.hasActiveChildCategories(pinned.id))) iterator.remove()
             }
             require(ids.size < 7) { "最多固定7个常用分类，请先取消固定其他分类" }
             ids.add(categoryId)
@@ -358,44 +362,74 @@ class FoundationRepository(private val database: LedgerDatabase) {
         }
     }
 
-    suspend fun findOrCreateCategory(
+    suspend fun findOrCreateSubcategory(
         name: String,
         direction: String,
-        parentId: Long?,
+        parentId: Long? = null,
+        newParentName: String? = null,
         icon: String? = null,
-    ): Long = database.withTransaction {
-        val trimmed = name.trim()
-        require(trimmed.isNotEmpty() && trimmed.length <= 20) { "请填写 1 到 20 字的分类名称" }
+    ): Pair<Long, Long> = database.withTransaction {
+        val trimmedName = name.trim()
+        require(trimmedName.isNotEmpty() && trimmedName.length <= 20) { "请填写 1 到 20 字的二级分类名称" }
         require(direction in listOf("EXPENSE", "INCOME")) { "分类方向无效" }
-        val validParent = if (parentId != null) {
+        val trimmedParentName = newParentName?.trim()?.takeIf { it.isNotEmpty() }
+        require((parentId != null) xor (trimmedParentName != null)) {
+            "请选择已有上级分类，或填写新的一级分类名称"
+        }
+        val all = dao.allCategoriesList()
+        val resolvedParent: Category = if (parentId != null) {
             val parent = requireNotNull(dao.category(parentId)) { "上级分类不存在" }
             require(parent.parentId == null && parent.direction == direction && !parent.archived) {
                 "请选择同方向的可用一级分类"
             }
             parent
         } else {
-            null
+            val parentName = requireNotNull(trimmedParentName)
+            require(parentName.length <= 20) { "请填写 1 到 20 字的一级分类名称" }
+            val normalizedParent = MemoryRuleMatcher.normalizeMerchantKey(parentName)
+            val matches = all.filter {
+                !it.archived && it.direction == direction && it.parentId == null &&
+                    MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalizedParent
+            }
+            require(matches.size <= 1) { "存在同名一级分类，请手动选择上级分类" }
+            matches.singleOrNull() ?: run {
+                val maxRootSort = all.filter { it.direction == direction && it.parentId == null }
+                    .maxOfOrNull { it.sortOrder } ?: -1
+                val root = Category(
+                    parentId = null,
+                    name = parentName,
+                    direction = direction,
+                    iconKey = icon?.takeIf { it.isNotBlank() } ?: "other",
+                    sortOrder = maxRootSort + 1,
+                )
+                root.copy(id = dao.insertCategory(root))
+            }
         }
-        val normalized = MemoryRuleMatcher.normalizeMerchantKey(trimmed)
-        val all = dao.allCategoriesList()
-        all.firstOrNull {
+        val normalizedChild = MemoryRuleMatcher.normalizeMerchantKey(trimmedName)
+        require(normalizedChild != MemoryRuleMatcher.normalizeMerchantKey(resolvedParent.name)) {
+            "二级分类名称不能与一级分类相同"
+        }
+        val matches = all.filter {
             !it.archived &&
                 it.direction == direction &&
-                it.parentId == validParent?.id &&
-                MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalized
-        }?.let { return@withTransaction it.id }
-        val maxSort = all.filter { it.direction == direction && it.parentId == validParent?.id }
+                it.parentId == resolvedParent.id &&
+                MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalizedChild
+        }
+        require(matches.size <= 1) { "存在同名二级分类，请手动选择分类" }
+        matches.singleOrNull()?.let { return@withTransaction resolvedParent.id to it.id }
+        val maxChildSort = all.filter { it.direction == direction && it.parentId == resolvedParent.id }
             .maxOfOrNull { it.sortOrder } ?: -1
-        val effectiveIcon = icon?.takeIf { it.isNotBlank() } ?: validParent?.iconKey ?: "other"
-        dao.insertCategory(
+        val effectiveIcon = icon?.takeIf { it.isNotBlank() } ?: resolvedParent.iconKey ?: "other"
+        val childId = dao.insertCategory(
             Category(
-                parentId = validParent?.id,
-                name = trimmed,
+                parentId = resolvedParent.id,
+                name = trimmedName,
                 direction = direction,
                 iconKey = effectiveIcon,
-                sortOrder = maxSort + 1,
+                sortOrder = maxChildSort + 1,
             ),
         )
+        resolvedParent.id to childId
     }
 
     suspend fun setCategoryArchived(value: Category, archived: Boolean) = database.withTransaction {

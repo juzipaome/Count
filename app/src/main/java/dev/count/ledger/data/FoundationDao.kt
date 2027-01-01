@@ -47,6 +47,8 @@ interface FoundationDao {
     @Query("SELECT * FROM category WHERE id = :id") suspend fun category(id: Long): Category?
     @Query("SELECT EXISTS(SELECT 1 FROM category WHERE parent_id = :id)")
     suspend fun hasChildCategories(id: Long): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM category WHERE parent_id = :id AND archived = 0)")
+    suspend fun hasActiveChildCategories(id: Long): Boolean
     @Query("SELECT EXISTS(SELECT 1 FROM budget_plan WHERE category_id = :id)")
     suspend fun hasBudgetPlansForCategory(id: Long): Boolean
     @Query("""SELECT EXISTS(SELECT 1 FROM business_transaction WHERE category_id = :id)

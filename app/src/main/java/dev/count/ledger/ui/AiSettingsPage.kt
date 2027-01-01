@@ -191,7 +191,7 @@ internal fun AiSettingsPage(
     CountGlassDialog(
         show = pendingSettings != null,
         title = if (enabled) "确认 AI 设置" else "启用 AI 服务",
-        summary = "请求将直接发送至 $address。AI 会核对请求中的商户名，明显属于页面提示时将商户留空，供你核对。需要分类时会自动发送商户、商品、经脱敏的有效备注（如商品说明）、平台和可选分类，无合适分类时可建议新建（需你确认后创建）。账户不明确时可能发送付款方式、转出或转入渠道、银行尾四位及候选账户名称。" +
+        summary = "请求将直接发送至 $address。AI 会核对请求中的商户名，明显属于页面提示时将商户留空，供你核对。需要分类时会自动发送商户、商品、经脱敏的有效备注（如商品说明）、平台和可选的二级分类（无二级分类时含一级分类），无合适分类时可建议新建二级分类（或同时新建一级和二级分类，需你确认后创建）。账户不明确时可能发送付款方式、转出或转入渠道、银行尾四位及候选账户名称。" +
             (if (pendingSettings?.config?.amounts == true) "金额核对已开启，复杂账单会发送候选金额、页面行序、原有标签和相邻状态。需要分类时会提供收支两类候选。金额不一致时优先预填 AI 选择，并显示本地金额，须核对后入账。" else "") +
             "服务商可能按用量收费。",
         onDismissRequest = { pending = null },
@@ -337,7 +337,7 @@ private fun AiSettingsForm(
             } else {
                 Card {
                     SwitchPreference(
-                        title = "分类建议", summary = "无合适分类时可建议新建，需你确认后创建", checked = draft.categories, enabled = !busy, insideMargin = rowPadding,
+                        title = "分类建议", summary = "优先归入二级分类；无合适分类时可建议新建二级（或一级+二级）分类，需你确认后创建", checked = draft.categories, enabled = !busy, insideMargin = rowPadding,
                         onCheckedChange = { draft = draft.copy(categories = it) },
                     )
                     SwitchPreference(

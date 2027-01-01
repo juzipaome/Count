@@ -3487,9 +3487,8 @@ class RecognitionRepository(
             .filter { it.direction == txType && !it.archived }
         val roots = allCategoriesForType.filter { it.parentId == null }
         val rootNamesById = roots.associate { it.id to it.name }
-        val validCategories = allCategoriesForType.filter {
-            it.parentId == null || rootNamesById.containsKey(it.parentId)
-        }
+        val selectableIds = MemoryRuleMatcher.buildSelectableCategoryIds(allCategoriesForType, txType)
+        val validCategories = allCategoriesForType.filter { it.id in selectableIds }
         val validById = validCategories.associateBy { it.id }
 
         val pinnedIds = if (txType == TX_INCOME) {
@@ -3539,7 +3538,7 @@ class RecognitionRepository(
         val foundationDao = database.foundation()
         val category = foundationDao.category(categoryId) ?: return false
         if (category.archived || category.direction != txType) return false
-        val parentId = category.parentId ?: return true
+        val parentId = category.parentId ?: return !foundationDao.hasActiveChildCategories(category.id)
         val parent = foundationDao.category(parentId) ?: return false
         return !parent.archived && parent.direction == txType
     }
@@ -3940,7 +3939,8 @@ class RecognitionRepository(
             ?.let { suggested ->
                 val parentName = suggested.parentId
                     ?.let { pid -> database.foundation().category(pid)?.takeUnless { it.archived }?.name }
-                if (parentName != null) "$parentName / ${suggested.name}" else suggested.name
+                    ?: suggested.parentName?.trim()?.takeIf { it.isNotEmpty() }
+                if (parentName != null) "$parentName / ${suggested.name}" else null
             }
         return AutomationDraftAlert(
             taskId = task.id,

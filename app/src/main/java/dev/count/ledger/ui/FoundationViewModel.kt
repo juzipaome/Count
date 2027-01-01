@@ -692,16 +692,17 @@ class FoundationViewModel(
         name: String,
         direction: String,
         parentId: Long?,
+        newParentName: String? = null,
         icon: String? = null,
-        onSavedId: (Long) -> Unit,
+        onSaved: (parentId: Long, categoryId: Long) -> Unit,
         done: () -> Unit = {},
     ) {
-        var savedId: Long? = null
+        var saved: Pair<Long, Long>? = null
         action(onSuccess = {
-            savedId?.let(onSavedId)
+            saved?.let { (resolvedParentId, savedId) -> onSaved(resolvedParentId, savedId) }
             done()
         }) {
-            savedId = repository.findOrCreateCategory(name, direction, parentId, icon)
+            saved = repository.findOrCreateSubcategory(name, direction, parentId, newParentName, icon)
         }
     }
     fun archive(value: Account, done: () -> Unit) = action(done) { repository.setAccountArchived(value, !value.archived) }

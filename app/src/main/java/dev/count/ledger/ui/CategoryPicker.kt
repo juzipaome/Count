@@ -85,11 +85,17 @@ internal fun resolveInitialRootId(tree: List<CategoryBranch>, selectedId: Long?)
     return tree.firstOrNull { it.children.isNotEmpty() }?.root?.id ?: tree.firstOrNull()?.root?.id
 }
 
-internal fun searchCategoryTree(tree: List<CategoryBranch>, query: String): List<Pair<Category, String>> {
+internal fun searchCategoryTree(
+    tree: List<CategoryBranch>,
+    query: String,
+    allowParentWithChildren: Boolean = false,
+): List<Pair<Category, String>> {
     val q = query.trim()
     val out = ArrayList<Pair<Category, String>>()
     tree.forEach { branch ->
-        if (q.isEmpty() || branch.root.name.contains(q, ignoreCase = true)) {
+        if ((allowParentWithChildren || branch.children.isEmpty()) &&
+            (q.isEmpty() || branch.root.name.contains(q, ignoreCase = true))
+        ) {
             out.add(branch.root to branch.root.name)
         }
         branch.children.forEach { child ->
@@ -130,6 +136,7 @@ internal fun CategoryPickerField(
     modifier: Modifier = Modifier,
     allCategories: List<Category> = categories,
     allowUncategorized: Boolean = false,
+    allowParentWithChildren: Boolean = false,
     inCard: Boolean = true,
     compact: Boolean = false,
     trigger: (@Composable (() -> Unit) -> Unit)? = null,
@@ -219,7 +226,9 @@ internal fun CategoryPickerField(
             )
 
             if (search.isNotBlank()) {
-                val matched = remember(tree, search) { searchCategoryTree(tree, search) }
+                val matched = remember(tree, search, allowParentWithChildren) {
+                    searchCategoryTree(tree, search, allowParentWithChildren)
+                }
                 if (matched.isEmpty()) {
                     Box(
                         Modifier
@@ -413,33 +422,38 @@ internal fun CategoryPickerField(
                             .testTag("选项列表"), overscrollEffect = null,
                     ) {
                         if (activeBranch != null) {
-                            item(key = activeBranch.root.id) {
-                                val isRootSelected = selectedId == activeBranch.root.id
-                                BasicComponent(
-                                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    title = activeBranch.root.name,
-                                    summary = if (activeBranch.children.isNotEmpty()) "仅选一级分类" else null,
-                                    startAction = { BadgeTile(activeBranch.root.iconKey) },
-                                    endActions = if (isRootSelected) ({
-                                        Icon(
-                                            MiuixIcons.Symbol.Ok.toImageVector(),
-                                            contentDescription = "已选中",
-                                            tint = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }) else null,
-                                    onClick = { choose(activeBranch.root.id) },
-                                    modifier = Modifier
-                                        .testTag("选项-${activeBranch.root.id}")
-                                        .semantics {
-                                            selected = isRootSelected
-                                            stateDescription = if (isRootSelected) "已选中" else "未选中"
-                                        },
-                                )
+                            val showRootOption = allowParentWithChildren || activeBranch.children.isEmpty()
+                            if (showRootOption) {
+                                item(key = activeBranch.root.id) {
+                                    val isRootSelected = selectedId == activeBranch.root.id
+                                    BasicComponent(
+                                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        title = activeBranch.root.name,
+                                        summary = if (activeBranch.children.isNotEmpty()) "包含全部二级分类" else null,
+                                        startAction = { BadgeTile(activeBranch.root.iconKey) },
+                                        endActions = if (isRootSelected) ({
+                                            Icon(
+                                                MiuixIcons.Symbol.Ok.toImageVector(),
+                                                contentDescription = "已选中",
+                                                tint = MiuixTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }) else null,
+                                        onClick = { choose(activeBranch.root.id) },
+                                        modifier = Modifier
+                                            .testTag("选项-${activeBranch.root.id}")
+                                            .semantics {
+                                                selected = isRootSelected
+                                                stateDescription = if (isRootSelected) "已选中" else "未选中"
+                                            },
+                                    )
+                                }
                             }
                             if (activeBranch.children.isNotEmpty()) {
-                                item(key = "divider-${activeBranch.root.id}") {
-                                    HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+                                if (showRootOption) {
+                                    item(key = "divider-${activeBranch.root.id}") {
+                                        HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+                                    }
                                 }
                                 items(activeBranch.children, key = { it.id }) { child ->
                                     val isChildSelected = selectedId == child.id

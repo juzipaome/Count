@@ -2739,10 +2739,12 @@ private fun LedgerContent(
                                     roots.forEach { parent ->
                                         val pinnedIds = if (pageDirection == "EXPENSE") state.pinnedExpenseCategoryIds else state.pinnedIncomeCategoryIds
                                         val parentPinned = parent.id in pinnedIds
+                                        val children = state.categories.filter { it.parentId == parent.id }
+                                        val hasActiveChildren = children.any { !it.archived }
                                         item(key = "root-${parent.id}") { CategoryRow(parent, null, parentPinned,
-                                            pinEnabled = !busy && (!parent.archived || parentPinned),
+                                            pinEnabled = !busy && ((!parent.archived && !hasActiveChildren) || parentPinned),
                                             { navigateTo(CountRoute.CategoryEdit(parent.id, pageDirection)) }, { model.toggleCategoryPinned(pageDirection, parent.id) }) }
-                                        items(state.categories.filter { it.parentId == parent.id }, key = { it.id }) { child ->
+                                        items(children, key = { it.id }) { child ->
                                             val childPinned = child.id in pinnedIds
                                             Box(Modifier.padding(start = 24.dp)) { CategoryRow(child, parent.name, childPinned,
                                                 pinEnabled = !busy && ((!parent.archived && !child.archived) || childPinned),

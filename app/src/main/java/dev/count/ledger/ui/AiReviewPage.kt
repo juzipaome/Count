@@ -125,7 +125,7 @@ internal fun AiReviewPage(model: AiReviewModel, onTask: (String) -> Unit = {},
                 )
                 if (!all) {
                     Text(
-                        text = "检查缺分类、缺备注、其他类和同商户同商品的分类偏差",
+                        text = "检查缺分类、缺备注、一级大类、其他类和同商户同商品的分类偏差",
                         modifier = Modifier.padding(horizontal = CountUiDefaults.CardInset),
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,

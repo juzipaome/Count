@@ -52,6 +52,7 @@ import dev.count.ledger.LedgerApplication
 import dev.count.ledger.core.Money
 import dev.count.ledger.data.Account
 import dev.count.ledger.data.Category
+import dev.count.ledger.data.MemoryRuleMatcher
 import dev.count.ledger.data.OpeningConfirmation
 import dev.count.ledger.spreadsheet.AccountResolution
 import dev.count.ledger.spreadsheet.CategoryResolution
@@ -1491,9 +1492,9 @@ private fun CategoryMappingSheet(
 ) {
     val direction = entry?.key?.direction ?: "EXPENSE"
     val sameDir = remember(categories, direction) {
-        val activeIds = categories.filter { it.direction == direction }.mapTo(HashSet()) { it.id }
+        val selectableIds = MemoryRuleMatcher.buildSelectableCategoryIds(categories, direction)
         val byId = categories.associateBy { it.id }
-        categories.filter { it.direction == direction && (it.parentId == null || it.parentId in activeIds) }
+        categories.filter { it.id in selectableIds }
             .map { cat ->
                 val display = cat.parentId?.let { "${byId[it]?.name ?: ""} / ${cat.name}" } ?: cat.name
                 cat to display
@@ -1662,11 +1663,15 @@ private fun RowEditSheet(
             }
         }
     }
-    val categoryChoices = remember(state.categories, effType, createNewCategories) {
+    val categoryChoices = remember(state.categories, effType, createNewCategories, categoryRes) {
         val byId = state.categories.associateBy { it.id }
-        val activeIds = state.categories.filter { !it.archived && it.direction == effType }.mapTo(HashSet()) { it.id }
+        val selectableIds = MemoryRuleMatcher.buildSelectableCategoryIds(state.categories, effType)
+        val currentExistingId = (categoryRes as? CategoryResolution.Existing)?.categoryId
         val existingChoices = state.categories
-            .filter { !it.archived && it.direction == effType && (it.parentId == null || it.parentId in activeIds) }
+            .filter {
+                !it.archived && it.direction == effType &&
+                    (it.id in selectableIds || it.id == currentExistingId)
+            }
             .map { cat ->
                 val display = cat.parentId?.let { "${byId[it]?.name ?: ""} / ${cat.name}" } ?: cat.name
                 "E:${cat.id}" to display

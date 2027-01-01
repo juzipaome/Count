@@ -833,9 +833,10 @@ internal fun AutomationDraftsPage(
                                     if (suggested != null) {
                                         val parentName = suggested.parentId?.let { pid ->
                                             state.categories.firstOrNull { it.id == pid && !it.archived }?.name
+                                        } ?: suggested.parentName?.trim()?.takeIf { it.isNotEmpty() }
+                                        if (parentName != null) {
+                                            add("AI 建议新建「$parentName / ${suggested.name}」" to false)
                                         }
-                                        val label = if (parentName != null) "$parentName / ${suggested.name}" else suggested.name
-                                        add("AI 建议新建「$label」" to false)
                                     }
                                 }
                                 val channelHint = payload?.paymentChannelHint?.trim()?.takeIf { it.isNotEmpty() }

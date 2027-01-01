@@ -59,8 +59,12 @@ object MemoryRuleMatcher {
     ): Set<Long> {
         val active = categories.filter { it.direction == direction && !it.archived }
         val activeRoots = active.filter { it.parentId == null }.mapTo(HashSet()) { it.id }
-        return active.filter { it.parentId == null || it.parentId in activeRoots }
-            .mapTo(HashSet()) { it.id }
+        val activeChildren = active.filter { it.parentId != null && it.parentId in activeRoots }
+        val parentsWithActiveChildren = activeChildren.mapNotNullTo(HashSet()) { it.parentId }
+        return buildSet {
+            activeChildren.forEach { add(it.id) }
+            active.forEach { if (it.parentId == null && it.id !in parentsWithActiveChildren) add(it.id) }
+        }
     }
 
     fun matchRule(

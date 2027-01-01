@@ -63,6 +63,52 @@ class AuditRegressionTest {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("${name}_v1")
     }
 
+    @Test fun categoryHierarchyProtectsNewWritesAndPreservesHistoricalUndo(): Unit = runBlocking {
+        val cash = repo.saveAccount(null, "现金", "CASH", "100.00", "2026-05-01", null, 0)
+        val parent = repo.saveCategory(null, "餐饮", "EXPENSE", null, null, 0)
+        val draft = ExpenseDraft("old", cash, 500, at, 480, categoryId = parent)
+        val id = repo.ledger.saveExpense(draft)
+        val pair = repo.findOrCreateSubcategory("早餐", "EXPENSE", parentId = parent)
+        assertEquals(pair, repo.findOrCreateSubcategory("早餐", "EXPENSE", newParentName = "餐饮"))
+        assertTrue(runCatching { repo.ledger.saveExpense(draft.copy(operationKey = "new")) }
+            .exceptionOrNull() is IllegalArgumentException)
+        suspend fun bill() = requireNotNull(repo.ledger.detail(id)).transaction
+        repo.ledger.editManual(id, bill().version, draft.copy(note = "保留旧分类"))
+        val reverse = repo.ledger.applyReview(listOf(dev.count.ledger.data.ReviewChange(
+            id, bill().version, pair.second, bill().note)))
+        assertTrue(runCatching { repo.ledger.updateCategoryBatch(listOf(id to bill().version), "EXPENSE", parent) }
+            .exceptionOrNull() is IllegalArgumentException)
+        repo.ledger.applyReview(reverse, reverting = true)
+        assertEquals(parent, bill().categoryId)
+        val catalog = database.foundation().allCategoriesList()
+        val tree = dev.count.ledger.ui.buildCategoryTree(catalog)
+        assertFalse(dev.count.ledger.ui.searchCategoryTree(tree, "餐饮").any { it.first.id == parent })
+        assertTrue(dev.count.ledger.ui.searchCategoryTree(tree, "餐饮", true).any { it.first.id == parent })
+        repo.setCategoryArchived(catalog.single { it.id == pair.second }, true)
+        repo.ledger.saveExpense(draft.copy(operationKey = "after-archive"))
+    }
+
+    @Test fun aiCategorySuggestionsRequireOneParentAndRoundTrip(): Unit = runBlocking {
+        val payload = AutomationDraftPayload(operationKey = "test", occurredAt = at, utcOffsetMin = 480,
+            merchant = "橘子早餐店", amountMinor = 500,
+            amountStatus = dev.count.ledger.automation.AmountExtractionStatus.EXACT)
+        val (root, child) = repo.findOrCreateSubcategory("早餐", "EXPENSE", newParentName = "餐饮")
+        val catalog = database.foundation().allCategoriesList().filter { it.id == root || it.id == child }
+        val request = requireNotNull(AiDraft.prepare(AiConfig(), AutomationPlatform.ALIPAY, payload, catalog, emptyList()))
+        fun parse(json: String) = request.applyTo(payload, json)
+        assertEquals(child, parse("""{"newCategory":{"parent":1,"name":"早餐"}}""")?.categoryId)
+        assertNull(parse("""{"newCategory":{"parent":1,"parentName":"餐饮","name":"晚餐"}}"""))
+        assertNull(parse("""{"category":1,"newCategory":{"parent":1,"name":"晚餐"}}"""))
+        val suggestion = requireNotNull(parse("""{"newCategory":{"parentName":"出行","name":"地铁"}}"""))
+        val restored = AutomationDraftPayload.fromJsonOrNull(suggestion.toJson())
+        assertEquals("出行", restored?.suggestedNewCategory?.parentName)
+        assertEquals("地铁", restored?.suggestedNewCategory?.name)
+        assertFalse(database.foundation().allCategoriesList().any { it.name == "地铁" })
+        val before = database.foundation().allCategoriesList()
+        assertTrue(runCatching { repo.findOrCreateSubcategory("冲突", "EXPENSE", newParentName = "冲突") }.isFailure)
+        assertEquals(before, database.foundation().allCategoriesList())
+    }
+
     @Test fun webDavPlaintextAutoRequiresExplicitConsent() {
         val raw = app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE)
         fun reopen() = dev.count.ledger.backup.WebDavLocalPrefs(app, name)

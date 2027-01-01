@@ -47,6 +47,7 @@ data class ScopedTradeId(
 data class SuggestedNewCategory(
     val name: String,
     val parentId: Long? = null,
+    val parentName: String? = null,
     val direction: String = WeChatPaymentParser.TX_TYPE_EXPENSE,
 )
 
@@ -338,6 +339,12 @@ data class AutomationDraftPayload(
                 sb.append(',')
                 appendJsonString(sb, "parent_id")
                 sb.append(':').append(suggested.parentId)
+            }
+            if (!suggested.parentName.isNullOrBlank()) {
+                sb.append(',')
+                appendJsonString(sb, "parent_name")
+                sb.append(':')
+                appendJsonString(sb, suggested.parentName.trim())
             }
             sb.append(',')
             appendJsonString(sb, "direction")
@@ -1048,7 +1055,14 @@ data class AutomationDraftPayload(
                             is Long -> rawParent
                             else -> return@let null
                         }
-                        SuggestedNewCategory(name = name, parentId = parentId, direction = direction)
+                        val rawParentName = entry["parent_name"]
+                        val parentName = when (rawParentName) {
+                            null -> null
+                            is String -> rawParentName.trim().takeIf { it.length in 1..20 } ?: return@let null
+                            else -> return@let null
+                        }
+                        if ((parentId == null) == (parentName == null)) return@let null
+                        SuggestedNewCategory(name = name, parentId = parentId, parentName = parentName, direction = direction)
                     },
                     confirmedInternalTransfer = optBool("confirmed_internal_transfer", false),
                     receiptEndSettlement = optBool("receipt_end_settlement", false),

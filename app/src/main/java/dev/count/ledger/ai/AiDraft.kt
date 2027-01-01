@@ -106,12 +106,15 @@ internal class AiDraft private constructor(
     private val sources: Map<String, Long> = emptyMap(),
     private val destinations: Map<String, Long> = emptyMap(),
     private val categoryObjects: List<Category> = emptyList(),
+    private val parentObjects: List<Category> = emptyList(),
+    private val allActiveCategories: List<Category> = emptyList(),
     private val allowNewCategory: Boolean = false,
     private val direction: String = "",
     private val amountOptions: List<PaymentAmount> = emptyList(),
 ) {
     fun sameCandidates(other: AiDraft) = categories == other.categories && accounts == other.accounts &&
         sources == other.sources && destinations == other.destinations &&
+        allActiveCategories == other.allActiveCategories &&
         allowNewCategory == other.allowNewCategory && direction == other.direction &&
         body.toString() == other.body.toString()
 
@@ -130,6 +133,7 @@ internal class AiDraft private constructor(
         val values = mutableMapOf<String, String?>()
         var newCategoryName: String? = null
         var newCategoryParentIndex: String? = null
+        var newCategoryParentName: String? = null
         var sawNewCategory = false
         val allowedKeys = buildSet {
             add("category")
@@ -168,7 +172,7 @@ internal class AiDraft private constructor(
                                 reader.beginObject()
                                 while (reader.hasNext()) {
                                     val key = reader.nextName()
-                                    if (!ncKeys.add(key) || key !in setOf("name", "parent")) return null
+                                    if (!ncKeys.add(key) || key !in setOf("name", "parent", "parentName")) return null
                                     when (key) {
                                         "name" -> newCategoryName = when (reader.peek()) {
                                             JsonToken.NULL -> { reader.nextNull(); null }
@@ -179,6 +183,11 @@ internal class AiDraft private constructor(
                                             JsonToken.NULL -> { reader.nextNull(); null }
                                             JsonToken.NUMBER -> strictPositiveIndex(reader.nextString()) ?: return null
                                             JsonToken.STRING -> strictPositiveIndex(reader.nextString()) ?: return null
+                                            else -> return null
+                                        }
+                                        "parentName" -> newCategoryParentName = when (reader.peek()) {
+                                            JsonToken.NULL -> { reader.nextNull(); null }
+                                            JsonToken.STRING -> reader.nextString()
                                             else -> return null
                                         }
                                     }
@@ -273,26 +282,66 @@ internal class AiDraft private constructor(
         }
         var resolvedCategory = category
         var suggestedNewCat: SuggestedNewCategory? = null
+        if (categoryRaw != null && newCategoryName != null) return null
+        if (sawNewCategory && newCategoryName == null && (newCategoryParentIndex != null || newCategoryParentName != null)) {
+            return null
+        }
         if (hasCategoryEvidence && allowNewCategory && category == null && newCategoryName != null) {
-            val resolvedParentId = if (newCategoryParentIndex != null) {
-                val parentCat = newCategoryParentIndex.toIntOrNull()?.let { categoryObjects.getOrNull(it - 1) }
-                    ?: return null
-                if (parentCat.direction != direction) return null
-                parentCat.parentId ?: parentCat.id
-            } else {
-                null
-            }
+            if ((newCategoryParentIndex != null) == (newCategoryParentName != null)) return null
             val cleanName = sanitizeSuggestedNewCategoryName(newCategoryName)
-            if (cleanName != null) {
-                val existingId = resolveExistingCategoryByName(cleanName, resolvedParentId, categoryObjects, direction)
-                if (existingId != null) {
-                    resolvedCategory = existingId
-                } else {
-                    suggestedNewCat = SuggestedNewCategory(
-                        name = cleanName,
-                        parentId = resolvedParentId,
-                        direction = direction,
-                    )
+            if (newCategoryParentIndex != null) {
+                val parentCat = newCategoryParentIndex.toIntOrNull()?.let { parentObjects.getOrNull(it - 1) }
+                    ?: return null
+                if (parentCat.direction != direction || parentCat.parentId != null) return null
+                if (cleanName != null) {
+                    if (MemoryRuleMatcher.normalizeMerchantKey(cleanName) == MemoryRuleMatcher.normalizeMerchantKey(parentCat.name)) {
+                        return null
+                    }
+                    val existingId = resolveExistingCategoryByName(cleanName, parentCat.id, allActiveCategories, direction)
+                    if (existingId != null) {
+                        resolvedCategory = existingId
+                    } else {
+                        suggestedNewCat = SuggestedNewCategory(
+                            name = cleanName,
+                            parentId = parentCat.id,
+                            parentName = null,
+                            direction = direction,
+                        )
+                    }
+                }
+            } else if (newCategoryParentName != null) {
+                val cleanParentName = sanitizeSuggestedNewCategoryName(newCategoryParentName)
+                if (cleanName != null && cleanParentName != null) {
+                    val normalizedParent = MemoryRuleMatcher.normalizeMerchantKey(cleanParentName)
+                    if (MemoryRuleMatcher.normalizeMerchantKey(cleanName) == normalizedParent) {
+                        return null
+                    }
+                    val matchingRoots = allActiveCategories.filter {
+                        !it.archived && it.direction == direction && it.parentId == null &&
+                            MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalizedParent
+                    }
+                    if (matchingRoots.size > 1) return null
+                    val existingRoot = matchingRoots.singleOrNull()
+                    if (existingRoot != null) {
+                        val existingChildId = resolveExistingCategoryByName(cleanName, existingRoot.id, allActiveCategories, direction)
+                        if (existingChildId != null) {
+                            resolvedCategory = existingChildId
+                        } else {
+                            suggestedNewCat = SuggestedNewCategory(
+                                name = cleanName,
+                                parentId = existingRoot.id,
+                                parentName = null,
+                                direction = direction,
+                            )
+                        }
+                    } else {
+                        suggestedNewCat = SuggestedNewCategory(
+                            name = cleanName,
+                            parentId = null,
+                            parentName = cleanParentName,
+                            direction = direction,
+                        )
+                    }
                 }
             }
         }
@@ -402,16 +451,19 @@ internal class AiDraft private constructor(
             }
             val categoryIds = mutableListOf<Long>()
             val categoryObjects = mutableListOf<Category>()
+            val parentObjects = mutableListOf<Category>()
+            var allActiveCategories = emptyList<Category>()
             val accountIds = mutableListOf<Long>()
             var allowNewCategory = false
             if (wantsCategory) {
                 val directions = if (options.isEmpty()) listOf(payload.transactionType) else listOf("EXPENSE", "INCOME")
+                allActiveCategories = categories.filter { !it.archived && it.direction in directions }
                 val selectable = directions.flatMapTo(mutableSetOf()) {
                     MemoryRuleMatcher.buildSelectableCategoryIds(categories, it)
                 }
-                val parents = categories.associateBy { it.id }
+                val parents = allActiveCategories.associateBy { it.id }
                 val labels = JSONObject()
-                for (category in categories) {
+                for (category in allActiveCategories) {
                     if (category.id !in selectable || categoryIds.size >= 120) continue
                     val name = safeLabel(category.name) ?: continue
                     val parent = safeLabel(parents[category.parentId]?.name)
@@ -422,7 +474,20 @@ internal class AiDraft private constructor(
                     labels.put(categoryIds.size.toString(), prefix + path)
                 }
                 if (categoryIds.isNotEmpty()) body.put("category", labels)
-                body.put("newCategory", "仅当现有category均不合适且证据明确时填{\"name\":\"2到12字分类名\",\"parent\":已有大类编号或null}")
+                val parentLabels = JSONObject()
+                for (root in allActiveCategories) {
+                    if (root.parentId != null || parentObjects.size >= 60) continue
+                    val name = safeLabel(root.name) ?: continue
+                    parentObjects.add(root)
+                    val prefix = if (options.isEmpty()) "" else if (root.direction == "INCOME") "收入 / " else "支出 / "
+                    parentLabels.put(parentObjects.size.toString(), prefix + name)
+                }
+                if (parentObjects.isNotEmpty()) {
+                    body.put("parents", parentLabels)
+                    body.put("newCategory", "仅当现有category均不合适且证据明确时新建二级分类：复用已有大类填{\"parent\":parents编号,\"name\":\"2到12字二级分类名\"}，无合适一级分类时填{\"parentName\":\"2到12字新一级分类名\",\"name\":\"2到12字二级分类名\"}；禁止单独创建一级分类")
+                } else {
+                    body.put("newCategory", "仅当证据明确时同时新建一级和二级分类：填{\"parentName\":\"2到12字新一级分类名\",\"name\":\"2到12字二级分类名\"}；禁止单独创建一级分类")
+                }
                 allowNewCategory = true
             }
             val hint = safeLabel(payload.paymentChannelHint)?.takeUnless(::isNoteAlias)
@@ -448,6 +513,8 @@ internal class AiDraft private constructor(
                 merchant = merchant,
                 wantNote = wantNote,
                 categoryObjects = categoryObjects,
+                parentObjects = parentObjects,
+                allActiveCategories = allActiveCategories,
                 allowNewCategory = allowNewCategory,
                 direction = payload.transactionType,
                 amountOptions = options,

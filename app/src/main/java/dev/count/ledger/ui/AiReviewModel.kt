@@ -79,7 +79,7 @@ internal class AiReviewModel(
         catalog.forEach {
             categories.put(JSONArray().put(it.id).put(it.parentId).put(it.name).put(it.direction).put(it.archived))
         }
-        return reviewDigest(JSONArray().put(1).put(config.baseUrl).put(config.model)
+        return reviewDigest(JSONArray().put(2).put(config.baseUrl).put(config.model)
             .put(checkCategories).put(checkNotes).put(categories).toString())
     }
 
@@ -264,7 +264,8 @@ internal class AiReviewModel(
             val row = byId.getValue(c.id)
             val tx = row.summary.transaction
             ReviewSuggestion(tx.id, tx.merchant ?: labels(row).first(), localDateOf(tx).toString(),
-                row.summary.categoryName, catalog.find { it.id == c.categoryId && it.id != tx.categoryId }?.name,
+                row.summary.categoryName,
+                catalog.find { it.id == c.categoryId && it.id != tx.categoryId }?.let { formatCategoryPath(catalog, it) },
                 tx.note, c.note?.takeIf { it != tx.note }, labels(row).take(3).joinToString(" · "), c)
         }
         val remaining = json.optJSONArray("pending").changes().mapNotNull(::currentRow)
@@ -566,7 +567,7 @@ internal class AiReviewModel(
             }
             if (category == null && note == null) return@mapIndexedNotNull null
             ReviewSuggestion(tx.id, tx.merchant ?: sources.first(), localDateOf(tx).toString(),
-                row.summary.categoryName, category?.name, tx.note, note, sources.take(3).joinToString(" · "),
+                row.summary.categoryName, category?.let { formatCategoryPath(catalog, it) }, tx.note, note, sources.take(3).joinToString(" · "),
                 ReviewChange(tx.id, tx.version, category?.id ?: tx.categoryId, note ?: tx.note))
         }
     }
@@ -593,7 +594,7 @@ internal class AiReviewModel(
                     }
                     store.intent(changes, before, reverting)
                     staged = true
-                    repo.ledger.applyReview(changes)
+                    repo.ledger.applyReview(changes, reverting = reverting)
                 }
                 applied = true
                 if (!reverting) service.recordReviewApplied(reverse.size)
@@ -679,13 +680,20 @@ private fun reviewEntries(response: String, count: Int, categories: Int): Map<In
     }
 }
 
+private fun formatCategoryPath(catalog: List<Category>, category: Category): String {
+    val parent = category.parentId?.let { pid -> catalog.firstOrNull { it.id == pid }?.name }
+    return if (parent != null) "$parent / ${category.name}" else category.name
+}
+
 internal fun unusualCategories(rows: List<TransactionSearchableRecord>, catalog: List<Category>): Set<Long> {
     val generic = catalog.filter { it.archived || it.name.trim() in setOf("其他", "其它", "杂项", "未分类") }.map { it.id }.toSet()
+    val nonLeafRoots = catalog.filter { !it.archived && it.parentId != null }
+        .mapNotNullTo(hashSetOf()) { it.parentId }
     val result = mutableSetOf<Long>()
     val groups = mutableMapOf<Triple<String, String, String>, MutableList<BusinessTransaction>>()
     for (row in rows) {
         val tx = row.summary.transaction
-        if (tx.categoryId in generic) result += tx.id
+        if (tx.categoryId in generic || tx.categoryId in nonLeafRoots) result += tx.id
         val merchant = tx.merchant?.trim()?.lowercase()?.takeIf { it.length >= 2 } ?: continue
         val product = (row.itemNames.firstOrNull() ?: tx.note)?.trim()?.lowercase()?.takeIf { it.length >= 2 } ?: continue
         if (tx.categoryId != null) groups.getOrPut(Triple(tx.type, merchant, product)) { mutableListOf() }.add(tx)

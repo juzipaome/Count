@@ -355,7 +355,7 @@ class MemoryRuleRepository(
         val category = requireNotNull(foundationDao.category(categoryId)) { "分类不存在" }
         require(category.direction == direction) { "分类方向与规则不匹配" }
         val allowArchivedSame = existingEditing?.categoryId == categoryId
-        require(allowArchivedSame || isCategorySelectable(category)) { "请选择启用的分类" }
+        require(allowArchivedSame || isCategorySelectable(category)) { "请选择启用的二级分类（无二级分类时可选一级分类）" }
 
         val cleanNote = recommendedNote?.trim()?.takeIf { it.isNotEmpty() }
         val duplicate = dao.findClassificationRuleByKey(direction, normalizedPlatform, matchType, normalizedPattern)
@@ -442,7 +442,7 @@ class MemoryRuleRepository(
     ) = database.withTransaction {
         val category = requireNotNull(foundationDao.category(categoryId)) { "分类不存在" }
         val existing = dao.findCategoryAccountPreference(categoryId)
-        require(existing?.categoryId == categoryId || isCategorySelectable(category)) { "请选择启用的分类" }
+        require(existing?.categoryId == categoryId || isCategorySelectable(category)) { "请选择启用的二级分类（无二级分类时可选一级分类）" }
         val account = requireNotNull(foundationDao.account(accountId)) { "账户不存在" }
         require(account.nature == "ASSET" && !account.archived) { "请选择启用的资产账户" }
         dao.upsertCategoryAccountPreference(
@@ -648,7 +648,7 @@ class MemoryRuleRepository(
 
     private suspend fun isCategorySelectable(category: Category): Boolean {
         if (category.archived) return false
-        val parentId = category.parentId ?: return true
+        val parentId = category.parentId ?: return !foundationDao.hasActiveChildCategories(category.id)
         val parent = foundationDao.category(parentId) ?: return false
         return !parent.archived && parent.parentId == null && parent.direction == category.direction
     }

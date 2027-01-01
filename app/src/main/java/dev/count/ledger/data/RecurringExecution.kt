@@ -121,6 +121,9 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
         val category = rule.categoryId?.let { dao.category(it) } ?: return "分类不存在"
         if (category.archived || category.direction != rule.direction ||
             category.parentId?.let { dao.category(it)?.archived != false } == true) return "分类不可用"
+        if (category.parentId == null && dao.hasActiveChildCategories(category.id)) {
+            return "该分类已有二级分类，请重新选择"
+        }
         if (rule.autoPost && rule.accountVersion == null) return "需要重新确认自动入账"
         if (rule.accountVersion != null && (account.version != rule.accountVersion ||
                 category.name != rule.categoryName || category.parentId != rule.categoryParentId)) {
@@ -163,8 +166,16 @@ class RecurringExecution(private val database: LedgerDatabase, private val ledge
             require(day <= today) { "不能处理未来期次" }
             val txId = if (skip) null else {
                 val original = requireNotNull(dao.ruleVersion(row.ruleId, row.revision))
-                val rule = if (edit == null) original else original.copy(accountId = edit.accountId,
-                    toAccountId = edit.toAccountId, categoryId = edit.categoryId, amountMinor = edit.amountMinor, note = edit.note.trim())
+                val rule = if (edit == null) original else {
+                    if (original.direction != "TRANSFER") {
+                        val catId = requireNotNull(edit.categoryId) { "请选择分类" }
+                        require(catId in MemoryRuleMatcher.buildSelectableCategoryIds(dao.allCategoriesList(), original.direction)) {
+                            "该分类下有二级分类，请选择具体的二级分类"
+                        }
+                    }
+                    original.copy(accountId = edit.accountId,
+                        toAccountId = edit.toAccountId, categoryId = edit.categoryId, amountMinor = edit.amountMinor, note = edit.note.trim())
+                }
                 val start = day.atStartOfDay(zone)
                 if (edit == null) {
                     val problem = reviewReason(rule, start.toInstant().toEpochMilli())

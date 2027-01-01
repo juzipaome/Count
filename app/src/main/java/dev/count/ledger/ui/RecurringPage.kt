@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.count.ledger.core.Money
 import dev.count.ledger.data.RecurringRule
+import dev.count.ledger.data.MemoryRuleMatcher
 import dev.count.ledger.data.RecurringOccurrence
 import dev.count.ledger.data.RecurringEdit
 import dev.count.ledger.data.OpeningConfirmation
@@ -108,7 +109,13 @@ internal fun RecurringPage(
             }
             items(rules.orEmpty(), key = { it.id }) { rule ->
                 val account = state.accounts.find { it.id == rule.accountId && !it.archived }
+                val leafIds = MemoryRuleMatcher.buildSelectableCategoryIds(state.categories, rule.direction)
                 val category = filterSelectableCategories(state.categories, rule.direction).find { it.id == rule.categoryId }
+                val categorySummary = when {
+                    category == null -> "分类不可用"
+                    category.id !in leafIds -> "${category.name}（需改选二级分类）"
+                    else -> category.name
+                }
                 val direction = directions.getValue(rule.direction)
                 val next = rule.nextDay?.let(LocalDate::ofEpochDay) ?: rule.nextDate(today)
                 val status = when {
@@ -120,7 +127,7 @@ internal fun RecurringPage(
                 val summary = listOfNotNull(
                     "${dayLabel(rule.weekly, rule.scheduledDay)} · $status",
                     if (rule.direction == "TRANSFER") state.transferLabel(rule.accountId, rule.toAccountId)
-                    else "${account?.name ?: "账户不可用"} · ${category?.name ?: "分类不可用"}",
+                    else "${account?.name ?: "账户不可用"} · $categorySummary",
                     if (rule.autoPost) "自动入账" else "到期生成草稿",
                     rule.note.ifBlank { null },
                 ).joinToString("\n")
@@ -353,7 +360,13 @@ internal fun RecurringReviewPage(
                 val opening = if (beforeFrom) OpeningConfirmation(target.version, at, Money.parse(openingAmount)) else null
                 val destination = if (transfer) requireNotNull(to) { "请选择可用转入账户" } else null
                 val toOpening = if (beforeTo) OpeningConfirmation(requireNotNull(to).version, at, Money.parse(toOpeningAmount)) else null
-                val category = if (transfer) null else requireNotNull(categoryId) { "请选择分类" }
+                val category = if (transfer) null else {
+                    val chosen = requireNotNull(categoryId) { "请选择分类" }
+                    require(chosen in MemoryRuleMatcher.buildSelectableCategoryIds(state.categories, row.direction)) {
+                        "该分类下有二级分类，请选择具体的二级分类"
+                    }
+                    chosen
+                }
                 val edit = RecurringEdit(target.id, category, minor, note, opening, destination?.id, toOpening)
                 val save = {
                     if (!saved) model.resolveRecurring(selected, false, edit,

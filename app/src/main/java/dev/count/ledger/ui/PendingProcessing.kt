@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.count.ledger.data.BusinessTransaction
+import dev.count.ledger.data.MemoryRuleMatcher
 import dev.count.ledger.data.ReceiptExpenseOption
 import dev.count.ledger.data.ReceiptPart
 import androidx.compose.ui.Alignment
@@ -440,6 +441,9 @@ internal fun ReceiptIncomePage(detail: TransactionDetail, state: FoundationState
             if (saved) return@Button
             try {
                 val id = requireNotNull(category.toLongOrNull()) { "请选择收入分类" }
+                require(id in MemoryRuleMatcher.buildSelectableCategoryIds(state.categories, "INCOME")) {
+                    "该分类下有二级分类，请选择具体的二级分类"
+                }
                 val minor = Money.parse(amount)
                 require(minor in 1..available) { "归类金额须大于零且不超过可用余额" }
                 save(id, minor) { saved = true }

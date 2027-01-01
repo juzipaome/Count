@@ -353,6 +353,7 @@ internal fun ExpenseEditor(
     var dismissedSuggestedKey by rememberSaveable(draftId) { mutableStateOf<String?>(null) }
     var showNewCategorySheet by rememberSaveable(draftId) { mutableStateOf(false) }
     val newCategoryNameField = rememberDraftText(draftId) { "" }
+    val newParentCategoryNameField = rememberDraftText(draftId) { "" }
     var newCategoryParentId by rememberSaveable(draftId) { mutableStateOf<Long?>(null) }
     var newCategoryError by rememberSaveable(draftId) { mutableStateOf<String?>(null) }
     LaunchedEffect(draftId, currentDraftPayload?.aiAmountReview) {
@@ -500,28 +501,47 @@ internal fun ExpenseEditor(
         }
     }
     val categories = remember(state.categories, type) { filterSelectableCategories(state.categories, type) }
+    val leafCategoryIds = remember(state.categories, type) { MemoryRuleMatcher.buildSelectableCategoryIds(state.categories, type) }
+    val leafCategories = remember(categories, leafCategoryIds) { categories.filter { it.id in leafCategoryIds } }
     val roots = categories.filter { it.parentId == null }
     val pinnedIds = if (type == "INCOME") state.pinnedIncomeCategoryIds else state.pinnedExpenseCategoryIds
     val frequentIds = if (type == "INCOME") state.frequentIncomeCategoryIds else state.frequentExpenseCategoryIds
     val categoriesById = categories.associateBy { it.id }
     val activeSuggestedCategory = currentDraftPayload?.suggestedNewCategory?.takeIf { suggested ->
         val selected = childId.toLongOrNull() ?: rootId.toLongOrNull()
-        val key = "${suggested.direction}|${suggested.parentId}|${suggested.name}"
+        val key = "${suggested.direction}|${suggested.parentId}|${suggested.parentName}|${suggested.name}"
+        val hasValidParent = if (suggested.parentId != null) {
+            roots.any { it.id == suggested.parentId }
+        } else {
+            !suggested.parentName.isNullOrBlank()
+        }
         isAutomationDraft && !isTransfer && !isAdjustment && !categoryUserTouched &&
-            selected == null && suggested.direction == type && key != dismissedSuggestedKey
+            selected == null && suggested.direction == type && hasValidParent && key != dismissedSuggestedKey
     }
-    val activeSuggestedKey = activeSuggestedCategory?.let { "${it.direction}|${it.parentId}|${it.name}" }
-    val activeSuggestedParent = activeSuggestedCategory?.parentId?.let { pid ->
-        roots.firstOrNull { it.id == pid }
+    val activeSuggestedKey = activeSuggestedCategory?.let {
+        "${it.direction}|${it.parentId}|${it.parentName}|${it.name}"
     }
+    val activeSuggestedParent = activeSuggestedCategory?.let { suggested ->
+        when {
+            suggested.parentId != null -> roots.firstOrNull { it.id == suggested.parentId }
+            !suggested.parentName.isNullOrBlank() -> {
+                val normalizedParent = MemoryRuleMatcher.normalizeMerchantKey(suggested.parentName)
+                roots.singleOrNull { MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalizedParent }
+            }
+            else -> null
+        }
+    }
+    val suggestedParentDisplayName = activeSuggestedParent?.name ?: activeSuggestedCategory?.parentName.orEmpty()
+    val suggestedCreatesParent = activeSuggestedCategory != null && activeSuggestedParent == null
     val suggestedPath = activeSuggestedCategory?.let { suggested ->
-        if (activeSuggestedParent != null) "${activeSuggestedParent.name} / ${suggested.name}" else suggested.name
+        if (suggestedParentDisplayName.isNotBlank()) "$suggestedParentDisplayName / ${suggested.name}" else suggested.name
     }.orEmpty()
     val existingMatchingCategory = activeSuggestedCategory?.let { suggested ->
+        val parent = activeSuggestedParent ?: return@let null
         val normalized = MemoryRuleMatcher.normalizeMerchantKey(suggested.name)
-        categories.firstOrNull {
+        categories.singleOrNull {
             !it.archived &&
-                it.parentId == activeSuggestedParent?.id &&
+                it.parentId == parent.id &&
                 MemoryRuleMatcher.normalizeMerchantKey(it.name) == normalized
         }
     }
@@ -534,8 +554,8 @@ internal fun ExpenseEditor(
         rootId = (chosen?.parentId ?: chosen?.id)?.toString() ?: "none"
         childId = chosen?.takeIf { it.parentId != null }?.id?.toString() ?: "none"
     }
-    val shortcuts = (pinnedIds.asSequence() + frequentIds.asSequence() + roots.asSequence().map { it.id })
-        .distinct().mapNotNull(categoriesById::get).take(7).toList()
+    val shortcuts = (pinnedIds.asSequence() + frequentIds.asSequence() + leafCategories.asSequence().map { it.id })
+        .distinct().filter { it in leafCategoryIds }.mapNotNull(categoriesById::get).take(7).toList()
     val occurred = runCatching { LocalDateTime.parse(time, transactionTimeFormatter).atZone(ZoneId.systemDefault()) }.getOrNull()
     val newAdjustmentNow = isAdjustment && original == null && time == editorInitialTime
     val effectiveOccurredAt = when {
@@ -748,7 +768,7 @@ internal fun ExpenseEditor(
             toAccountId = selectedToAcc,
             categoryId = effectiveCategoryId,
             suggestedNewCategory = latestPayload.suggestedNewCategory?.takeIf { suggested ->
-                val key = "${suggested.direction}|${suggested.parentId}|${suggested.name}"
+                val key = "${suggested.direction}|${suggested.parentId}|${suggested.parentName}|${suggested.name}"
                 !isTransferType && effectiveCategoryId == null &&
                     suggested.direction == normalizedType && dismissedSuggestedKey != key
             },
@@ -802,12 +822,15 @@ internal fun ExpenseEditor(
             try {
                 val selectedAccount = requireNotNull(account) { if (isTransfer) "请选择转出账户" else "请选择账户" }
                 if (!isTransfer && !isAdjustment) {
-                    requireNotNull(childId.toLongOrNull() ?: rootId.toLongOrNull()) {
+                    val selectedCat = requireNotNull(childId.toLongOrNull() ?: rootId.toLongOrNull()) {
                         if (activeSuggestedCategory != null) {
                             "请先确认 AI 建议的新分类，或手动选择已有分类"
                         } else {
                             "请选择分类"
                         }
+                    }
+                    if (original == null || selectedCat != original.categoryId) {
+                        require(selectedCat in leafCategoryIds) { "该分类下有二级分类，请选择具体的二级分类" }
                     }
                 }
                 val localTime = LocalDateTime.parse(time, transactionTimeFormatter)
@@ -821,6 +844,15 @@ internal fun ExpenseEditor(
                 val products = if (type == "EXPENSE") productNames.mapIndexedNotNull { index, name ->
                     name.text.toString().takeIf { it.isNotBlank() }?.let { ExpenseItem(it, productCategories[index].toLongOrNull()) }
                 } else emptyList()
+                if (type == "EXPENSE") {
+                    val oldItemCategories = editing?.items?.mapNotNull { it.categoryId }?.toSet().orEmpty()
+                    products.forEach { item ->
+                        val itemCat = item.categoryId
+                        if (itemCat != null && (original == null || itemCat !in oldItemCategories)) {
+                            require(itemCat in leafCategoryIds) { "商品分类下有二级分类，请选择具体的二级分类" }
+                        }
+                    }
+                }
                 val minor = Money.parse(amountState.text.toString())
                 if (type == "EXPENSE" && activeCount != null) {
                     require(minor >= activeCount) { "每人不足 0.01，请减少人数或按金额填写" }
@@ -1359,14 +1391,17 @@ internal fun ExpenseEditor(
                                 } else {
                                     BasicComponent(
                                         insideMargin = CountUiDefaults.RowPadding,
-                                        title = "AI 建议新建分类「$suggestedPath」",
-                                        summary = "点击核对名称与上级，确认后新建并选用",
+                                        title = if (suggestedCreatesParent) "AI 建议新建一级与二级分类「$suggestedPath」" else "AI 建议新建二级分类「$suggestedPath」",
+                                        summary = if (suggestedCreatesParent) "将新建一级分类「$suggestedParentDisplayName」并叠加二级分类，点击核对确认" else "点击核对二级名称与所属一级分类，确认后新建并选用",
                                         enabled = !busy,
                                         endActions = { FormChoiceChevron() },
                                         modifier = Modifier.testTag("AI建议新建分类"),
                                         onClick = {
                                             newCategoryNameField.resetText(suggested.name)
                                             newCategoryParentId = activeSuggestedParent?.id
+                                            newParentCategoryNameField.resetText(
+                                                if (activeSuggestedParent == null) suggested.parentName.orEmpty() else "",
+                                            )
                                             newCategoryError = null
                                             showNewCategorySheet = true
                                         },
@@ -1685,7 +1720,7 @@ internal fun ExpenseEditor(
     }
     val sheetSuggested = activeSuggestedCategory
     val sheetSuggestedKey = activeSuggestedKey
-    val sheetParentItems = remember(roots) { listOf("无，作为一级分类") + roots.map { it.name } }
+    val sheetParentItems = remember(roots) { listOf("新建一级分类") + roots.map { it.name } }
     val sheetParentIndex = remember(roots, newCategoryParentId) {
         newCategoryParentId?.let { pid -> roots.indexOfFirst { it.id == pid }.takeIf { it >= 0 }?.plus(1) } ?: 0
     }
@@ -1701,18 +1736,9 @@ internal fun ExpenseEditor(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing),
         ) {
-            if (newCategoryError != null) OnTextChanged(newCategoryNameField) { newCategoryError = null }
-            TextField(
-                colors = countTextFieldColors(),
-                state = newCategoryNameField,
-                label = "分类名称",
-                enabled = !busy,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth().testTag("新建分类名称"),
-            )
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(0.dp)) {
                 GlassDropdownPreference(
-                    title = "上级分类",
+                    title = "一级分类",
                     items = sheetParentItems,
                     selectedIndex = sheetParentIndex,
                     enabled = !busy,
@@ -1720,11 +1746,36 @@ internal fun ExpenseEditor(
                     insideMargin = CountUiDefaults.RowPadding,
                     onSelectedIndexChange = { index ->
                         newCategoryParentId = if (index <= 0) null else roots.getOrNull(index - 1)?.id
+                        newCategoryError = null
                     },
                 )
             }
+            if (newCategoryParentId == null) {
+                if (newCategoryError != null) OnTextChanged(newParentCategoryNameField) { newCategoryError = null }
+                TextField(
+                    colors = countTextFieldColors(),
+                    state = newParentCategoryNameField,
+                    label = "一级分类名称",
+                    enabled = !busy,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    modifier = Modifier.fillMaxWidth().testTag("新建一级分类名称"),
+                )
+            }
+            if (newCategoryError != null) OnTextChanged(newCategoryNameField) { newCategoryError = null }
+            TextField(
+                colors = countTextFieldColors(),
+                state = newCategoryNameField,
+                label = "二级分类名称",
+                enabled = !busy,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                modifier = Modifier.fillMaxWidth().testTag("新建分类名称"),
+            )
             Text(
-                "将在${sheetDirectionLabel}分类中新建此分类，并自动选用到当前草稿。",
+                if (newCategoryParentId == null) {
+                    "将在${sheetDirectionLabel}分类中同时新建一级分类和该二级分类，并自动选用到当前草稿。"
+                } else {
+                    "将在所选${sheetDirectionLabel}一级分类下新建此二级分类，并自动选用到当前草稿。"
+                },
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
@@ -1752,12 +1803,31 @@ internal fun ExpenseEditor(
                     modifier = Modifier.weight(1f).testTag("确认新建分类"),
                     onClick = {
                         sheetFocusManager.clearFocus()
-                        val trimmedName = newCategoryNameField.text.toString().trim()
-                        if (trimmedName.isEmpty() || trimmedName.length > 20) {
-                            newCategoryError = "请填写 1 到 20 字的分类名称"
+                        val chosenParentId = newCategoryParentId
+                        val trimmedParentName = if (chosenParentId == null) {
+                            newParentCategoryNameField.text.toString().trim()
+                        } else {
+                            null
+                        }
+                        if (chosenParentId == null && (trimmedParentName.isNullOrEmpty() || trimmedParentName.length > 20)) {
+                            newCategoryError = "请填写 1 到 20 字的一级分类名称"
                             return@TextButton
                         }
-                        val chosenParentId = newCategoryParentId
+                        val trimmedName = newCategoryNameField.text.toString().trim()
+                        if (trimmedName.isEmpty() || trimmedName.length > 20) {
+                            newCategoryError = "请填写 1 到 20 字的二级分类名称"
+                            return@TextButton
+                        }
+                        val effectiveParentName = chosenParentId?.let { pid ->
+                            roots.firstOrNull { it.id == pid }?.name
+                        } ?: trimmedParentName
+                        if (effectiveParentName != null &&
+                            MemoryRuleMatcher.normalizeMerchantKey(trimmedName) ==
+                            MemoryRuleMatcher.normalizeMerchantKey(effectiveParentName)
+                        ) {
+                            newCategoryError = "二级分类名称不能与一级分类相同"
+                            return@TextButton
+                        }
                         val chosenDirection = type
                         val chosenKey = sheetSuggestedKey
                         val parentIcon = chosenParentId?.let { pid -> roots.firstOrNull { it.id == pid }?.iconKey }
@@ -1765,17 +1835,13 @@ internal fun ExpenseEditor(
                             name = trimmedName,
                             direction = chosenDirection,
                             parentId = chosenParentId,
+                            newParentName = trimmedParentName,
                             icon = parentIcon,
-                            onSavedId = { newId ->
+                            onSaved = { resolvedParentId, newId ->
                                 categoryUserTouched = true
                                 dismissedSuggestedKey = chosenKey
-                                if (chosenParentId != null) {
-                                    rootId = chosenParentId.toString()
-                                    childId = newId.toString()
-                                } else {
-                                    rootId = newId.toString()
-                                    childId = "none"
-                                }
+                                rootId = resolvedParentId.toString()
+                                childId = newId.toString()
                                 showNewCategorySheet = false
                             },
                         )

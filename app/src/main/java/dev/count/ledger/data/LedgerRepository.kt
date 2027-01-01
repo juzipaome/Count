@@ -1084,6 +1084,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
     internal suspend fun applyReview(
         changes: List<ReviewChange>,
         expectedCategories: Map<Long, String> = emptyMap(),
+        reverting: Boolean = false,
     ): List<ReviewChange> = database.withTransaction {
         expectedCategories.forEach { (id, name) ->
             check(foundation.category(id)?.name == name) { "分类已变化，请重新预览" }
@@ -1094,7 +1095,7 @@ class LedgerRepository(private val database: LedgerDatabase) {
             val tx = requireNotNull(dao.liveTransaction(change.id)?.checked()) { "账单已删除，未应用修改" }
             require(tx.source in editableSources && tx.type in setOf("EXPENSE", "INCOME")) { "仅支持普通收支" }
             check(tx.version == change.version) { "账单已变化，未应用修改" }
-            if (tx.categoryId != change.categoryId) validateCategory(change.categoryId, tx.type)
+            if (tx.categoryId != change.categoryId) validateCategory(change.categoryId, tx.type, allowHistoricalRoot = reverting)
             val next = Math.addExact(tx.version, 1L)
             check(dao.updateReviewedFields(tx.id, tx.version, next, change.categoryId, change.note, now) == 1) {
                 "账单已变化，未应用修改"
@@ -1884,11 +1885,14 @@ class LedgerRepository(private val database: LedgerDatabase) {
         } else require(opening == null) { "本次交易不需要前移期初" }
     }
 
-    private suspend fun validateCategory(id: Long?, direction: String) {
+    private suspend fun validateCategory(id: Long?, direction: String, allowHistoricalRoot: Boolean = false) {
         if (id == null) return
         val category = requireNotNull(foundation.category(id)) { "分类不存在" }
         val label = if (direction == "INCOME") "收入" else "支出"
         require(category.direction == direction && !category.archived) { "请选择启用的${label}分类" }
+        require(allowHistoricalRoot || category.parentId != null || !foundation.hasActiveChildCategories(id)) {
+            "该分类下有二级分类，请选择具体的二级分类"
+        }
         category.parentId?.let { parentId ->
             val parent = requireNotNull(foundation.category(parentId)) { "上级分类不存在" }
             require(parent.direction == direction && parent.parentId == null && !parent.archived) { "上级分类不可用" }

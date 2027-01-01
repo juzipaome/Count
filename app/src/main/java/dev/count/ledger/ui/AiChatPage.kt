@@ -496,7 +496,7 @@ private fun ChatForPeriod(ai: AiService, repo: FoundationRepository, range: AiSt
                 if (changes.isNotEmpty()) run {
                     val previous = app.writeGate.withWriteAccess {
                         check(ai.owns(ledger, repo) && ai.enabled(ledger))
-                        try { repo.ledger.applyReview(changes, expected) }
+                        try { repo.ledger.applyReview(changes, expected, reverting = undo) }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { throw AiFailure("未写入，账单或分类可能已变化，请重新查询核对") }
                     }
