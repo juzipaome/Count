@@ -17,13 +17,13 @@
    - 所有财务写入必须走数据库事务，UI 层不得直接修改账户余额。
    - Room Schema 升级必须提供显式 `Migration`，同步维护 [app/schemas/](app/schemas/)、各版本规范 SQL 与空预置库（[app/src/main/assets/db/](app/src/main/assets/db/)），禁止破坏性迁移或迁移失败清库；调整实体/DAO/SQL 后必须执行 `python tools/create_seed.py --check`。
 3. **严守已定产品规则与隐私边界**
-   - 第一版仅支持 `ASSET` 资产账户；业务账单、账户流水与到账分配三者独立。
+   - 当前仅支持 `ASSET` 资产账户；业务账单、账户流水与到账分配三者独立。
    - 退款与商品返利按实际抵扣；报销/AA 开放期间不计入首页/日历/统计的已确定支出与正式预算，界面单列展示「待结算」（底层算法与字段仍称临时净额 `temporaryNetMinor`；报销全额覆盖时自动结束，删改回退至 `OPEN`；AA 始终手动结束），全部结束且无异常后确定正式支出与预算并归原消费期间（未确定不等于 `0`）。
    - 账户余额按 `live` 流水与 `occurred_at >= opening_at` 逐笔累计；期初前补录采用方案 A（确认前移期初及新余额后与业务同事务保存），历史纠错超额采用方案 B（允许原地修改、真实到账不截断并统一标记异常）。
    - 默认软删除（`is_deleted` / `deleted_at` / `link_state`），正常查询统一排除已删除记录；回收站恢复按 `receipt_id` 预检全部合法 `SUSPENDED` / `CONFLICT` 候选，超容量时存活候选置 `CONFLICT`、仍删除候选保持 `SUSPENDED`，不按先后抢占或覆盖 `ACTIVE`；永久清除仅由用户主动触发。
-   - P10.5 已替代旧版全面禁止联网的约定。单 APK 可声明 `INTERNET` 和 `ACCESS_NETWORK_STATE`，仅用于可选 AI 与可选 WebDAV 备份。AI 默认关闭，用户主动启用后才可向自配的 HTTPS 服务发送任务所需字段，禁止跟随重定向，测试连接仅发送合成文本；WebDAV 默认关闭，公网地址强制 HTTPS、仅局域网与 Tailscale 私网地址允许 HTTP，禁止跨源重定向或降级。所有密钥与凭据均由本机 Keystore 加密托管，不得写入日志或备份。
+   - 应用仅因可选 AI 与可选 WebDAV 备份声明 `INTERNET` 和 `ACCESS_NETWORK_STATE`，两者默认均关闭。AI 默认关闭，用户主动启用后才可向自配的 HTTPS 服务发送任务所需字段，禁止跟随重定向，测试连接仅发送合成文本；WebDAV 默认关闭，公网地址强制 HTTPS、仅局域网与 Tailscale 私网地址允许 HTTP，禁止跨源重定向或降级。所有密钥与凭据均由本机 Keystore 加密托管，不得写入日志或备份。
    - 禁止通知监听。自动记账保持七平台受限无障碍白名单采集与本地解析。Release 下「本地识别诊断（临时）」默认关闭，仅在内存保留最近 15 条已脱敏记录，关闭或重启即清空，不写磁盘、不进备份。禁止向模型发送诊断记录、原始页面数据或截图。
-   - P9.5 周期记账（已接入规则管理、本地执行和期次核对）支持固定收支和双账户转账，只在本地执行，不发起实际支付。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
+   - 周期记账支持固定收支和双账户转账，只在本地执行，不发起实际支付。到期前只展示规则和下次日期，到期默认生成草稿，仅用户逐条明确开启的规则可自动入账。异常转核对，漏期列全后由用户批量补记或跳过，恢复后不得静默补写。不得扩大 AI 写账或联网权限。
 
 ---
 
@@ -35,11 +35,11 @@
   - `core/`：整数分金额与防溢出运算（`Money.kt`、`ExactBalance.kt`、`BillLocationSource.kt`）。
   - `data/`：Room 实体/DAO/数据库、业务仓库（`FoundationRepository.kt`、`LedgerRepository.kt`、`BudgetRepository.kt`、`StatisticsRepository.kt`、`MemoryRuleRepository.kt`、`RecognitionRepository.kt`、`RecognitionIdentityHelpers.kt`）、搜索/标签与农历（`TransactionSearch.kt`、`ChannelTagResolver.kt`、`BuiltInCategoryLexicon.kt`、`ChineseLunarCalendar.kt`、`DailyLedgerSummary.kt`）。
   - `automation/`：七平台受限无障碍采集与解析、账号匹配、小米超级岛 / Android 16 实时通知、悬浮窗与内存态临时诊断（`AutomationDebugLog.kt`）。
-  - `backup/`：ZIP/AES-256-GCM 备份加解密、KeyStore 托管、SAF 轮转、Schema 校验与原子切换恢复（`BackupManager.kt`、`SafBackupStorage.kt`、`BackupSchemaVerifier.kt`、`DatabaseSwapper.kt` 等）。
-  - `ai/`：可选 AI 服务配置、KeyStore 隔离加密、收支/转账草稿辅助与 HTTPS 请求边界（`AiConfig.kt`、`AiDraft.kt`、`AiService.kt`）。
+  - `backup/`：ZIP/AES-256-GCM 备份加解密、KeyStore 托管、SAF 轮转、Schema 校验与原子切换恢复（`BackupManager.kt`、`SafBackupStorage.kt`、`BackupSchemaVerifier.kt`、`DatabaseSwapper.kt`），以及可选 WebDAV 云备份（`WebDavBackupManager.kt`、`WebDavClient.kt`、`WebDavConfig.kt`、`WebDavLocalPrefs.kt`）。
+  - `ai/`：可选 AI 服务配置、KeyStore 隔离加密、收支/转账草稿辅助、历史整理加密任务库与 HTTPS 请求边界（`AiConfig.kt`、`AiDraft.kt`、`AiService.kt`、`ReviewStore.kt`）。
   - `spreadsheet/`：零依赖纯 Kotlin `.xlsx`/CSV 导出与 Count/微信/支付宝统一表格导入规划与提交。
-  - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt`、AI 设置/历史整理/分类优化/统计对话页等）。
-- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema 1–16）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
+  - `ui/`：`CountTheme.kt`、`CountUiDefaults.kt`、`CountMotion.kt`、`CountGlass.kt`、`CountRoutes.kt`、`TopLayer.kt`、`FoundationViewModel.kt` 及各业务页面（`LedgerApp.kt`、`LedgerEditorsAndTrash.kt`、`ExpenseEditor.kt`、`ReceiptEditor.kt`、`RecordingFormComponents.kt`、`WebDavBackupScreen.kt`、`RecurringPage.kt`、`AiAnswerFormat.kt`、AI 设置/历史整理/分类优化/统计对话页等）。
+- **辅助目录**：[app/schemas/](app/schemas/)（Room 导出 Schema，当前版本 16）、[app/src/main/assets/db/](app/src/main/assets/db/)（规范 SQL 与预置库）、[app/src/main/resources/icons/](app/src/main/resources/icons/)（1,586 枚内置离线图标与 `ICON_LICENSES.txt`）、[screenshots/](screenshots/)（应用图标与界面预览）、[app/proguard-rules.pro](app/proguard-rules.pro)（Release R8 保护规则）、[tools/](tools/)（`create_seed.py`、`build_icon_pack.py`）。
 
 ---
 
@@ -51,10 +51,13 @@
 # Debug 构建与 Lint
 .\gradlew.bat :app:assembleDebug :app:lintDebug
 
+# JVM 单元测试
+.\gradlew.bat :app:testDebugUnitTest
+
 # Release 构建（开启 R8 混淆与资源压缩；未配置 keystore.properties 或环境变量时自动回退 debug 签名）
 .\gradlew.bat :app:assembleRelease
 
-# Room Schema 1–16 / SQL / 空预置库一致性校验
+# Room Schema / SQL / 空预置库一致性校验
 python tools/create_seed.py --check
 ```
 
