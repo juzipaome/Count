@@ -127,7 +127,10 @@ val prepareDebugKey = tasks.register<Exec>("prepareDebugKey") {
         "-storepass", "android", "-alias", "androiddebugkey", "-keypass", "android", "-keyalg", "RSA",
         "-keysize", "2048", "-validity", "10000", "-dname", "CN=Android Debug,O=Android,C=US")
 }
-tasks.matching { it.name == "validateSigningDebug" }.configureEach { dependsOn(prepareDebugKey) }
+tasks.matching {
+    it.name == "validateSigningDebug" || it.name == "validateSigningDebugAndroidTest" ||
+        (it.name == "validateSigningRelease" && !hasReleaseKeystore)
+}.configureEach { dependsOn(prepareDebugKey) }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
