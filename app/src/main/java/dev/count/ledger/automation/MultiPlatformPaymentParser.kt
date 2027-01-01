@@ -82,6 +82,15 @@ object MultiPlatformPaymentParser {
     private val exactRecommendationSectionMarkers = setOf(
         "支付奖", "美食特惠", "每日特惠", "超值特惠",
     )
+    private val promoRedPacketBannerRegex = Regex("""^领\d+(?:\.\d+)?元?(?:福利|外卖|神券)?红包$""")
+    private val estimatedArrivalRegex = Regex("""预计\s*[\d:：\-~至\s]{1,16}\s*送达""")
+    private val meituanIntermediateDetailButtons = setOf("订单详情", "查看订单详情", "查看订单")
+    private val meituanIntermediateProgressMarkers = listOf(
+        "优先接单", "等待商家接单", "商家已接单", "商家正在备餐", "餐品制作中", "备餐中",
+        "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成",
+        "等待骑手接单", "骑手已接单", "骑手正在赶往", "骑手已取餐",
+        "等待配送", "正在配送", "配送中", "预计送达",
+    )
 
     private val alipayHistoryDetailMarkers = listOf(
         "账单详情", "账单分类", "支付宝交易号", "商户订单号", "商家订单号",
@@ -108,7 +117,7 @@ object MultiPlatformPaymentParser {
     )
 
     private val meituanPaidStatusMarkers = listOf(
-        "已完成", "商家已接单", "商家正在备餐", "餐品制作中", "备餐中", "骑手已接单", "配送中", "已送达",
+        "已完成", "等待商家接单", "商家已接单", "商家正在备餐", "餐品制作中", "备餐中", "骑手已接单", "骑手已取餐", "正在配送", "配送中", "已送达",
         "待使用", "已使用", "已支付", "支付成功", "付款成功", "已取餐", "待自取",
         "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成", "等待骑手接单",
         "骑手正在赶往", "等待配送", "预计送达",
@@ -131,8 +140,9 @@ object MultiPlatformPaymentParser {
     )
 
     private val inProgressLiveOrderMarkers = listOf(
-        "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成", "商家已接单",
-        "商家正在备餐", "餐品制作中", "备餐中", "等待骑手接单", "等待配送", "预计送达",
+        "等待商家拣货", "商家拣货中", "正在拣货", "拣货完成", "等待商家接单", "商家已接单",
+        "商家正在备餐", "餐品制作中", "备餐中", "等待骑手接单", "骑手已接单", "骑手正在赶往", "骑手已取餐",
+        "等待配送", "正在配送", "配送中", "预计送达",
         "买家已付款", "等待卖家发货", "待发货", "已支付",
         "正在出库", "等待出库", "等待收货",
     )
@@ -250,7 +260,10 @@ object MultiPlatformPaymentParser {
     private val maskedPhoneOrContactRegex = Regex("""1[3-9]\d?\s*\*{2,4}\s*\d{2,4}|\((?:先生|女士)\)|（(?:先生|女士)）""")
     private val webViewImageNoiseRegex = Regex("""^(?:[A-Za-z0-9+/]{16,}={0,2}|[0-9a-fA-F]{16,})$""")
     private val orderDetailStatusNoiseRegex = Regex(
-        """.*(?:预计送达|拣货).*|^规格[:：].*|^数量[:：].*|^不支持.*退货.*|.*(?:已隐藏|隐私保护).*""",
+        """.*(?:预计.{0,20}送达|拣货|商家正在备餐|骑手正在赶往|等待商家接单|等待骑手接单|骑手已接单|骑手已取餐|餐品制作中).*|^规格[:：].*|^数量[:：].*|^不支持.*退货.*|.*(?:已隐藏|隐私保护).*""",
+    )
+    private val membershipBadgeNoiseRegex = Regex(
+        """^(?:(?:普通|黄金|白金|黑金|黑钻|超级|神)会员(?:\s*[★☆⭐×xX*\d]+)?|[★☆⭐]+\s*[×xX*]\s*\d+)$""",
     )
 
     private val orderDetailNoiseWords = setOf(
@@ -290,6 +303,7 @@ object MultiPlatformPaymentParser {
         "在此商户的交易", "对账单有疑问联系客服", "点击展开", "点击收起", "交易对方", "账单分类", "往来记录",
         "收单机构", "清算机构", "账单管理", "查看购物详情", "计入收支", "开关", "AA收款", "标签", "请选择", "为您推荐", "支付奖励",
         "更多", "查看更多", "更多信息", "常见问题", "progressBar", "加载中",
+        "首页", "优先接单", "查看权益", "领取", "免配送费", "商家已接单", "等待配送", "备餐中", "配送中", "正在配送",
     ) + orderDetailNoiseWords
 
     private val standaloneChannelTokens = listOf(
@@ -306,7 +320,7 @@ object MultiPlatformPaymentParser {
             ?: return WeChatParseOutcome.Ignored("unsupported_package")
         val healed = WeChatPaymentParser.healAndMaskLines(snapshot.lines)
         val lines = if (platform.isWallet) healed else truncateRecommendationSection(healed)
-        val result = parseSnapshot(snapshot, allowHistoryDetail, platform, lines)
+        val result = parseSnapshot(snapshot, allowHistoryDetail, platform, lines, fullHealedLines = healed)
         if (result !is WeChatParseOutcome.Accepted) return result
         // Only accepted payment pages qualify. The AI sees the lines before local amount filtering.
         val options = PaymentAmount.collect(lines)
@@ -322,6 +336,7 @@ object MultiPlatformPaymentParser {
         allowHistoryDetail: Boolean,
         platform: AutomationPlatform,
         healedLines: List<String>,
+        fullHealedLines: List<String> = healedLines,
     ): WeChatParseOutcome {
         if (platform == AutomationPlatform.WECHAT) {
             return WeChatPaymentParser.parseNormalized(snapshot, allowHistoryDetail, healedLines)
@@ -395,6 +410,7 @@ object MultiPlatformPaymentParser {
             -> parseCommerce(
                 platform = platform,
                 lines = healedLines,
+                fullHealedLines = fullHealedLines,
                 rawNormalizedLines = rawNormalizedLines,
                 joined = joined,
                 snapshot = snapshot,
@@ -971,6 +987,7 @@ object MultiPlatformPaymentParser {
     private fun parseCommerce(
         platform: AutomationPlatform,
         lines: List<String>,
+        fullHealedLines: List<String>,
         rawNormalizedLines: List<String>,
         joined: String,
         snapshot: WeChatCaptureSnapshot,
@@ -1120,8 +1137,15 @@ object MultiPlatformPaymentParser {
             )
         }
 
+        // Meituan may add a result screen between the cashier and the live delivery detail.
+        if (platform == AutomationPlatform.MEITUAN &&
+            isMeituanPostPaymentIntermediatePage(lines, fullHealedLines, snapshot.rootClassName)
+        ) {
+            return WeChatParseOutcome.Ignored("meituan_intermediate_result")
+        }
+
         // Sub-branch 2: Order detail (WMOrderDetailActivity / OrderDetailActivity)
-        val hasOrderDetailTitle = lines.any(::isOrderDetailTitleLine)
+        val hasOrderDetailTitle = lines.take(3).any(::isOrderDetailTitleLine)
         val hasOrderDetailStructure = hasOrderDetailTitle ||
             snapshot.rootClassName?.contains("OrderDetail", ignoreCase = true) == true ||
             ("订单信息" in lines && "商品费用" in lines)
@@ -1146,7 +1170,9 @@ object MultiPlatformPaymentParser {
             if (platform == AutomationPlatform.PINDUODUO) {
                 return WeChatParseOutcome.Ignored("order_detail_not_bill")
             }
-            if (!paidStatuses.any { sanitizedJoined.contains(it) }) {
+            val hasEstimatedArrival = platform == AutomationPlatform.MEITUAN &&
+                estimatedArrivalRegex.containsMatchIn(sanitizedJoined)
+            if (!paidStatuses.any { sanitizedJoined.contains(it) } && !hasEstimatedArrival) {
                 return WeChatParseOutcome.Ignored("missing_completion_anchor")
             }
             val hasExplicitOrderTotal = sanitizedLines.any { line -> orderTotalLabels.any { line.startsWith(it) } }
@@ -1157,7 +1183,7 @@ object MultiPlatformPaymentParser {
             )
             val isHistoricalTimestamp = timeEvidenced && (snapshot.capturedAtEpochMs - evidencedAt) > 5 * 60_000L
             val isLiveOrderLanding = snapshot.checkoutAmountHintMinor != null &&
-                inProgressLiveOrderMarkers.any { sanitizedJoined.contains(it) } &&
+                (inProgressLiveOrderMarkers.any { sanitizedJoined.contains(it) } || hasEstimatedArrival) &&
                 settledOldOrderMarkers.none { sanitizedJoined.contains(it) } &&
                 !isHistoricalTimestamp
 
@@ -1172,6 +1198,9 @@ object MultiPlatformPaymentParser {
                     paidStatuses = paidStatuses,
                     detailMerchantHint = snapshot.detailMerchantHint,
                 )
+                if (merchant == null && extractItemNames(sanitizedLines, null, WeChatPaymentParser.TX_TYPE_EXPENSE).isEmpty()) {
+                    return WeChatParseOutcome.Ignored("awaiting_order_detail")
+                }
                 return buildAcceptedDraft(
                     platform = platform,
                     lines = sanitizedLines,
@@ -1214,6 +1243,12 @@ object MultiPlatformPaymentParser {
                 paidStatuses = paidStatuses,
                 detailMerchantHint = snapshot.detailMerchantHint,
             )
+            if (!hasExplicitOrderTotal &&
+                merchant == null &&
+                extractItemNames(sanitizedLines, null, WeChatPaymentParser.TX_TYPE_EXPENSE).isEmpty()
+            ) {
+                return WeChatParseOutcome.Ignored("awaiting_order_detail")
+            }
             return buildAcceptedDraft(
                 platform = platform,
                 lines = sanitizedLines,
@@ -1232,12 +1267,22 @@ object MultiPlatformPaymentParser {
         if (platform == AutomationPlatform.PINDUODUO) {
             return WeChatParseOutcome.Ignored("pinduoduo_voucher_only")
         }
-        val immediateLines = if (platform == AutomationPlatform.JD) {
-            val orderBtnIdx = sanitizedLines.indexOfFirst { it == "查看订单" || it == "查看我的订单" }
-            if (orderBtnIdx > 0) sanitizedLines.take(orderBtnIdx) else sanitizedLines
-        } else {
-            sanitizedLines
+        val immediateCandidates = when (platform) {
+            AutomationPlatform.JD -> {
+                val orderBtnIdx = sanitizedLines.indexOfFirst { it == "查看订单" || it == "查看我的订单" }
+                if (orderBtnIdx > 0) sanitizedLines.take(orderBtnIdx) else sanitizedLines
+            }
+            AutomationPlatform.MEITUAN -> {
+                val orderBtnIdx = sanitizedLines.indexOfFirst { it in meituanIntermediateDetailButtons }
+                if (orderBtnIdx > 0 &&
+                    !hasMeituanImmediatePaymentEvidence(sanitizedLines.subList(orderBtnIdx + 1, sanitizedLines.size))
+                ) sanitizedLines.take(orderBtnIdx) else sanitizedLines
+            }
+            else -> sanitizedLines
         }
+        val immediateLines = if (platform == AutomationPlatform.MEITUAN &&
+            !hasExplicitMeituanPaymentEvidence(immediateCandidates)
+        ) truncateMeituanImmediateRecommendations(immediateCandidates) else immediateCandidates
         if (!hasValidCompletionAnchor(immediateLines, immediateAnchors)) {
             return WeChatParseOutcome.Ignored("missing_completion_anchor")
         }
@@ -1250,6 +1295,21 @@ object MultiPlatformPaymentParser {
             extraMetadataPrefixes = multiPlatformMetadataPrefixes,
             redPacketDiscountKeywords = consumerRedPacketDiscountKeywords,
         )
+        val merchant = extractMerchant(
+            lines = immediateLines,
+            labels = commerceMerchantLabels,
+            isHistoryDetail = false,
+            txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
+            completionPool = immediateAnchors,
+            extraDiscountKeywords = commerceExtraDiscountKeywords,
+        )
+        if (platform == AutomationPlatform.MEITUAN &&
+            extractedStatus == AmountExtractionStatus.MISSING &&
+            merchant.value == null &&
+            extractPlatformPaymentMethodHint(immediateLines) == null
+        ) {
+            return WeChatParseOutcome.Ignored("awaiting_bill_amount")
+        }
         val finalMinor = if (extractedStatus == AmountExtractionStatus.MISSING && snapshot.checkoutAmountHintMinor != null) {
             snapshot.checkoutAmountHintMinor
         } else {
@@ -1260,14 +1320,6 @@ object MultiPlatformPaymentParser {
         } else {
             extractedStatus
         }
-        val merchant = extractMerchant(
-            lines = immediateLines,
-            labels = commerceMerchantLabels,
-            isHistoryDetail = false,
-            txType = WeChatPaymentParser.TX_TYPE_EXPENSE,
-            completionPool = immediateAnchors,
-            extraDiscountKeywords = commerceExtraDiscountKeywords,
-        )
         return buildAcceptedDraft(
             platform = platform,
             lines = immediateLines,
@@ -1282,6 +1334,65 @@ object MultiPlatformPaymentParser {
             merchantFromNoteFallback = merchant.fromNoteFallback,
             sceneTag = null,
         )
+    }
+
+    private fun isMeituanPostPaymentIntermediatePage(
+        sanitizedLines: List<String>,
+        fullHealedLines: List<String>,
+        rootClassName: String?,
+    ): Boolean {
+        if (rootClassName?.contains("OrderDetail", ignoreCase = true) == true) return false
+        val hasRealOrderDetail = fullHealedLines.any { line ->
+            line == "订单信息" || line == "商品费用" || line == "配送地址" || line == "收货地址" ||
+                line.startsWith("订单编号") || line.startsWith("交易单号")
+        }
+        if (hasRealOrderDetail) return false
+        val headerIdx = fullHealedLines.indexOfFirst { it in meituanImmediateAnchors }
+        if (headerIdx < 0 || sanitizedLines.none { it in meituanImmediateAnchors }) return false
+        val transactionEvidence = fullHealedLines.subList(headerIdx, fullHealedLines.size)
+        if (hasExplicitMeituanPaymentEvidence(transactionEvidence) ||
+            extractPlatformPaymentMethodHint(
+                transactionEvidence.takeWhile { !isMeituanRecommendationBoundary(it) },
+            ) != null
+        ) return false
+        val detailBtnIdx = fullHealedLines.indices.firstOrNull {
+            it > headerIdx && fullHealedLines[it] in meituanIntermediateDetailButtons
+        } ?: -1
+        if (detailBtnIdx > 0) return true
+        val joined = transactionEvidence.joinToString("\n")
+        if (meituanIntermediateProgressMarkers.any { joined.contains(it) } ||
+            estimatedArrivalRegex.containsMatchIn(joined)
+        ) {
+            return true
+        }
+        return fullHealedLines.any {
+            it == "查看权益" || it.contains("外卖福利派送中") || promoRedPacketBannerRegex.matches(it)
+        }
+    }
+
+    private fun hasMeituanImmediatePaymentEvidence(lines: List<String>): Boolean {
+        if (hasExplicitMeituanPaymentEvidence(lines)) return true
+        return extractPlatformPaymentMethodHint(
+            lines.takeWhile { !isMeituanRecommendationBoundary(it) },
+        ) != null
+    }
+
+    private fun hasExplicitMeituanPaymentEvidence(lines: List<String>): Boolean =
+        WeChatPaymentParser.hasExplicitExpensePaidEvidence(
+            lines = lines,
+            extraDiscountKeywords = commerceExtraDiscountKeywords,
+            extraMetadataPrefixes = multiPlatformMetadataPrefixes,
+        )
+
+    private fun isMeituanRecommendationBoundary(line: String): Boolean =
+        line in exactRecommendationSectionMarkers ||
+            line == "查看权益" || line.contains("外卖福利派送中") ||
+            promoRedPacketBannerRegex.matches(line) ||
+            recommendationSectionMarkers.any { marker -> line == marker || (line.length <= 24 && line.contains(marker)) }
+
+    private fun truncateMeituanImmediateRecommendations(lines: List<String>): List<String> {
+        val boundary = lines.indexOfFirst(::isMeituanRecommendationBoundary)
+        return if (boundary > 0) lines.subList(0, boundary) else lines
     }
 
     private fun isOrderDetailTitleLine(line: String): Boolean =
@@ -1785,6 +1896,7 @@ object MultiPlatformPaymentParser {
         if (text in genericNonMerchantWords || WeChatPaymentParser.isPaymentSettingNotice(text)) return null
         if (WeChatPaymentParser.isNoteField(text) || multiPlatformMetadataPrefixes.any { text.startsWith(it) }) return null
         if (orderDetailStatusNoiseRegex.matches(text)) return null
+        if (membershipBadgeNoiseRegex.matches(text)) return null
         if (maskedPhoneOrContactRegex.containsMatchIn(text)) return null
         if (isWebViewImageNoise(text)) return null
         if (WeChatPaymentParser.amountLineNoiseRegex.matches(text) ||

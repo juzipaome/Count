@@ -1220,6 +1220,7 @@ object WeChatPaymentParser {
         val skipIndices = HashSet<Int>()
         for (i in lines.indices) {
             val line = lines[i]
+            if (isPaymentSettingNotice(line)) continue
             if (line.length > 16 || !isBaseNonPaid(line)) continue
             if (isProtectedPaidLine(line)) continue
             if (line.contains("领") || line.contains("抽") || line.contains("送")) continue

@@ -226,6 +226,12 @@ class WeChatAccessibilityService : AccessibilityService() {
         return ownArmed || walletArmed
     }
 
+    private fun clearPostPaymentSession(platform: AutomationPlatform) {
+        capturedInCurrentSession.remove(platform)
+        checkoutSessionArmedUntil.remove(platform)
+        pendingCheckoutHints.remove(platform)
+    }
+
     private fun snapshotSamePackageWindows(pkg: String): List<WindowSnapshotInfo> {
         val allWindows = runCatching { windows }.getOrDefault(emptyList())
         if (allWindows.isEmpty()) return emptyList()
@@ -485,16 +491,18 @@ class WeChatAccessibilityService : AccessibilityService() {
                             is IngestResult.MergedDuplicate -> {
                                 platform?.let { p ->
                                     val currentMs = System.currentTimeMillis()
-                                    if (isCheckoutArmed(p, currentMs)) {
-                                        checkoutSessionArmedUntil[p] = currentMs +
-                                            AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
-                                    }
-                                    pendingCheckoutHints[p]?.let { existingHint ->
-                                        if (existingHint.fromPaymentSuccess) {
-                                            pendingCheckoutHints[p] = existingHint.copy(
-                                                expiresAtMs = currentMs + AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS,
-                                                recordedAtMs = currentMs,
-                                            )
+                                    if (shouldCompletePostPaymentSessionOnMerge(
+                                            platform = p,
+                                            capturedInSession = capturedInCurrentSession[p] == true,
+                                            hasPaymentSuccessHint = pendingCheckoutHints[p]?.fromPaymentSuccess == true,
+                                            snapshot = payload.snapshot,
+                                        )
+                                    ) {
+                                        clearPostPaymentSession(p)
+                                    } else {
+                                        if (isCheckoutArmed(p, currentMs)) {
+                                            checkoutSessionArmedUntil[p] = currentMs +
+                                                AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
                                         }
                                     }
                                 }
@@ -617,15 +625,17 @@ class WeChatAccessibilityService : AccessibilityService() {
                         debounceJob?.cancel()
                         checkoutSessionArmedUntil[platform] = now + AutomationWindowPolicy.CHECKOUT_SESSION_TTL_MS
                         val existingHint = pendingCheckoutHints[platform]
-                        // Closing HybridCashierActivity briefly pops back to the underlying OrderConfirmActivity
-                        // before launching WMOrderDetailActivity; keep the just-paid session hint intact across that transit.
-                        val isImmediatePostPaymentTransit = capturedInCurrentSession[platform] == true &&
-                            existingHint != null &&
-                            existingHint.fromPaymentSuccess &&
-                            (now - existingHint.recordedAtMs) <= 15_000L
-                        if (!isImmediatePostPaymentTransit) {
-                            capturedInCurrentSession.remove(platform)
-                            pendingCheckoutHints.remove(platform)
+                        val isPostPaymentTransit = shouldPreservePaymentSessionOnArmedActivity(
+                            platform = platform,
+                            className = eventClass,
+                            capturedInSession = capturedInCurrentSession[platform] == true,
+                            hasPaymentSuccessHint = existingHint?.fromPaymentSuccess == true,
+                            recordedAtMs = existingHint?.recordedAtMs ?: 0L,
+                            expiresAtMs = existingHint?.expiresAtMs ?: 0L,
+                            nowMs = now,
+                        )
+                        if (!isPostPaymentTransit) {
+                            clearPostPaymentSession(platform)
                         }
                         recordSkippedWindowClass(pkg, eventClass, "已就绪·等待支付结果页")
                         return
@@ -639,11 +649,23 @@ class WeChatAccessibilityService : AccessibilityService() {
                                 lastAllowedWindowByPackage.remove(pkg)
                             }
                         }
-                        if (capturedInCurrentSession.remove(platform) == true) {
-                            checkoutSessionArmedUntil.remove(platform)
-                            pendingCheckoutHints.remove(platform)
+                        val existingHint = pendingCheckoutHints[platform]
+                        val keepPostPaymentSession = shouldPreservePostPaymentSessionOnBlock(
+                            platform = platform,
+                            className = eventClass,
+                            capturedInSession = capturedInCurrentSession[platform] == true,
+                            hasActivePaymentSuccessHint = existingHint != null &&
+                                existingHint.fromPaymentSuccess &&
+                                now <= existingHint.expiresAtMs,
+                        )
+                        if (!keepPostPaymentSession) {
+                            clearPostPaymentSession(platform)
                         }
-                        recordSkippedWindowClass(pkg, eventClass, "未采集·非支付页面")
+                        recordSkippedWindowClass(
+                            pkg,
+                            eventClass,
+                            if (keepPostPaymentSession) "未采集·支付后中间页（保留会话）" else "未采集·非支付页面",
+                        )
                         return
                     }
                     ActivityAccessDecision.ALLOW_IF_CHECKOUT_ARMED -> {
@@ -884,6 +906,7 @@ class WeChatAccessibilityService : AccessibilityService() {
                                         false
                                     }
                                     preview.reason == "awaiting_bill_amount" ||
+                                        preview.reason == "awaiting_order_detail" ||
                                         preview.reason == "missing_completion_anchor" ||
                                         (forceRetryOnListOrEmpty && preview.reason == "non_payment_or_list") -> {
                                         lastIgnoredCapture = Triple(cap, cls, fp)
@@ -1297,6 +1320,50 @@ class WeChatAccessibilityService : AccessibilityService() {
 
         internal fun isWhitelistedWeChatActivity(className: String?): Boolean =
             AutomationWindowPolicy.evaluate(AutomationPlatform.WECHAT, className) == ActivityAccessDecision.ALLOW_DIRECT
+
+        internal fun shouldPreservePostPaymentSessionOnBlock(
+            platform: AutomationPlatform,
+            className: String?,
+            capturedInSession: Boolean,
+            hasActivePaymentSuccessHint: Boolean,
+        ): Boolean =
+            !AutomationWindowPolicy.shouldResetPostPaymentSessionOnBlock(platform, className) &&
+                capturedInSession &&
+                hasActivePaymentSuccessHint
+
+        internal fun shouldPreservePaymentSessionOnArmedActivity(
+            platform: AutomationPlatform,
+            className: String?,
+            capturedInSession: Boolean,
+            hasPaymentSuccessHint: Boolean,
+            recordedAtMs: Long,
+            expiresAtMs: Long,
+            nowMs: Long,
+        ): Boolean {
+            if (!capturedInSession || !hasPaymentSuccessHint) return false
+            return if (platform == AutomationPlatform.MEITUAN &&
+                !AutomationWindowPolicy.isCheckoutEntryActivity(platform, className)
+            ) {
+                nowMs in recordedAtMs..expiresAtMs
+            } else {
+                nowMs - recordedAtMs in 0L..15_000L
+            }
+        }
+
+        internal fun isLiveOrderDetailSnapshot(snapshot: WeChatCaptureSnapshot): Boolean =
+            snapshot.rootClassName?.contains("OrderDetail", ignoreCase = true) == true ||
+                ("订单信息" in snapshot.lines && "商品费用" in snapshot.lines)
+
+        internal fun shouldCompletePostPaymentSessionOnMerge(
+            platform: AutomationPlatform,
+            capturedInSession: Boolean,
+            hasPaymentSuccessHint: Boolean,
+            snapshot: WeChatCaptureSnapshot,
+        ): Boolean =
+            platform == AutomationPlatform.MEITUAN &&
+                capturedInSession &&
+                hasPaymentSuccessHint &&
+                isLiveOrderDetailSnapshot(snapshot)
 
         internal fun looksLikeActivityClassName(className: String): Boolean =
             AutomationWindowPolicy.looksLikeActivityClassName(className)

@@ -90,11 +90,12 @@ object AutomationWindowPolicy {
     private val meituanArmSimpleHints = listOf(
         "OrderConfirm", "ConfirmOrder", "SubmitOrder", "CreateOrder", "Checkout", "Settle",
     )
-    private val meituanBlockedHints = listOf(
+    private val meituanSessionResetBlockedHints = listOf(
         "MainActivity", "HomeActivity", "TakeoutActivity", "Welcome", "Splash", "Search", "Live",
         "Video", "Feed", "PoiList", "PoiDetail", "GoodsDetail", "Cart",
-        "Chat", "IMActivity", "Message", "Map", "OrderList", "WmRNActivity",
+        "Chat", "IMActivity", "Message", "Map", "OrderList", "Restaurant",
     )
+    private val meituanBlockedHints = meituanSessionResetBlockedHints + "WmRNActivity"
     private val meituanArmedExactSimple = setOf(
         "MRNBaseActivity", "MRNActivity", "WMMPActivity",
     )
@@ -446,6 +447,18 @@ object AutomationWindowPolicy {
             return ActivityAccessDecision.ALLOW_IF_CHECKOUT_ARMED
         }
         return ActivityAccessDecision.BLOCK
+    }
+
+    fun shouldResetPostPaymentSessionOnBlock(platform: AutomationPlatform, className: String?): Boolean {
+        if (platform != AutomationPlatform.MEITUAN) return true
+        val name = className?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        return meituanSessionResetBlockedHints.any { name.contains(it, ignoreCase = true) }
+    }
+
+    fun isCheckoutEntryActivity(platform: AutomationPlatform, className: String?): Boolean {
+        if (platform != AutomationPlatform.MEITUAN) return false
+        val name = className?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return meituanArmSimpleHints.any { name.contains(it, ignoreCase = true) }
     }
 
     fun isWalletPaymentActivity(platform: AutomationPlatform, className: String?): Boolean {
