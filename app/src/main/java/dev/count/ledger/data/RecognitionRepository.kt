@@ -343,9 +343,16 @@ class RecognitionRepository(
                     return false
                 }
                 if (!RecognitionIdentityHelpers.allowsWeakObservation(existingPayload, parsed, platform, matchingAlias = uniqueAlias)) {
-                    if (isRefundParsed && existingPayload.observedAmountMinor == parsed.amountMinor &&
-                        aliasTaskTimeMissingAdvisory == null
-                    ) aliasTaskTimeMissingAdvisory = "同原单可能有多笔退款，已保留草稿请核对"
+                    if (isRefundParsed && aliasTaskTimeMissingAdvisory == null) {
+                        aliasTaskTimeMissingAdvisory = when {
+                            parsed.amountMinor == null || existingPayload.observedAmountMinor == null ->
+                                "同原单退款缺少金额，已保留草稿请核对"
+                            existingPayload.observedAmountMinor != parsed.amountMinor -> null
+                            !existingPayload.hasTrustedRefundTime || !parsed.timeEvidenced ->
+                                "同原单同金额的退款缺少可比退款时间，已保留草稿请核对"
+                            else -> "同原单可能有多笔退款，无法唯一归属，请核对"
+                        }
+                    }
                     return false
                 }
                 if (!isRefundParsed && compareNonRefundIdentityRoles(
@@ -1874,7 +1881,12 @@ class RecognitionRepository(
                 // A refund number was checked as a primary key above. The imported
                 // original order may represent more than one same-amount refund.
                 if (isRefundParsed) {
-                    aliasImportedTimeMissingAdvisory = "账本存在同原单同金额的导入退款，请核对是否为另一笔退款"
+                    aliasImportedTimeMissingAdvisory = when {
+                        !parsed.timeEvidenced -> "同原单同金额的导入退款缺少退款时间，已保留草稿请核对"
+                        amountMatched.size > 1 || mismatchAmountMatched.isNotEmpty() ->
+                            "存在多笔同金额的导入退款，无法唯一归属，请核对是否为另一笔退款"
+                        else -> "账本存在同原单同金额的导入退款，请核对是否为另一笔退款"
+                    }
                 } else if (parsed.timeEvidenced) {
                     val timeMatched = amountMatched.filter { tx ->
                         val parsedKey = ImportOperationKeys.parsePlatformRefundKey(tx.operationKey)

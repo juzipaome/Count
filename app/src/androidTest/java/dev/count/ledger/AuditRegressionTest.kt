@@ -27,8 +27,13 @@ import dev.count.ledger.data.LedgerDatabase
 import dev.count.ledger.data.OpeningConfirmation
 import dev.count.ledger.data.ReceiptDraft
 import dev.count.ledger.data.ReceiptPart
+import dev.count.ledger.data.RecognitionRepository
 import dev.count.ledger.data.RecurringRule
 import dev.count.ledger.data.SettlementFlags
+import dev.count.ledger.spreadsheet.TableImportCommitter
+import dev.count.ledger.spreadsheet.TableImportParsers
+import dev.count.ledger.spreadsheet.TableImportPlanner
+import java.io.File
 import java.security.KeyStore
 import java.time.Instant
 import java.time.LocalDate
@@ -61,6 +66,65 @@ class AuditRegressionTest {
         app.deleteDatabase(name)
         app.deleteSharedPreferences(name)
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("${name}_v1")
+    }
+
+    @Test fun importedRefundNeedsItsOwnNumberForAutomaticSuppression(): Unit = runBlocking {
+        val wallet = repo.saveAccount(null, "微信零钱", "WALLET", "500.00", "2026-05-01", null, 0)
+        repo.setPlatformAutoRecordEnabled(AutomationPlatform.WECHAT, true)
+        val csv = File(app.cacheDir, "$name.csv")
+        val plan = try {
+            csv.writeText("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n" +
+                "2026-05-10 10:00:00,商户消费-退款,优衣库,外套,收入,¥30.00,零钱,已存入零钱,420000WXTX001,M_REF_A_001,/")
+            TableImportPlanner.buildInitialPlan(database, TableImportParsers.parseSpreadsheetFile(csv))
+        } finally {
+            csv.delete()
+        }
+        assertEquals(1, TableImportCommitter.commit(database, null, plan).importedCount)
+        val tx = repo.ledger.transactions.first().single()
+        fun capture(refund: String) = WeChatCaptureSnapshot(
+            packageName = AutomationPlatform.WECHAT.primaryPackage, capturedAtEpochMs = at,
+            rootClassName = "com.tencent.mm.plugin.remittance.ui.Mock",
+            lines = listOf("账单详情", "优衣库", "+30.00", "当前状态", "已退款", "退回至：零钱",
+                "退款时间：2026-05-10 10:00:00", "退款单号：$refund", "交易单号：420000WXTX001", "商户单号：M_REF_A_001"),
+        )
+        val exact = capture("420000WXTX001")
+        assertEquals(IngestResult.Ignored("already_imported_trade_id"), repo.recognition.ingestSnapshot(exact))
+        val review = repo.recognition.ingestSnapshot(capture("420000WXREF002")) as IngestResult.CreatedDraft
+        assertTrue(review.isSuspectedDuplicate)
+        assertEquals(53000L, repo.ledger.balance(wallet, Long.MAX_VALUE))
+        repo.ledger.softDelete(tx.id, tx.version)
+        assertEquals(IngestResult.Ignored("already_imported_trade_id_in_trash"), repo.recognition.ingestSnapshot(exact))
+        assertEquals(50000L, repo.ledger.balance(wallet, Long.MAX_VALUE))
+    }
+
+    @Test fun restoredRefundKeepsOnlyItsDedicatedNumberUnique(): Unit = runBlocking {
+        val wallet = repo.saveAccount(null, "微信零钱", "WALLET", "500.00", "2026-05-01", null, 0)
+        repo.setPlatformAutoRecordEnabled(AutomationPlatform.WECHAT, true)
+        val capture = WeChatCaptureSnapshot(
+            packageName = AutomationPlatform.WECHAT.primaryPackage,
+            capturedAtEpochMs = at,
+            rootClassName = "com.tencent.mm.plugin.remittance.ui.Mock",
+            lines = listOf("账单详情", "优衣库", "+30.00", "当前状态", "已退款", "退回至：零钱",
+                "退款时间：2026-05-10 10:00:00", "退款单号：420000WXREF001", "交易单号：420000WXTX001", "商户单号：M_REF_A_001"),
+        )
+        val draft = repo.recognition.ingestSnapshot(capture) as IngestResult.CreatedDraft
+        val dao = database.recognition()
+        val task = requireNotNull(dao.taskById(draft.taskId))
+        val payload = requireNotNull(AutomationDraftPayload.fromJsonOrNull(task.parsedJson))
+        val id = repo.recognition.confirmDraft(task.id, task.version, payload.copy(accountId = wallet))
+        suspend fun verify() {
+            val kind = RecognitionRepository.IDENTITY_REFUND_TRADE_ID
+            assertEquals(id, dao.findIdentity("WECHAT", kind, "420000WXREF001")?.transactionId)
+            assertNull(dao.findIdentity("WECHAT", kind, "420000WXTX001"))
+            val aliases = dao.aliasesForTask(task.id)
+            assertTrue(aliases.any { it.aliasKind == RecognitionRepository.ALIAS_REFUND_ORIGIN_TRADE_ID && it.aliasValue == "420000WXTX001" })
+            assertTrue(aliases.any { it.aliasKind == RecognitionRepository.IDENTITY_REFUND_FALLBACK_ALIAS && it.aliasValue == "M_REF_A_001" })
+        }
+        verify()
+        repo.ledger.softDelete(id, requireNotNull(repo.ledger.detail(id)).transaction.version)
+        assertTrue(dao.aliasesForTask(task.id).isEmpty())
+        repo.ledger.restore(id, requireNotNull(database.ledger().originalTransaction(id)).checked().version)
+        verify()
     }
 
     @Test fun categoryHierarchyProtectsNewWritesAndPreservesHistoricalUndo(): Unit = runBlocking {

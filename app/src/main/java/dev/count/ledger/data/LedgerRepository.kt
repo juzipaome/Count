@@ -873,8 +873,15 @@ class LedgerRepository(private val database: LedgerDatabase) {
             ?: RecognitionRepository.NAMESPACE_WECHAT
         suspend fun insertIfAbsent(targetNamespace: String, kind: String, value: String?) {
             val normalizedNamespace = targetNamespace.trim().uppercase().takeIf { it.isNotEmpty() } ?: return
-            val normalizedKind = kind.trim().takeIf { it.isNotEmpty() } ?: return
             val normalized = value?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            // Linked identities can include original payment numbers under REFUND_TRADE_ID.
+            val normalizedKind = when (val key = kind.trim()) {
+                RecognitionRepository.IDENTITY_REFUND_TRADE_ID ->
+                    if (payload.tradeIdIsPrimaryRefundId && normalized == payload.tradeId?.trim()) key
+                    else RecognitionRepository.ALIAS_REFUND_ORIGIN_TRADE_ID
+                "" -> return
+                else -> key
+            }
             if (normalizedKind in setOf(
                     RecognitionRepository.IDENTITY_MERCHANT_ORDER_NO,
                     RecognitionRepository.IDENTITY_REFUND_FALLBACK_ALIAS,
