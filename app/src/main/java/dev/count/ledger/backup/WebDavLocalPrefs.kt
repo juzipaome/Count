@@ -175,6 +175,9 @@ class WebDavLocalPrefs internal constructor(
                 .putString(KEY_SERVER_PWD_IV, encryptedPwd.second)
         }
 
+        if (targetChanged || cleanUser != prefs.getString(KEY_USERNAME, "")) {
+            editor.remove(KEY_PLAIN_AUTO)
+        }
         if (targetChanged) {
             editor.remove(KEY_LAST_AUTO_SUCCESS_AT)
                 .remove(KEY_LAST_AUTO_RUN_AT)
@@ -196,6 +199,7 @@ class WebDavLocalPrefs internal constructor(
             .remove(KEY_SERVER_PWD_CT)
             .remove(KEY_SERVER_PWD_IV)
             .putBoolean(KEY_AUTO_ENABLED, false)
+            .remove(KEY_PLAIN_AUTO)
             .remove(KEY_LAST_AUTO_SUCCESS_AT)
             .remove(KEY_LAST_AUTO_RUN_AT)
             .remove(KEY_LAST_AUTO_ERROR)
@@ -207,15 +211,17 @@ class WebDavLocalPrefs internal constructor(
         _config.value = readConfigLocked()
     }
 
-    fun setAutoEnabled(enabled: Boolean) = synchronized(lock) {
+    fun setAutoEnabled(enabled: Boolean, confirmPlaintext: Boolean = false) = synchronized(lock) {
         val current = readConfigLocked()
         if (enabled) {
+            require(current.encryptEnabled || confirmPlaintext) { "请先确认未加密自动上传" }
             require(current.isConfigured) { "请先配置并保存 WebDAV 服务器" }
         }
         val nextRev = prefs.getLong(KEY_CONFIG_REVISION, 0L) + 1L
         val editor = prefs.edit()
             .putLong(KEY_CONFIG_REVISION, nextRev)
-            .putBoolean(KEY_AUTO_ENABLED, enabled)
+            .putBoolean(KEY_AUTO_ENABLED, enabled && current.encryptEnabled)
+            .putBoolean(KEY_PLAIN_AUTO, enabled && !current.encryptEnabled)
             .remove(KEY_LAST_AUTO_ERROR)
             .remove(KEY_LAST_AUTO_STATUS_NOTE)
         if (!enabled) {
@@ -252,6 +258,8 @@ class WebDavLocalPrefs internal constructor(
         val nextRev = prefs.getLong(KEY_CONFIG_REVISION, 0L) + 1L
         val committed = prefs.edit()
             .putLong(KEY_CONFIG_REVISION, nextRev)
+            .putBoolean(KEY_AUTO_ENABLED, readConfigLocked().autoEnabled)
+            .remove(KEY_PLAIN_AUTO)
             .putBoolean(KEY_ENCRYPT_ENABLED, true)
             .putString(KEY_BACKUP_PWD_CT, ct)
             .putString(KEY_BACKUP_PWD_IV, iv)
@@ -261,10 +269,12 @@ class WebDavLocalPrefs internal constructor(
         _config.value = readConfigLocked()
     }
 
-    fun disableEncryption() = synchronized(lock) {
+    fun disableEncryption(keepPlaintextAuto: Boolean = false) = synchronized(lock) {
         val nextRev = prefs.getLong(KEY_CONFIG_REVISION, 0L) + 1L
         val committed = prefs.edit()
             .putLong(KEY_CONFIG_REVISION, nextRev)
+            .putBoolean(KEY_PLAIN_AUTO, keepPlaintextAuto && readConfigLocked().autoEnabled)
+            .remove(KEY_AUTO_ENABLED)
             .putBoolean(KEY_ENCRYPT_ENABLED, false)
             .remove(KEY_BACKUP_PWD_CT)
             .remove(KEY_BACKUP_PWD_IV)
@@ -356,7 +366,8 @@ class WebDavLocalPrefs internal constructor(
                 ?: WebDavConfig.DEFAULT_REMOTE_DIR,
             username = prefs.getString(KEY_USERNAME, "").orEmpty(),
             hasPassword = hasServerPwd,
-            autoEnabled = prefs.getBoolean(KEY_AUTO_ENABLED, false),
+            // Legacy auto_enabled never established consent for plaintext uploads.
+            autoEnabled = prefs.getBoolean(if (encryptEnabled) KEY_AUTO_ENABLED else KEY_PLAIN_AUTO, false),
             wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false),
             encryptEnabled = encryptEnabled,
             hasEncryptionPassphrase = hasBackupPwd,
@@ -384,6 +395,7 @@ class WebDavLocalPrefs internal constructor(
         private const val KEY_USERNAME = "username"
         private const val KEY_SERVER_PWD_CT = "server_pwd_ct"
         private const val KEY_SERVER_PWD_IV = "server_pwd_iv"
+        private const val KEY_PLAIN_AUTO = "confirmed_plaintext_auto"
         private const val KEY_AUTO_ENABLED = "auto_enabled"
         private const val KEY_WIFI_ONLY = "wifi_only"
         private const val KEY_ENCRYPT_ENABLED = "encrypt_enabled"

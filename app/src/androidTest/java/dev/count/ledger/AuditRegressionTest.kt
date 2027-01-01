@@ -63,6 +63,30 @@ class AuditRegressionTest {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("${name}_v1")
     }
 
+    @Test fun webDavPlaintextAutoRequiresExplicitConsent() {
+        val raw = app.getSharedPreferences(name, android.content.Context.MODE_PRIVATE)
+        fun reopen() = dev.count.ledger.backup.WebDavLocalPrefs(app, name)
+        val prefs = reopen()
+        prefs.saveConnection("https://example.invalid", "A", "test", null)
+        raw.edit().putBoolean("auto_enabled", true).commit()
+        assertFalse(reopen().currentConfig().autoEnabled)
+        assertTrue(runCatching { prefs.setAutoEnabled(true) }.exceptionOrNull() is IllegalArgumentException)
+        assertFalse(prefs.snapshotForOperation().config.autoEnabled)
+        prefs.enableEncryption("test-password")
+        assertFalse(prefs.currentConfig().autoEnabled)
+        prefs.setAutoEnabled(true)
+        assertTrue(reopen().currentConfig().autoEnabled)
+        prefs.disableEncryption()
+        assertFalse(reopen().currentConfig().autoEnabled)
+        prefs.setAutoEnabled(true, confirmPlaintext = true)
+        assertTrue(reopen().currentConfig().autoEnabled)
+        prefs.enableEncryption("test-password")
+        prefs.disableEncryption(keepPlaintextAuto = true)
+        assertTrue(reopen().currentConfig().autoEnabled)
+        prefs.saveConnection("https://example.invalid", "B", "test", null)
+        assertFalse(reopen().currentConfig().autoEnabled)
+    }
+
     @Test fun webDavRejectsStaleListBeforeAnyRemoteOperation(): Unit = runBlocking {
         val prefs = dev.count.ledger.backup.WebDavLocalPrefs(app, name)
         val type = dev.count.ledger.backup.WebDavClient::class.java

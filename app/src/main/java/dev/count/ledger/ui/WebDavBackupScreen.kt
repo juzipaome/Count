@@ -99,6 +99,8 @@ internal fun WebDavBackupScreen(
     val encryptPasswordConfirm = remember { TextFieldState() }
     var encryptDialogError by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var confirmAuto by remember(config.configRevision) { mutableStateOf(false) }
+    var confirmDisableEncryption by remember(config.configRevision) { mutableStateOf(false) }
     var showPlaintextConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showClearConfigDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -210,6 +212,29 @@ internal fun WebDavBackupScreen(
             remoteFiles = emptyList()
             remoteListLoaded = false
             remoteListError = null
+        }
+    }
+
+    fun updateAuto(nextEnabled: Boolean, confirmPlaintext: Boolean = false) {
+        confirmAuto = false
+        runTask("正在更新 WebDAV 自动备份设置…") {
+            withContext(Dispatchers.IO) {
+                prefs.setAutoEnabled(nextEnabled, confirmPlaintext)
+            }
+            if (nextEnabled) {
+                app.triggerAutoBackupOnAppOpenIfNeeded()
+                onShowMessage("已开启 WebDAV 每日自动上传（账本无变动或空库时自动跳过）")
+            } else {
+                onShowMessage("已关闭 WebDAV 自动上传")
+            }
+        }
+    }
+
+    fun disableEncryption(keepPlaintextAuto: Boolean = false) {
+        confirmDisableEncryption = false
+        runTask("正在关闭 WebDAV 备份加密…") {
+            withContext(Dispatchers.IO) { prefs.disableEncryption(keepPlaintextAuto) }
+            onShowMessage(if (keepPlaintextAuto) "已关闭加密，自动上传将使用未加密 ZIP" else "WebDAV 加密和自动上传均已关闭")
         }
     }
 
@@ -356,17 +381,8 @@ internal fun WebDavBackupScreen(
                         .testTag("开关-WebDAV自动备份")
                         .semantics { stateDescription = if (config.autoEnabled) "已开启" else "未开启" },
                     onCheckedChange = { nextEnabled ->
-                        runTask("正在更新 WebDAV 自动备份设置…") {
-                            withContext(Dispatchers.IO) {
-                                prefs.setAutoEnabled(nextEnabled)
-                            }
-                            if (nextEnabled) {
-                                app.triggerAutoBackupOnAppOpenIfNeeded()
-                                onShowMessage("已开启 WebDAV 每日自动上传（账本无变动或空库时自动跳过）")
-                            } else {
-                                onShowMessage("已关闭 WebDAV 自动上传")
-                            }
-                        }
+                        if (nextEnabled && !config.encryptEnabled) confirmAuto = true
+                        else updateAuto(nextEnabled)
                     },
                 )
                 HorizontalDivider(Modifier.padding(horizontal = CountUiDefaults.DividerIndent))
@@ -408,12 +424,8 @@ internal fun WebDavBackupScreen(
                                     encryptDialogError = null
                                     showEncryptDialog = true
                                 } else {
-                                    runTask("正在关闭 WebDAV 备份加密…") {
-                                        withContext(Dispatchers.IO) {
-                                            prefs.disableEncryption()
-                                        }
-                                        onShowMessage("已关闭 WebDAV 备份加密，后续上传为未加密 ZIP")
-                                    }
+                                    if (config.autoEnabled) confirmDisableEncryption = true
+                                    else disableEncryption()
                                 }
                             },
                             modifier = Modifier
@@ -666,6 +678,38 @@ internal fun WebDavBackupScreen(
                     },
                 )
             }
+        }
+    }
+
+    CountGlassDialog(
+        show = confirmAuto,
+        title = "自动上传未加密备份？",
+        summary = "开启后可能立即上传。服务器上能读取备份文件的人无需密码即可查看账本。建议先设置 WebDAV 备份密码，再开启自动上传。",
+        onDismissRequest = { confirmAuto = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+            CountDialogButton("去开启加密", {
+                confirmAuto = false
+                encryptPassword.clearAndForget()
+                encryptPasswordConfirm.clearAndForget()
+                encryptDialogError = null
+                showEncryptDialog = true
+            }, Modifier.fillMaxWidth(), role = GlassDialogButtonRole.Primary)
+            CountDialogButton("仍然开启未加密自动上传", { updateAuto(true, confirmPlaintext = true) }, Modifier.fillMaxWidth())
+            CountDialogButton("取消", { confirmAuto = false }, Modifier.fillMaxWidth())
+        }
+    }
+
+    CountGlassDialog(
+        show = confirmDisableEncryption,
+        title = "关闭 WebDAV 备份加密？",
+        summary = "自动上传已开启。若保留自动上传，之后上传的账本无需密码即可读取。",
+        onDismissRequest = { confirmDisableEncryption = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(CountUiDefaults.FormSpacing)) {
+            CountDialogButton("保持加密", { confirmDisableEncryption = false }, Modifier.fillMaxWidth(), role = GlassDialogButtonRole.Primary)
+            CountDialogButton("关闭加密并停止自动上传", { disableEncryption() }, Modifier.fillMaxWidth())
+            CountDialogButton("关闭加密并保留自动上传", { disableEncryption(keepPlaintextAuto = true) }, Modifier.fillMaxWidth())
         }
     }
 
